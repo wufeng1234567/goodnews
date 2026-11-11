@@ -65,4 +65,10 @@
 - Node.js 可用（`node` 在 PATH）；抖音详情签名通过 Node 子进程调用 `douyin_js/sign_websign.js`。
 - 抖音登录态必须是 `scripts\social-login.bat douyin` 保存的 `backend/.browser-profiles/douyin.json`，其中包含 `security-sdk/*` localStorage 与 `sessionid`。
 - 生产建议：Bilibili 2–4 QPS + 冷却；抖音一级评论可匿名，但详情/楼中楼账号池需单独管理。
-- 包数据：`backend/pyproject.toml` 已加入 `app.platforms.douyin_js` 的 `*.js` / `secsdk/*.js` package-data。
+- 包数据：`backend/pyproject.toml` 已加入 `app.platforms.douyin_js` 的 `*.js` / `secsdk/*.js` / `bdms/*.js` package-data。
+
+## 6. Git 记录
+
+- 本地提交：`6875d0a`（feat: land production social comment collection）。
+- Gitee `main` 已推送：`6cfdb2e..6875d0a`。
+- GitHub `origin` 当前为 SSH 远端，本机 `git@github.com` publickey 不可用，未能推送；需补 GitHub SSH key 或临时用 HTTPS token 推送。
