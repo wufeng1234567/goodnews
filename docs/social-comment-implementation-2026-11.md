@@ -17,6 +17,7 @@
   - 新增 `backend/app/platforms/douyin_js/`（secsdk + bdms 运行时，来源说明见其 README）。
 - **小红书**：本轮未接入纯 API 默认链路。现有 `xiaohongshu.py` 仍为登录态浏览器 XHR；调研报告指出纯算路线需要真实登录 + `xsec_token`，且当前 `xiaohongshu.json` 打开会跳登录页（登录态已失效），无法完成端到端验证，因此不把未验证路线放进生产默认路径。恢复条件：用户用 `scripts\social-login.bat xiaohongshu` 重新扫码，并提供一个带 `xsec_token` 的笔记链接后再跑 X1 探针。
 - **任务进度**：`SocialJobService` 已接收适配器的增量 `progress_callback`，按已抓取量更新进度（5%–95%），不再只在开始/结束跳变。
+- **小红书登录自动关闭 bug 修复**：`social_auth.py` 不再把游客态 `web_session` 当成登录成功。登录窗口打开后先记录访客 `web_session` 基线，只有该值发生变化（真实登录换发新会话）才保存 storage state；实测打开登录窗口后 4 秒仍保持 `waiting`，不会提前显示登录完成。
 
 ## 2. 关键行为
 

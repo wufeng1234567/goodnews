@@ -49,6 +49,31 @@ def test_auth_state_persistence_and_cookie_use(tmp_path):
     assert "SESSDATA=test-cookie" in cookie_header(settings, SocialPlatform.BILIBILI)
 
 
+def test_xhs_visitor_web_session_is_not_login_success() -> None:
+    visitor = [{"name": "web_session", "value": "visitor-session"}]
+    assert (
+        SocialAuthManager._login_cookie_ready(
+            SocialPlatform.XIAOHONGSHU, visitor, "visitor-session"
+        )
+        is False
+    )
+    real = [{"name": "web_session", "value": "real-session"}]
+    assert (
+        SocialAuthManager._login_cookie_ready(
+            SocialPlatform.XIAOHONGSHU, real, "visitor-session"
+        )
+        is True
+    )
+    assert (
+        SocialAuthManager._login_cookie_ready(
+            SocialPlatform.BILIBILI,
+            [{"name": "SESSDATA", "value": "x"}],
+            None,
+        )
+        is True
+    )
+
+
 def test_expired_cookie_is_reported(tmp_path):
     settings = Settings(social_state_dir=str(tmp_path))
     manager = SocialAuthManager(settings)

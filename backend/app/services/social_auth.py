@@ -223,11 +223,37 @@ class SocialAuthManager:
                     wait_until="domcontentloaded",
                     timeout=self._settings.social_browser_timeout_ms,
                 )
+                # Xiaohongshu issues a visitor ``web_session`` before the user
+                # logs in.  Treating that as success closes the login window
+                # immediately (the reported bug).  Capture the current visitor
+                # value as the baseline and only complete after it changes to a
+                # real login session.
+                await page.wait_for_timeout(1_500)
+                baseline_web_session = self._cookie_value(
+                    await context.cookies(), "web_session"
+                )
                 deadline = asyncio.get_running_loop().time() + self._settings.social_login_timeout_seconds
                 while asyncio.get_running_loop().time() < deadline:
                     cookies = await context.cookies()
-                    if self._has_login_cookie(platform, cookies):
+                    if platform is SocialPlatform.XIAOHONGSHU:
+                        current_web_session = self._cookie_value(cookies, "web_session")
+                        if not baseline_web_session and current_web_session:
+                            # The page may set the visitor cookie slightly after
+                            # the first paint; use it as baseline, never success.
+                            baseline_web_session = current_web_session
+                        ready = self._login_cookie_ready(
+                            platform, cookies, baseline_web_session
+                        )
+                    else:
+                        ready = self._login_cookie_ready(platform, cookies, None)
+                    if ready:
                         await page.wait_for_timeout(1_200)
+                        if platform is SocialPlatform.XIAOHONGSHU:
+                            confirmed = self._cookie_value(
+                                await context.cookies(), "web_session"
+                            )
+                            if not confirmed or confirmed == baseline_web_session:
+                                continue
                         await context.storage_state(path=str(state_path))
                         account_name = await self._detect_account(platform, cookies)
                         now = _now()
@@ -279,9 +305,29 @@ class SocialAuthManager:
             self._login_tasks.pop(platform, None)
 
     @staticmethod
+    def _cookie_value(cookies: list[dict[str, Any]], name: str) -> str | None:
+        for cookie in cookies:
+            if str(cookie.get("name") or "") == name:
+                return str(cookie.get("value") or "")
+        return None
+
+    @staticmethod
     def _has_login_cookie(platform: SocialPlatform, cookies: list[dict[str, Any]]) -> bool:
         names = {str(cookie.get("name", "")) for cookie in cookies}
         return bool(names & LOGIN_COOKIE_NAMES[platform])
+
+    @classmethod
+    def _login_cookie_ready(
+        cls,
+        platform: SocialPlatform,
+        cookies: list[dict[str, Any]],
+        baseline_web_session: str | None,
+    ) -> bool:
+        """XHS visitor web_session is not a login; it must change to a real session."""
+        if platform is SocialPlatform.XIAOHONGSHU:
+            current = cls._cookie_value(cookies, "web_session")
+            return bool(current and baseline_web_session and current != baseline_web_session)
+        return cls._has_login_cookie(platform, cookies)
 
     async def _detect_account(
         self, platform: SocialPlatform, cookies: list[dict[str, Any]]
