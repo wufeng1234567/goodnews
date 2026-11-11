@@ -31,6 +31,7 @@ from app.platforms.base import (
     PlatformAccessBlocked,
     PlatformAuthRequired,
     PlatformContentNotFound,
+    ProgressCallback,
     count_comment_tree,
     find_first_dict,
     parse_count,
@@ -70,7 +71,11 @@ class XiaohongshuAdapter:
                 return match.group(1)
         return None
 
-    async def fetch(self, request: SocialFetchRequest) -> SocialFetchResponse:
+    async def fetch(
+        self,
+        request: SocialFetchRequest,
+        progress_callback: ProgressCallback | None = None,
+    ) -> SocialFetchResponse:
         note_payloads: list[dict[str, Any]] = []
         comment_payloads: list[dict[str, Any]] = []
         page_url = request.url

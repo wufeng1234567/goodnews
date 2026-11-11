@@ -36,7 +36,7 @@ goodnews 接收一个新闻链接或一段文本，通过 LangGraph 编排
 - ✅ 三平台网页内登录、退出、切换账号、登录态持久化与过期检测
 - ✅ 后台全量评论任务、Excel/Markdown/TXT 导出、B 站楼中楼分页
 - ✅ 历史采集记录可回放：保存输入网址、标题、评论数和时间，并提供“重新获取”
-- ✅ Bilibili 主评论连续分页（1000 条实测通过），支持完整楼中楼
+- ✅ Bilibili 主评论全量 cursor 分页（约 50,840 条实测到 `is_end`），支持完整楼中楼
 - ✅ 子回复超过 3 条自动折叠，点击打开固定高度“完整父评论 + 子回复”弹窗
 - ✅ PostgreSQL 持久化核查与社媒采集快照；pgvector 仅建占位表不使用
 - ✅ Redis 仅作搜索缓存
@@ -52,7 +52,7 @@ goodnews 接收一个新闻链接或一段文本，通过 LangGraph 编排
 | LLM | OpenAI Python SDK，默认 `https://api.deepseek.com` / `deepseek-chat` |
 | 数据 | PostgreSQL 16 + SQLAlchemy 2 async + asyncpg；pgvector 占位 |
 | 图谱 | Neo4j 5.26 Community，官方 `neo4j` async driver |
-| 采集 | Scrapy、scrapy-playwright、trafilatura、Google News URL 解析、Playwright 社媒采集 |
+| 采集 | Scrapy、scrapy-playwright、trafilatura、Google News URL 解析、Playwright 登录/XHS、B站/抖音纯 HTTP |
 | 缓存 | Redis（仅搜索缓存，可关闭） |
 
 ## 目录结构
@@ -72,7 +72,7 @@ D:\goodnews
 │  │  ├─ platforms/              # 小红书/抖音/Bilibili 适配器 + 登录态
 │  │  ├─ services/               # 业务编排、搜索、证据、社媒、缓存
 │  │  └─ main.py
-│  ├─ scripts/                   # seed_graph.py、check_llm.py、social_login.py
+│  ├─ scripts/                   # seed_graph.py、check_llm.py、social_login.py、social_job_bench.py
 │  ├─ tests/                     # 15 个后端测试
 │  ├─ pyproject.toml
 │  └─ README.md
@@ -224,9 +224,9 @@ curl.exe -X POST http://127.0.0.1:8010/api/v1/social/fetch ^
 
 平台差异：
 
-- **Bilibili**：直接调用公开 API，不需要浏览器；匿名接口可能只返回部分热门评论，配置 `BILIBILI_COOKIE` 可提升完整度。
-- **抖音**：用 Playwright + 本机 Edge 打开公开视频页，读取页面自身的详情/评论 JSON；大多数公开视频无需登录。
-- **小红书**：匿名访问会触发登录/安全验证，登录后可自动使用本地会话。
+- **Bilibili**：直接调用公开 API，不需要浏览器；全量主评论走 `/x/v2/reply/main?mode=2` cursor，楼中楼走 `/x/v2/reply/reply`；深翻页和楼中楼需要登录 Cookie。
+- **抖音**：纯 HTTP，不再使用 Playwright；一级评论可用匿名 `ttwid` + `a_bogus` 占位，视频详情和楼中楼需要已保存的登录态（含 secsdk localStorage）。
+- **小红书**：匿名访问会触发登录/安全验证，登录后可自动使用本地会话；纯 API 路线仍需真实登录态与 `xsec_token`，本轮未作为默认实现。
 
 ### 账号登录 / 退出 / 切换 / 保活
 
@@ -240,7 +240,7 @@ curl.exe -X POST http://127.0.0.1:8010/api/v1/social/fetch ^
 
 登录态只存在本机，目录已 gitignore。社媒采集会写入 PostgreSQL 的 `social_fetch_records` 快照表。
 
-评论采集的原理、实测和不可行方案记录在 [社媒完整评论技术方案与实验计划](docs/social-comment-full-plan.md)。
+评论采集的原理、实测和不可行方案记录在 [Bilibili / 抖音 / 小红书完整评论调研与实验报告](docs/social-comment-full-research-2026-11.md)；正式落地改动见 [社媒评论采集正式落地记录](docs/social-comment-implementation-2026-11.md)；旧方案文档见 [社媒完整评论技术方案与实验计划](docs/social-comment-full-plan.md)。
 
 ### 全量评论与导出
 
@@ -248,7 +248,7 @@ curl.exe -X POST http://127.0.0.1:8010/api/v1/social/fetch ^
 
 - 快速采集：只取少量评论用于预览。
 - **一键获取完整评论**：创建 PostgreSQL 后台任务，服务端持续翻页/滚动并保存评论树；任务状态可通过 `GET /api/v1/social/jobs/{id}` 查询。
-- 平台限制：Bilibili 匿名接口通常只返回一部分主评论，登录后更完整；抖音/小红书浏览器会按页面可加载的评论持续滚动，平台风控可能截断。
+- 平台限制：Bilibili 全量主评论必须用 `mode=2` 时间序 cursor（热门序只给约 3,000 条）；抖音详情/楼中楼需要登录态，小红书必须有真实登录态与有效 `xsec_token`。
 - 导出支持：
   - **Excel (.xlsx)**：内容信息 + 评论明细，包含父子评论、层级、点赞、回复数、时间。
   - **Markdown (.md)**：适合阅读与归档。
@@ -278,7 +278,7 @@ curl.exe -X POST http://127.0.0.1:8010/api/v1/social/fetch ^
 | 社媒登录态 | `GET /api/v1/social/auth/status` → 三平台状态 |
 | 登录生命周期 | 页面点登录/退出/切换，或用 `scripts\social-login.bat <platform>` |
 | Bilibili 采集 | `POST /api/v1/social/fetch`，body 中的 URL 使用 B 站视频链接 |
-| 抖音采集 | 同上，使用抖音视频链接；首次会启动 Edge |
+| 抖音采集 | 同上，使用抖音视频链接；一级评论匿名，详情/楼中楼需先登录 |
 | 小红书登录态 | 页面点登录，或运行 `scripts\social-login.bat xiaohongshu` |
 | 全量评论任务 | `POST /api/v1/social/jobs`，再轮询 `GET /api/v1/social/jobs/{id}` |
 | 导出文件 | `GET /api/v1/social/jobs/{id}/export?format=xlsx`（也支持 md/txt） |
@@ -308,7 +308,7 @@ curl.exe -X POST http://127.0.0.1:8010/api/v1/social/fetch ^
 - `factcheck_records.result` 以 JSONB 保存完整快照；后期拆分 claims/evidence 关系表做统计。
 - `article_embeddings` 与 pgvector 只建表不查询；后期才做语义去重。
 - 按要求不含登录/JWT；公开部署前必须补认证、限流、审计与 URL 重定向深度防护。
-- 社媒采集受平台风控影响：Bilibili 匿名接口只返回部分热门评论；抖音依赖页面结构；小红书必须有登录态。
+- 社媒采集受平台风控影响：Bilibili 深翻页会触发 `-412`，需限速/冷却；抖音的匿名 `ttwid`/`a_bogus` 宽松点可能被平台收紧，详情/楼中楼依赖登录态；小红书必须有真实登录态与有效 `xsec_token`。
 - 社媒登录态是平台 Cookie 的本地保存与定时访问续期，平台强制失效、改密或风控时仍需重新扫码登录，不能保证永久有效。
 - 社媒采集当前只支持按内容 URL 采集，不支持按关键词跨平台搜索/热榜抓取。
 - 全量任务目前是应用进程内后台任务；进程重启会中断运行中的任务。平台评论量和风控决定最终可获取数量，不能保证拿到平台显示的全部评论。

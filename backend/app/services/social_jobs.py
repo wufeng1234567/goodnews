@@ -67,12 +67,33 @@ class SocialJobService:
                 state=SocialJobState.RUNNING,
                 progress=5,
             )
+            last_progress = 5
+
+            async def report_progress(fetched: int, total: int) -> None:
+                nonlocal last_progress
+                if total > 0:
+                    progress = min(95, 5 + int(fetched / total * 90))
+                else:
+                    progress = min(95, 5 + fetched // 1_000)
+                if progress < last_progress + 3:
+                    return
+                last_progress = progress
+                try:
+                    await self._job_repo.update(
+                        job_id,
+                        progress=progress,
+                        total_fetched=fetched,
+                    )
+                except Exception:
+                    logger.debug("Social job progress update failed", exc_info=True)
+
             result = await self._social_service.fetch(
                 SocialFetchRequest(
                     url=request.url,
                     max_comments=request.max_comments or self._max_full_comments,
                     include_replies=request.include_replies,
-                )
+                ),
+                progress_callback=report_progress,
             )
             await self._job_repo.update(
                 job_id,

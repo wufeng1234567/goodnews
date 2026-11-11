@@ -4,8 +4,17 @@ from __future__ import annotations
 
 from app.models.social import SocialFetchRequest, SocialPlatform
 from app.platforms.base import detect_platform, parse_count
-from app.platforms.bilibili import parse_bilibili_comment, parse_bilibili_video
-from app.platforms.douyin import parse_douyin_comments, parse_douyin_content
+from app.platforms.bilibili import (
+    _main_page_items,
+    _sign_wbi_params,
+    parse_bilibili_comment,
+    parse_bilibili_video,
+)
+from app.platforms.douyin import (
+    _cookie_map,
+    parse_douyin_comments,
+    parse_douyin_content,
+)
 from app.platforms.xiaohongshu import (
     parse_xhs_comments,
     parse_xhs_content,
@@ -28,6 +37,43 @@ def test_social_request_extracts_url_from_share_text() -> None:
         max_comments=10,
     )
     assert request.url == "https://www.douyin.com/video/7388149561765760266"
+
+
+def test_bilibili_main_page_merge_dedupes_top_and_replies() -> None:
+    items = _main_page_items(
+        {
+            "top_replies": [{"rpid": 1, "content": {"message": "置顶"}}],
+            "replies": [
+                {"rpid": 1, "content": {"message": "重复"}},
+                {"rpid": 2, "content": {"message": "普通"}},
+            ],
+        }
+    )
+    assert [item["rpid"] for item in items] == [1, 2]
+
+
+def test_bilibili_wbi_signature_contract() -> None:
+    signed = _sign_wbi_params(
+        {
+            "oid": "123",
+            "type": 1,
+            "mode": 2,
+            "pagination_str": '{"offset":""}',
+            "plat": 1,
+        },
+        "abcdef0123456789abcdef0123456789",
+        wts=1700000000,
+    )
+    assert signed["wts"] == "1700000000"
+    assert len(signed["w_rid"]) == 32
+    assert signed["w_rid"].isalnum()
+
+
+def test_douyin_cookie_map_and_ttwid() -> None:
+    cookies = _cookie_map("ttwid=abc123; sessionid=xyz; empty=")
+    assert cookies["ttwid"] == "abc123"
+    assert cookies["sessionid"] == "xyz"
+    assert cookies["empty"] == ""
 
 
 def test_bilibili_video_and_comment_mapping() -> None:

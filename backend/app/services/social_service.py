@@ -19,6 +19,7 @@ from app.platforms.base import (
     PLATFORM_LABELS,
     PlatformAuthRequired,
     PlatformDetectError,
+    ProgressCallback,
     detect_platform,
     extract_first_url,
 )
@@ -51,9 +52,9 @@ class SocialService:
 
     def platform_list(self) -> SocialPlatformListResponse:
         notes = {
-            SocialPlatform.BILIBILI: "公开 API；支持视频详情、统计数据和评论。",
-            SocialPlatform.DOUYIN: "浏览器采集；公开视频可读取详情与评论，登录态更稳定。",
-            SocialPlatform.XIAOHONGSHU: "需要登录态；匿名访问会进入安全验证页。",
+            SocialPlatform.BILIBILI: "公开 API；支持完整主评论/楼中楼，深翻页与楼中楼需登录 Cookie。",
+            SocialPlatform.DOUYIN: "纯 HTTP 采集；一级评论可匿名，详情与楼中楼需要已登录的 secsdk 登录态。",
+            SocialPlatform.XIAOHONGSHU: "需要真实登录态与 xsec_token；匿名访问会进入安全验证页。",
         }
         return SocialPlatformListResponse(
             platforms=[
@@ -61,7 +62,8 @@ class SocialService:
                     platform=platform,
                     label=PLATFORM_LABELS[platform],
                     supported=True,
-                    needs_login_for_comments=platform is SocialPlatform.XIAOHONGSHU,
+                    needs_login_for_comments=platform
+                    in {SocialPlatform.XIAOHONGSHU, SocialPlatform.DOUYIN},
                     login_command=LOGIN_COMMANDS[platform],
                     note=notes[platform],
                 )
@@ -69,7 +71,11 @@ class SocialService:
             ]
         )
 
-    async def fetch(self, request: SocialFetchRequest) -> SocialFetchResponse:
+    async def fetch(
+        self,
+        request: SocialFetchRequest,
+        progress_callback: ProgressCallback | None = None,
+    ) -> SocialFetchResponse:
         url = extract_first_url(request.url)
         platform = detect_platform(url)
         adapter = self._adapters.get(platform)
@@ -78,7 +84,10 @@ class SocialService:
 
         normalized_request = request.model_copy(update={"url": url})
         try:
-            result = await adapter.fetch(normalized_request)
+            result = await adapter.fetch(
+                normalized_request,
+                progress_callback=progress_callback,
+            )
         except PlatformAuthRequired:
             self._auth_manager.mark_expired(platform)
             raise

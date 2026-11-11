@@ -16,7 +16,7 @@ it. See the repository-root `.env.example` for every supported variable.
 | `app/llm/` | the only OpenAI SDK gateway (`LLMClient`) |
 | `app/knowledge_graph/` | async Neo4j driver, Cypher repository, deterministic verification, seed data |
 | `app/crawler/` | Scrapy spider, scrapy-playwright fallback, trafilatura extraction |
-| `app/platforms/` | Xiaohongshu / Douyin / Bilibili adapters + browser login state |
+| `app/platforms/` | Xiaohongshu / Douyin / Bilibili adapters + login state + Douyin secsdk runtime |
 | `app/models/` | Pydantic API / LLM / state / social contracts |
 | `app/db/` | SQLAlchemy 2 async engine, history and social snapshot repositories |
 
@@ -32,6 +32,11 @@ D:\Python3.11\python.exe -m venv .venv
 ```
 
 Or from the repository root: `scripts\start-backend.bat`.
+
+Douyin detail/replies require Node.js (`node` in PATH) and a saved
+`backend/.browser-profiles/douyin.json` login state (secsdk localStorage +
+`sessionid`). Bilibili full pagination requires a Bilibili login cookie or a
+saved storage state; Xiaohongshu still requires a real logged-in storage state.
 
 ## Verification
 
@@ -69,6 +74,10 @@ curl.exe -X POST http://127.0.0.1:8010/api/v1/social/fetch ^
 :: social auth status (also available as login/logout buttons in the web UI)
 curl.exe http://127.0.0.1:8010/api/v1/social/auth/status
 
+:: real production job benchmark (writes normal social_fetch_jobs/records)
+.venv\Scripts\python.exe -m scripts.social_job_bench --url https://www.bilibili.com/video/BV1MN4y177PB --max 0
+.venv\Scripts\python.exe -m scripts.social_job_bench --url https://www.douyin.com/video/7690992782325240232 --max 10000 --no-replies
+
 :: full-comment background job
 curl.exe -X POST http://127.0.0.1:8010/api/v1/social/jobs ^
   -H "Content-Type: application/json" ^
@@ -98,10 +107,11 @@ Full comment jobs are persisted in `social_fetch_jobs`; export supports xlsx/md/
 - Neo4j graph has 41 manually seeded entities / 30 relations. Empty or
   unmapped graphs always return `insufficient`; the LLM cannot invent a
   graph-backed verdict.
-- Social adapters only read public pages through platform-native browser
-  requests; they do not bypass login, paywalls or captchas. Xiaohongshu needs
-  a local Playwright storage state; Douyin and Bilibili work anonymously in
-  the tested scenarios, with Bilibili's anonymous comment endpoint limited to
-  a small set of hot top-level comments.
+- Social adapters use platform-native JSON APIs where possible and do not
+  bypass login, paywalls or captchas. Bilibili uses the unsigned
+  `/x/v2/reply/main?mode=2` cursor plus `/x/v2/reply/reply`; Douyin uses
+  `comment/list` with an anonymous `ttwid` + `a_bogus` placeholder, while
+  detail/replies require a saved login state (secsdk localStorage + sessionid);
+  Xiaohongshu still needs a real login state and a valid `xsec_token`.
 - `social_fetch_records` stores normalized content/comment DTOs as JSONB. No
   raw signed URLs or platform cookies are persisted.

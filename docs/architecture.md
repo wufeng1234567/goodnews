@@ -46,15 +46,17 @@ Vue view / components
 ```text
 URL / share text
   -> platform detection (XHS / Douyin / Bilibili)
-  -> Bilibili public API
-     OR Playwright page + captured native XHR JSON (Douyin / XHS)
+  -> Bilibili public API (`/x/v2/reply/main?mode=2` + `/x/v2/reply/reply`)
+     OR Douyin HTTP API (`comment/list`, `comment/list/reply`, `aweme/detail`)
+     OR Playwright page + captured native XHR JSON (XHS only)
   -> normalized SocialContent + SocialComment[]
   -> PostgreSQL social_fetch_records (JSONB snapshot)
 ```
 
 - Xiaohongshu may require a local login storage state; the API returns
   `platform_auth_required` instead of faking anonymous access.
-- Douyin uses the page's own signed requests; no signature algorithm is copied.
+- Douyin top-level comments use an anonymous `ttwid`; detail and replies use
+  the saved login state (secsdk localStorage + `sessionid`), no browser process.
 - Bilibili uses public web APIs and supports nested first-level replies.
 - Content metrics (views, likes, comments, shares, collects, coins, danmaku)
   are platform-specific and nullable.

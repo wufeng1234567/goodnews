@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Any, Protocol
 from urllib.parse import urlsplit
@@ -73,12 +74,19 @@ class PlatformAccessBlocked(SocialPlatformError):
     code = "platform_access_blocked"
 
 
+ProgressCallback = Callable[[int, int], Awaitable[None]]
+
+
 class SocialAdapter(Protocol):
     platform: SocialPlatform
 
     def can_handle(self, url: str) -> bool: ...
 
-    async def fetch(self, request: SocialFetchRequest) -> SocialFetchResponse: ...
+    async def fetch(
+        self,
+        request: SocialFetchRequest,
+        progress_callback: ProgressCallback | None = None,
+    ) -> SocialFetchResponse: ...
 
 
 def extract_first_url(text: str) -> str:
