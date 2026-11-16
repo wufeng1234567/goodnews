@@ -155,7 +155,11 @@ export const TOOLS: ToolDefinition[] = [
         const result = await ctx.hot.fetch(input.keyword, input.limit)
         return {
           ok: true,
-          summary: `找到 ${result.items.length} 条热点`,
+          summary: `找到 ${result.items.length} 条热点${
+            result.warnings.includes('keyword_not_in_hot_board')
+              ? '（当前热榜暂无该关键词，已返回实时热榜）'
+              : ''
+          }`,
           blocks: [
             {
               type: 'hot_list',

@@ -1,8 +1,14 @@
-import { XMLParser } from 'fast-xml-parser'
 import { fetch } from 'undici'
 import { collectorError, asRecord, asArray, asString } from '../../collectors/base.js'
 import type { Db } from '../../infra/db/connection.js'
 import { randomUUID } from 'node:crypto'
+
+const UA =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
+
+const TOUTIAO_HOT_URL = 'https://www.toutiao.com/hot-event/hot-board/?origin=toutiao_pc'
+const BAIDU_HOT_URL = 'https://top.baidu.com/board?tab=realtime'
+const SOURCE_TIMEOUT_MS = 8_000
 
 export type HotItem = {
   title: string
@@ -19,70 +25,131 @@ export type HotResult = {
   warnings: string[]
 }
 
-function pick(value: unknown): string {
-  if (value === undefined || value === null) return ''
-  if (typeof value === 'object') {
-    const record = asRecord(value)
-    return asString(record['#text'])
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : '网络错误'
+}
+
+async function fetchToutiao(signal: AbortSignal): Promise<HotItem[]> {
+  const response = await fetch(TOUTIAO_HOT_URL, {
+    headers: { 'user-agent': UA, accept: 'application/json' },
+    signal: AbortSignal.any([signal, AbortSignal.timeout(SOURCE_TIMEOUT_MS)])
+  })
+  if (!response.ok) throw new Error(`头条热榜 HTTP ${response.status}`)
+
+  const body = (await response.json().catch(() => null)) as { data?: unknown } | null
+  const items: HotItem[] = []
+
+  for (const raw of asArray(body?.data)) {
+    const entry = asRecord(raw)
+    const title = asString(entry.Title)
+    const url = asString(entry.Url)
+    if (!title || !url) continue
+
+    const hotValue = asString(entry.HotValue)
+    const label = asString(entry.LabelDesc)
+    items.push({
+      title,
+      summary: label || (hotValue ? `热度 ${hotValue}` : ''),
+      source: '今日头条热榜',
+      url,
+      publishedAt: null,
+      provider: 'toutiao-hot-board',
+      sourceLinkResolved: true
+    })
   }
-  return String(value)
+
+  return items
+}
+
+async function fetchBaidu(signal: AbortSignal): Promise<HotItem[]> {
+  const response = await fetch(BAIDU_HOT_URL, {
+    headers: { 'user-agent': UA, accept: 'text/html' },
+    signal: AbortSignal.any([signal, AbortSignal.timeout(SOURCE_TIMEOUT_MS)])
+  })
+  if (!response.ok) throw new Error(`百度热搜 HTTP ${response.status}`)
+
+  const html = await response.text()
+  const match = html.match(/<!--s-data:([\s\S]*?)-->/)
+  if (!match?.[1]) return []
+
+  let payload: unknown
+  try {
+    payload = JSON.parse(match[1])
+  } catch {
+    return []
+  }
+
+  const cards = asArray(asRecord(asRecord(payload).data).cards)
+  const content = asArray(asRecord(cards[0]).content)
+  const items: HotItem[] = []
+
+  for (const raw of content) {
+    const entry = asRecord(raw)
+    const title = asString(entry.word)
+    const url = asString(entry.url) || asString(entry.rawUrl)
+    if (!title || !url) continue
+
+    items.push({
+      title,
+      summary: asString(entry.desc),
+      source: '百度热搜',
+      url,
+      publishedAt: null,
+      provider: 'baidu-hot',
+      sourceLinkResolved: true
+    })
+  }
+
+  return items
 }
 
 export class HotService {
   constructor(private readonly db: Db) {}
 
   async fetch(keyword: string, limit = 20): Promise<HotResult> {
-    const url = `https://news.google.com/rss/search?q=${encodeURIComponent(keyword)}&hl=zh-CN&gl=CN&ceid=CN:zh-Hans`
+    const warnings: string[] = []
+    const errors: string[] = []
+    let items: HotItem[] = []
 
-    let xml: string
     try {
-      const response = await fetch(url, {
-        headers: { 'user-agent': 'goodnews/0.1 (+local)' },
-        signal: AbortSignal.timeout(15_000)
-      })
-      if (!response.ok) {
-        throw collectorError('NETWORK_TIMEOUT', `热点搜索返回 HTTP ${response.status}`)
-      }
-      xml = await response.text()
+      items = await fetchToutiao(AbortSignal.timeout(SOURCE_TIMEOUT_MS + 2_000))
     } catch (error) {
-      if ((error as { code?: string }).code) throw error
+      errors.push(`头条热榜：${errorText(error)}`)
+    }
+
+    if (items.length === 0) {
+      try {
+        items = await fetchBaidu(AbortSignal.timeout(SOURCE_TIMEOUT_MS + 2_000))
+      } catch (error) {
+        errors.push(`百度热搜：${errorText(error)}`)
+      }
+    }
+
+    if (items.length === 0) {
       throw collectorError(
         'NETWORK_TIMEOUT',
-        `热点搜索失败：${error instanceof Error ? error.message : '网络错误'}`
+        `热点搜索失败，所有数据源均不可用${errors.length > 0 ? `：${errors.join('；')}` : ''}`
       )
     }
 
-    const parser = new XMLParser({ ignoreAttributes: false })
-    const document = asRecord(parser.parse(xml) as unknown)
-    const channel = asRecord(asRecord(document.rss).channel)
-    const rawItems = asArray(channel.item)
+    const keywordText = keyword.trim()
+    let filtered = items
 
-    if (rawItems.length === 0) {
-      throw collectorError('EMPTY_RESULT', `未找到与“${keyword}”相关的热点`)
+    if (keywordText) {
+      const lower = keywordText.toLowerCase()
+      filtered = items.filter((item) =>
+        `${item.title} ${item.summary}`.toLowerCase().includes(lower)
+      )
+
+      if (filtered.length === 0) {
+        warnings.push('keyword_not_in_hot_board')
+        filtered = items
+      }
     }
 
-    const warnings: string[] = []
-    const items: HotItem[] = rawItems.slice(0, limit).map((raw) => {
-      const item = asRecord(raw)
-      const link = pick(item.link)
-      const source = pick(asRecord(item.source)['#text'] ?? asRecord(item.source))
-      const resolved = !link.includes('news.google.com')
-      if (!resolved && !warnings.includes('unresolved_source_link')) {
-        warnings.push('unresolved_source_link')
-      }
-      return {
-        title: pick(item.title),
-        summary: pick(item.description),
-        source: source || '未知来源',
-        url: link,
-        publishedAt: pick(item.pubDate) || null,
-        provider: 'google-news-rss',
-        sourceLinkResolved: resolved
-      }
-    })
-
-    this.save(keyword, items)
-    return { items, warnings }
+    const result = filtered.slice(0, limit)
+    this.save(keywordText, result)
+    return { items: result, warnings }
   }
 
   private save(keyword: string, items: HotItem[]): void {
