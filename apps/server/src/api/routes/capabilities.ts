@@ -13,8 +13,8 @@ export async function capabilitiesRoutes(
     const hasApiKey = deps.hasApiKey()
     return {
       platforms: [
-        { id: 'bilibili', available: false, reason: 'not_configured' },
-        { id: 'douyin', available: false, reason: 'not_configured' },
+        { id: 'bilibili', available: true, reason: 'ok' },
+        { id: 'douyin', available: false, reason: 'platform_unavailable' },
         { id: 'xiaohongshu', available: false, reason: 'not_installed' }
       ],
       models: [

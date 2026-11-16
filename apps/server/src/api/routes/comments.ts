@@ -1,0 +1,64 @@
+import type { FastifyInstance } from 'fastify'
+import { z } from 'zod'
+import type { CommentService } from '../../services/comments/service.js'
+import type { JobRunner } from '../../services/comments/job-runner.js'
+import type { ContentRepository } from '../../infra/db/repositories/content-repository.js'
+
+const fetchSchema = z.object({
+  url: z.string().min(5).max(2_000),
+  maxComments: z.number().int().min(0).max(50_000).default(30),
+  includeReplies: z.boolean().default(true)
+})
+
+export type CommentRouteDeps = {
+  comments: CommentService
+  jobs: JobRunner
+  contents: ContentRepository
+}
+
+export async function commentRoutes(app: FastifyInstance, deps: CommentRouteDeps): Promise<void> {
+  app.post('/comments/fetch', async (request) => {
+    const input = fetchSchema.parse(request.body)
+    return deps.comments.fetchPreview({
+      url: input.url,
+      maxComments: input.maxComments === 0 ? 2_000 : input.maxComments,
+      includeReplies: input.includeReplies
+    })
+  })
+
+  app.post('/comments/jobs', async (request, reply) => {
+    const input = fetchSchema.parse(request.body)
+    const maxComments = input.maxComments === 0 ? 50_000 : input.maxComments
+    const id = deps.jobs.create({
+      url: input.url,
+      maxComments,
+      includeReplies: input.includeReplies
+    })
+    return reply.code(202).send({ id, status: 'queued' })
+  })
+
+  app.get('/comments/jobs/:id', async (request) => {
+    const { id } = request.params as { id: string }
+    const job = deps.jobs.get(id)
+    if (!job) throw Object.assign(new Error('任务不存在'), { statusCode: 404 })
+    return job
+  })
+
+  app.post('/comments/jobs/:id/cancel', async (request) => {
+    const { id } = request.params as { id: string }
+    const cancelled = deps.jobs.cancel(id)
+    if (!cancelled) throw Object.assign(new Error('任务不存在或已结束'), { statusCode: 404 })
+    return { id, status: 'cancelled' }
+  })
+
+  app.get('/comments', async (request) => {
+    const { contentId, limit } = request.query as { contentId?: string; limit?: string }
+    if (!contentId) throw Object.assign(new Error('缺少 contentId'), { statusCode: 400 })
+    const parsedLimit = limit ? Number(limit) : 500
+    const comments = deps.contents.listComments(
+      contentId,
+      Number.isFinite(parsedLimit) ? Math.min(parsedLimit, 100_000) : 500
+    )
+    return { contentId, total: deps.contents.countComments(contentId), comments }
+  })
+}

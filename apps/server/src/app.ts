@@ -5,8 +5,13 @@ import { runMigrations } from './infra/db/migrate.js'
 import { assertFtsReady } from './infra/db/probe.js'
 import { EvaluationRepository } from './infra/db/repositories/evaluation-repository.js'
 import { SettingsRepository } from './infra/db/repositories/settings-repository.js'
+import { ContentRepository } from './infra/db/repositories/content-repository.js'
 import { SecretBox } from './services/credentials/crypto.js'
 import { ModelConfigService } from './services/model-config/service.js'
+import { CommentService } from './services/comments/service.js'
+import { JobRunner } from './services/comments/job-runner.js'
+import { ExportService } from './services/export/service.js'
+import { HotService } from './services/hot/service.js'
 import { registerSecurity } from './plugins/security.js'
 import { registerErrorHandler } from './plugins/error-handler.js'
 import { healthRoutes } from './api/routes/health.js'
@@ -15,6 +20,9 @@ import { factcheckRoutes } from './api/routes/factcheck.js'
 import { historyRoutes } from './api/routes/history.js'
 import { modelRoutes } from './api/routes/models.js'
 import { capabilitiesRoutes } from './api/routes/capabilities.js'
+import { commentRoutes } from './api/routes/comments.js'
+import { exportRoutes } from './api/routes/exports.js'
+import { hotRoutes } from './api/routes/hot.js'
 import type { Env } from './config/env.js'
 
 export type AppDeps = {
@@ -31,12 +39,17 @@ export function buildApp(env: Env, deps: AppDeps = {}): FastifyInstance {
 
   const evaluationRepo = new EvaluationRepository(db)
   const settingsRepo = new SettingsRepository(db)
+  const contentRepo = new ContentRepository(db)
   const modelConfig = new ModelConfigService(settingsRepo, secretBox, {
     provider: env.LLM_PROVIDER,
     baseUrl: env.OPENAI_BASE_URL,
     model: env.OPENAI_MODEL,
     apiKey: env.OPENAI_API_KEY
   })
+  const commentService = new CommentService(contentRepo)
+  const jobRunner = new JobRunner(db, commentService)
+  const exportService = new ExportService(db, contentRepo, join(env.DATA_DIR, 'exports'))
+  const hotService = new HotService(db)
   const hasApiKey = () => modelConfig.getPublic().hasApiKey
 
   const app = Fastify({
@@ -61,6 +74,13 @@ export function buildApp(env: Env, deps: AppDeps = {}): FastifyInstance {
       await historyRoutes(instance, evaluationRepo)
       await modelRoutes(instance, modelConfig)
       await capabilitiesRoutes(instance, { hasApiKey })
+      await commentRoutes(instance, {
+        comments: commentService,
+        jobs: jobRunner,
+        contents: contentRepo
+      })
+      await exportRoutes(instance, exportService)
+      await hotRoutes(instance, hotService, db)
     },
     { prefix: '/api/v1' }
   )
