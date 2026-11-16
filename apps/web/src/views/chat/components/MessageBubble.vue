@@ -12,19 +12,16 @@ const emit = defineEmits<{
 </script>
 
 <template>
-  <article class="msg" :class="`msg--${message.role}`">
-    <div class="msg__avatar" aria-hidden="true">
-      {{ message.role === 'user' ? '你' : 'GN' }}
-    </div>
-    <div class="msg__body">
-      <p v-if="message.text" class="msg__text">{{ message.text }}</p>
+  <article class="message" :class="`message--${message.role}`">
+    <div class="message-content">
+      <p v-if="message.text" class="message-text">{{ message.text }}</p>
 
-      <details v-if="message.tools.length > 0" class="msg__tools">
+      <details v-if="message.tools.length > 0" class="msg-tools">
         <summary>工具调用 {{ message.tools.length }} 次</summary>
         <ul>
           <li v-for="(tool, index) in message.tools" :key="index">
             <code>{{ tool.name }}</code>
-            <span v-if="tool.ok !== null" class="msg__tool-state">
+            <span v-if="tool.ok !== null" class="msg-tool-state">
               {{ tool.ok ? '成功' : '失败' }}
             </span>
             <p v-if="tool.summary">{{ tool.summary }}</p>
@@ -39,7 +36,7 @@ const emit = defineEmits<{
         @action="(actionId, target) => emit('action', actionId, target)"
       />
 
-      <div v-if="message.error" class="msg__error" role="alert">
+      <div v-if="message.error" class="msg-error" role="alert">
         <strong>{{ message.error.code }}</strong>
         <span>{{ message.error.message }}</span>
         <em>{{ message.error.suggestion }}</em>
@@ -49,102 +46,99 @@ const emit = defineEmits<{
 </template>
 
 <style scoped>
-.msg {
+.message {
+  width: 100%;
+  max-width: 820px;
+  margin: 0 auto 18px;
   display: flex;
-  gap: var(--space-3);
-  max-width: 860px;
-  margin: 0 auto;
-  padding: var(--space-3) var(--space-6);
 }
 
-.msg--user {
-  flex-direction: row-reverse;
+.message--user {
+  justify-content: flex-end;
 }
 
-.msg__avatar {
-  flex: 0 0 32px;
-  height: 32px;
-  border-radius: 50%;
-  display: grid;
-  place-items: center;
-  background: var(--color-surface-alt);
-  color: var(--color-text-secondary);
-  font-size: var(--font-xs);
-  font-weight: 600;
+.message--assistant {
+  justify-content: flex-start;
 }
 
-.msg--user .msg__avatar {
-  background: var(--color-primary-weak);
-  color: var(--color-primary);
-}
-
-.msg__body {
+.message-content {
   min-width: 0;
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-3);
+  max-width: 100%;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--os-text);
 }
 
-.msg__text {
+.message--user .message-content {
+  width: fit-content;
+  min-width: 96px;
+  max-width: 78%;
+  padding: 10px 14px 8px;
+  border-radius: 14px;
+  background: var(--os-bg-bubble);
+}
+
+.message-text {
   margin: 0;
+  line-height: 1.75;
+  font-size: 14.5px;
   white-space: pre-wrap;
-  line-height: 1.7;
+  word-wrap: break-word;
+  overflow-wrap: break-word;
 }
 
-.msg--user .msg__text {
-  justify-self: end;
-  padding: var(--space-3) var(--space-4);
-  border-radius: var(--radius-md);
-  background: var(--color-primary-weak);
+.msg-tools {
+  margin: 4px 0 10px;
+  font-size: 12px;
+  color: var(--os-text-3);
 }
 
-.msg__tools {
-  font-size: var(--font-xs);
-  color: var(--color-text-secondary);
-}
-
-.msg__tools summary {
+.msg-tools summary {
   cursor: pointer;
+  color: var(--os-text-4);
 }
 
-.msg__tools ul {
-  margin: var(--space-2) 0 0;
-  padding-left: var(--space-4);
+.msg-tools ul {
+  margin: 6px 0 0;
+  padding-left: 16px;
 }
 
-.msg__tools li {
-  margin-bottom: var(--space-1);
+.msg-tools li {
+  margin-bottom: 4px;
 }
 
-.msg__tools code {
-  color: var(--color-primary);
+.msg-tools code {
+  color: var(--os-accent);
+  font-family: var(--os-font-code);
+  font-size: 11.5px;
 }
 
-.msg__tool-state {
-  margin-left: var(--space-2);
+.msg-tool-state {
+  margin-left: 6px;
 }
 
-.msg__tools p {
+.msg-tools p {
   margin: 2px 0 0;
-  color: var(--color-text-tertiary);
+  color: var(--os-text-4);
 }
 
-.msg__error {
+.msg-error {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  padding: var(--space-3);
-  border-radius: var(--radius-md);
-  border: 1px solid color-mix(in srgb, var(--color-danger) 35%, transparent);
-  background: color-mix(in srgb, var(--color-danger) 8%, transparent);
-  color: var(--color-danger);
-  font-size: var(--font-sm);
+  margin-top: 8px;
+  padding: 10px 12px;
+  border-radius: var(--os-radius-sm);
+  border: 1px solid color-mix(in srgb, var(--os-danger) 28%, transparent);
+  background: var(--dsw-static-red-50);
+  color: var(--os-danger);
+  font-size: 13px;
 }
 
-.msg__error em {
-  color: var(--color-text-secondary);
+.msg-error em {
+  color: var(--os-text-3);
   font-style: normal;
-  font-size: var(--font-xs);
+  font-size: 12px;
 }
 </style>

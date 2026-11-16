@@ -2,14 +2,24 @@
 import { nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import MessageBubble from './components/MessageBubble.vue'
 import ChatComposer from './components/ChatComposer.vue'
-import EmptyState from '@/components/EmptyState.vue'
 import { useAgentChat } from '@/composables/useAgentChat'
 import { createExport, downloadUrl, getExport, getModelConfig } from '@/api/resources'
 import type { UiBlock } from '@/types/agent'
 
 const { messages, running, stage, hasMessages, send, stop, reset } = useAgentChat()
 const scroller = ref<HTMLElement | null>(null)
-const modelName = ref('deepseek-flash')
+const modelName = ref('deepseek-chat')
+
+const suggestions = [
+  {
+    title: '采集这条视频的评论',
+    desc: '粘贴 B 站链接，自动抓取一级评论与楼中楼',
+    text: '采集评论 '
+  },
+  { title: '看看最近的热点', desc: '按关键词获取新闻热点与来源', text: '热点 人工智能' },
+  { title: '评价一条信息的质量', desc: '按六维标准给出可解释结论', text: '评价 ' },
+  { title: '回看历史评价', desc: '按平台、关键词筛选并回放', text: '查看历史评价' }
+]
 
 async function scrollToBottom() {
   await nextTick()
@@ -20,6 +30,10 @@ async function scrollToBottom() {
 async function handleSend(text: string) {
   await send(text)
   await scrollToBottom()
+}
+
+function onSuggestion(text: string) {
+  void handleSend(text)
 }
 
 function onNewChat() {
@@ -67,7 +81,7 @@ onMounted(async () => {
     const config = await getModelConfig()
     modelName.value = config.model
   } catch {
-    modelName.value = 'deepseek-flash'
+    modelName.value = 'deepseek-chat'
   }
 })
 
@@ -77,96 +91,242 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <section class="chat">
-    <header class="chat__header">
-      <div>
-        <h1>对话</h1>
-        <p>采集评论、获取热点、评价信息质量、导出报告</p>
-      </div>
-      <div v-if="stage" class="chat__stage">
-        <span class="chat__dot" />
-        {{ stage.message }}
-      </div>
-    </header>
+  <section class="agent-page">
+    <div class="agent-main">
+      <div ref="scroller" class="chat-messages">
+        <div v-if="!hasMessages" class="hero">
+          <div class="hero-mark">
+            <img class="hero-logo" src="/goodnews.ico" alt="goodnews" />
+          </div>
+          <h2 class="hero-title">Hi，我是 goodnews</h2>
+          <p class="hero-desc">
+            把链接、文本或关键词交给我。我帮你采集评论、汇总来源，
+            再按六个维度给出看得懂的信息质量报告。
+          </p>
 
-    <div ref="scroller" class="chat__scroll">
-      <EmptyState
-        v-if="!hasMessages"
-        title="从一句话开始"
-        description="试试：采集 https://www.bilibili.com/video/BV... 的前 20 条评论；或：热点 人工智能；或：评价这段说法……"
-      />
-      <MessageBubble
-        v-for="message in messages"
-        :key="message.id"
-        :message="message"
-        @action="handleAction"
-      />
+          <div class="hero-suggestions-head">你可以这样问我</div>
+          <div class="hero-suggestions">
+            <button
+              v-for="item in suggestions"
+              :key="item.title"
+              type="button"
+              class="hero-suggestion"
+              @click="onSuggestion(item.text)"
+            >
+              <span class="hero-suggestion__dot" />
+              <span class="hero-suggestion__text">
+                <strong>{{ item.title }}</strong>
+                <em>{{ item.desc }}</em>
+              </span>
+            </button>
+          </div>
+        </div>
+
+        <MessageBubble
+          v-for="message in messages"
+          :key="message.id"
+          :message="message"
+          @action="handleAction"
+        />
+
+        <div v-if="stage" class="run-status">
+          <span class="run-status__dot" />
+          {{ stage.message }}
+        </div>
+      </div>
+
+      <ChatComposer :running="running" :model="modelName" @send="handleSend" @stop="stop" />
     </div>
-
-    <ChatComposer :running="running" :model="modelName" @send="handleSend" @stop="stop" />
   </section>
 </template>
 
 <style scoped>
-.chat {
-  display: grid;
-  grid-template-rows: auto minmax(0, 1fr) auto;
-  height: 100vh;
-}
-
-.chat__header {
+.agent-page {
+  flex: 1;
+  min-height: 0;
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-4);
-  padding: var(--space-4) var(--space-6);
-  border-bottom: 1px solid var(--color-border);
-  background: color-mix(in srgb, var(--color-surface) 70%, transparent);
-  backdrop-filter: blur(8px);
+  padding: 0;
+  background: #fff;
 }
 
-.chat__header h1 {
-  margin: 0;
-  font-size: var(--font-lg);
+.agent-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: #fff;
 }
 
-.chat__header p {
-  margin: 2px 0 0;
-  color: var(--color-text-tertiary);
-  font-size: var(--font-xs);
+.chat-messages {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 24px 20px 8px;
+  display: flex;
+  flex-direction: column;
+  background: #fff;
 }
 
-.chat__stage {
+.chat-messages > * {
+  flex: 0 0 auto;
+}
+
+.hero {
+  width: 100%;
+  max-width: 760px;
+  margin: auto;
+  padding: 24px 20px;
+  text-align: center;
+}
+
+.hero-mark {
   display: inline-flex;
   align-items: center;
-  gap: var(--space-2);
-  padding: 6px 12px;
-  border-radius: 999px;
-  background: var(--color-primary-weak);
-  color: var(--color-primary);
-  font-size: var(--font-xs);
+  justify-content: center;
+  line-height: 0;
 }
 
-.chat__dot {
+.hero-logo {
+  width: 48px;
+  height: 48px;
+  border-radius: 13px;
+}
+
+.hero-title {
+  margin: 20px 0 12px;
+  font-size: 30px;
+  font-weight: 650;
+  line-height: 1.25;
+  letter-spacing: -0.025em;
+  color: var(--os-text);
+}
+
+.hero-desc {
+  margin: 0 auto;
+  max-width: 620px;
+  font-size: 14px;
+  line-height: 1.8;
+  color: var(--os-text-3);
+  text-wrap: balance;
+}
+
+.hero-suggestions-head {
+  margin-top: 28px;
+  color: var(--os-text-3);
+  font-size: 12px;
+}
+
+.hero-suggestions {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  margin: 12px auto 0;
+}
+
+.hero-suggestion {
+  display: flex;
+  width: fit-content;
+  max-width: min(100%, 760px);
+  align-items: center;
+  gap: 10px;
+  padding: 12px 22px;
+  border: 1px solid transparent;
+  border-radius: 15px;
+  background:
+    linear-gradient(135deg, #ffffff 0%, #f7f9ff 100%) padding-box,
+    linear-gradient(135deg, rgba(148, 163, 184, 0.42), rgba(79, 107, 237, 0.16)) border-box;
+  color: var(--os-text-2);
+  font-family: inherit;
+  font-size: 12.5px;
+  line-height: 1.55;
+  text-align: left;
+  box-shadow:
+    0 5px 16px rgba(15, 23, 42, 0.045),
+    0 1px 2px rgba(15, 23, 42, 0.025);
+  transition:
+    transform 0.18s ease,
+    box-shadow 0.18s ease,
+    background 0.18s ease;
+}
+
+.hero-suggestion:hover {
+  transform: translateY(-1px);
+  background:
+    linear-gradient(135deg, #ffffff 0%, #f3f7ff 100%) padding-box,
+    linear-gradient(135deg, rgba(79, 107, 237, 0.34), rgba(47, 158, 143, 0.22)) border-box;
+  box-shadow:
+    0 9px 24px rgba(79, 107, 237, 0.11),
+    0 2px 4px rgba(15, 23, 42, 0.03);
+}
+
+.hero-suggestion__dot {
+  flex: none;
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: currentColor;
-  animation: blink 1.2s infinite ease-in-out;
+  background: #4f6bed;
+  box-shadow: 0 0 0 3px rgba(79, 107, 237, 0.08);
 }
 
-.chat__scroll {
-  overflow-y: auto;
-  padding: var(--space-4) 0 var(--space-6);
+.hero-suggestion__text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
 }
 
-@keyframes blink {
+.hero-suggestion__text strong {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--os-text);
+}
+
+.hero-suggestion__text em {
+  font-style: normal;
+  color: var(--os-text-3);
+  font-size: 12px;
+}
+
+.run-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 820px;
+  width: 100%;
+  margin: 0 auto 10px;
+  padding-left: 2px;
+  color: var(--os-text-3);
+  font-size: 12.5px;
+}
+
+.run-status__dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--os-accent);
+  animation: run-blink 1.2s infinite ease-in-out;
+}
+
+@keyframes run-blink {
   0%,
   100% {
-    opacity: 0.35;
+    opacity: 0.3;
   }
   50% {
     opacity: 1;
+  }
+}
+
+@media (max-width: 720px) {
+  .hero {
+    padding: 24px 4px 0;
+  }
+
+  .hero-title {
+    font-size: 21px;
   }
 }
 </style>

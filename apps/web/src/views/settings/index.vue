@@ -62,10 +62,7 @@ onMounted(async () => {
 
 <template>
   <section class="settings">
-    <header class="settings__header">
-      <h1>模型设置</h1>
-      <p>配置保存在本机 SQLite，Key 加密存储，接口只返回掩码。</p>
-    </header>
+    <p class="settings__intro">配置保存在本机 SQLite，Key 加密存储，接口只返回掩码。</p>
 
     <div v-if="loading" class="settings__card">读取中…</div>
 
@@ -154,11 +151,17 @@ onMounted(async () => {
 
 <style scoped>
 .settings {
-  height: 100vh;
+  height: 100%;
   overflow-y: auto;
-  padding: var(--space-8) var(--space-6);
+  padding: 24px 20px 40px;
   max-width: 760px;
   margin: 0 auto;
+}
+
+.settings__intro {
+  margin: 0 0 16px;
+  color: var(--os-text-3);
+  font-size: 13px;
 }
 
 .settings__header h1 {

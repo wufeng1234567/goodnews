@@ -5,9 +5,84 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <link rel="icon" type="image/x-icon" href="/goodnews.ico" />
     <title>goodnews · 信息质量工作台</title>
+    <style>
+      #boot-splash {
+        position: fixed;
+        inset: 0;
+        z-index: 9999;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 18px;
+        background: #fff;
+        transition: opacity 0.35s ease;
+      }
+      #boot-splash.is-hidden {
+        opacity: 0;
+        pointer-events: none;
+      }
+      .boot-logo {
+        width: 44px;
+        height: 44px;
+        border-radius: 12px;
+      }
+      .boot-spinner {
+        width: 26px;
+        height: 26px;
+        border-radius: 50%;
+        border: 2px solid #ebeef2;
+        border-top-color: #0f1115;
+        animation: boot-spin 0.8s linear infinite;
+      }
+      .boot-brand {
+        font:
+          500 15px/1 -apple-system,
+          BlinkMacSystemFont,
+          'Segoe UI',
+          'PingFang SC',
+          'Microsoft YaHei',
+          sans-serif;
+        color: #61666b;
+        letter-spacing: 0.02em;
+      }
+      @keyframes boot-spin {
+        to {
+          transform: rotate(360deg);
+        }
+      }
+    </style>
   </head>
   <body>
     <div id="app"></div>
+
+    <div id="boot-splash" aria-label="加载中">
+      <img class="boot-logo" src="/goodnews.ico" alt="" />
+      <div class="boot-spinner"></div>
+      <div class="boot-brand">goodnews</div>
+    </div>
+
+    <script>
+      ;(function () {
+        var el = document.getElementById('boot-splash')
+        if (!el) return
+        var done = false
+        function hide() {
+          if (done) return
+          done = true
+          setTimeout(function () {
+            el.classList.add('is-hidden')
+            setTimeout(function () {
+              if (el.parentNode) el.parentNode.removeChild(el)
+            }, 400)
+          }, 450)
+        }
+        if (document.readyState === 'complete') hide()
+        else window.addEventListener('load', hide)
+        setTimeout(hide, 3000)
+      })()
+    </script>
+
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

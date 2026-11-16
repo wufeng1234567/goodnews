@@ -8,10 +8,9 @@ const { url, maxComments, includeReplies, loading, error, result, exportTip, col
 
 <template>
   <section class="collect">
-    <header class="collect__header">
-      <h1>手动采集</h1>
-      <p>输入内容链接，采集评论与楼中楼。仅使用平台公开接口，失败会给出具体原因。</p>
-    </header>
+    <p class="collect__intro">
+      输入内容链接，采集评论与楼中楼。仅使用平台公开接口，失败会给出具体原因。
+    </p>
 
     <form class="collect__form" @submit.prevent="collect">
       <label class="collect__field">
@@ -93,11 +92,17 @@ const { url, maxComments, includeReplies, loading, error, result, exportTip, col
 
 <style scoped>
 .collect {
-  height: 100vh;
+  height: 100%;
   overflow-y: auto;
-  padding: var(--space-6);
+  padding: 24px 20px 40px;
   max-width: 1000px;
   margin: 0 auto;
+}
+
+.collect__intro {
+  margin: 0 0 16px;
+  color: var(--os-text-3);
+  font-size: 13px;
 }
 
 .collect__header h1 {

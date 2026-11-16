@@ -21,10 +21,7 @@ onMounted(load)
 <template>
   <section class="history">
     <header class="history__header">
-      <div>
-        <h1>历史记录</h1>
-        <p>共 {{ total }} 条，按时间倒序</p>
-      </div>
+      <p class="history__count">共 {{ total }} 条，按时间倒序</p>
       <div class="history__filters">
         <select v-model="platform" aria-label="平台筛选" @change="load">
           <option value="">全部平台</option>
@@ -89,11 +86,17 @@ onMounted(load)
 
 <style scoped>
 .history {
-  height: 100vh;
+  height: 100%;
   overflow-y: auto;
-  padding: var(--space-6);
+  padding: 24px 20px 40px;
   max-width: 1080px;
   margin: 0 auto;
+}
+
+.history__count {
+  margin: 0;
+  color: var(--os-text-3);
+  font-size: 13px;
 }
 
 .history__header {

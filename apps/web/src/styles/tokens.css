@@ -1,21 +1,136 @@
+/* =============================================================================
+ * goodnews 设计令牌
+ * 取值与命名对齐 OpenStudy / DSH（deepseek-harness）设计系统：
+ *   · 中性色带一点蓝（#f9fafb → #0f1115）
+ *   · 品牌主色近黑 #0f1115，蓝色 #4176e6 只作强调
+ *   · 描边极淡（4% ~ 16% 黑），靠留白分层
+ *   · 圆角 8 / 12 / 16；阴影几乎不可见
+ * ========================================================================== */
+
 :root {
   color-scheme: light;
-  --color-bg: #f7f8fa;
-  --color-surface: #ffffff;
-  --color-surface-alt: #f2f3f5;
-  --color-text: #1f2329;
-  --color-text-secondary: #646a73;
-  --color-text-tertiary: #8f959e;
-  --color-border: #e5e6eb;
-  --color-primary: #2f6fed;
-  --color-primary-weak: #eaf1ff;
-  --color-danger: #d93026;
-  --color-warning: #d97706;
-  --color-success: #0f9d58;
 
-  --radius-sm: 6px;
-  --radius-md: 10px;
-  --radius-lg: 14px;
+  /* 静态色阶 */
+  --dsw-static-neutral-bluish-00: #fff;
+  --dsw-static-neutral-bluish-50: #f9fafb;
+  --dsw-static-neutral-bluish-60: #f5f6f7;
+  --dsw-static-neutral-bluish-75: #f1f3f5;
+  --dsw-static-neutral-bluish-100: #ebeef2;
+  --dsw-static-neutral-bluish-150: #e9ecf2;
+  --dsw-static-neutral-bluish-200: #e1e5ee;
+  --dsw-static-neutral-bluish-300: #cfd3d6;
+  --dsw-static-neutral-bluish-400: #adb2b8;
+  --dsw-static-neutral-bluish-500: #979da6;
+  --dsw-static-neutral-bluish-600: #81858c;
+  --dsw-static-neutral-bluish-700: #61666b;
+  --dsw-static-neutral-bluish-750: #43454a;
+  --dsw-static-neutral-bluish-800: #353638;
+  --dsw-static-neutral-bluish-900: #1b1b1c;
+  --dsw-static-neutral-bluish-950: #151517;
+  --dsw-static-neutral-bluish-1000: #0f1115;
+
+  --dsw-static-deepseek-50: #edf3fe;
+  --dsw-static-deepseek-100: #e4edfd;
+  --dsw-static-deepseek-200: #d3e2ff;
+  --dsw-static-deepseek-400: #7aaaff;
+  --dsw-static-deepseek-500: #4176e6;
+  --dsw-static-deepseek-800: #34415b;
+
+  --dsw-static-blue-50: #eff6ff;
+  --dsw-static-blue-800: #1e40af;
+  --dsw-static-green-100: #e6faed;
+  --dsw-static-green-500: #22c55e;
+  --dsw-static-amber-100: #fef5e7;
+  --dsw-static-amber-600: #dd8629;
+  --dsw-static-red-50: #fef2f2;
+  --dsw-static-red-500: #ef4444;
+  --dsw-static-red-600: #ec1313;
+
+  /* 语义别名 */
+  --dsw-alias-bg-base: var(--dsw-static-neutral-bluish-00);
+  --dsw-alias-label-primary: var(--dsw-static-neutral-bluish-1000);
+  --dsw-alias-label-secondary: var(--dsw-static-neutral-bluish-700);
+  --dsw-alias-label-tertiary: var(--dsw-static-neutral-bluish-600);
+  --dsw-alias-label-caption: var(--dsw-static-neutral-bluish-400);
+  --dsw-alias-border-l1: #0000000a;
+  --dsw-alias-border-l2: #0000001a;
+  --dsw-alias-border-l3: #0000001f;
+  --dsw-alias-interactive-bg-hover: #2631480f;
+  --dsw-alias-interactive-bg-active: #2631481a;
+  --dsw-alias-brand-primary: var(--dsw-static-neutral-bluish-1000);
+  --dsw-alias-brand-primary-hover: var(--dsw-static-neutral-bluish-750);
+  --dsw-alias-link: var(--dsw-static-deepseek-500);
+  --dsw-alias-state-success-primary: var(--dsw-static-green-500);
+  --dsw-alias-state-warn-label: var(--dsw-static-amber-600);
+  --dsw-alias-state-error-primary: var(--dsw-static-red-600);
+  --dsw-specific-sidebar-fill: var(--dsw-static-neutral-bluish-50);
+  --dsw-specific-sidebar-nav-item-active: var(--dsw-static-neutral-bluish-100);
+  --dsw-specific-bubble: var(--dsw-static-deepseek-50);
+
+  /* OpenStudy 语义别名（业务代码优先用这一组） */
+  --os-bg: var(--dsw-alias-bg-base);
+  --os-bg-sidebar: var(--dsw-specific-sidebar-fill);
+  --os-bg-subtle: var(--dsw-static-neutral-bluish-60);
+  --os-bg-hover: var(--dsw-alias-interactive-bg-hover);
+  --os-bg-active: var(--dsw-alias-interactive-bg-active);
+  --os-bg-bubble: var(--dsw-specific-bubble);
+
+  --os-text: var(--dsw-alias-label-primary);
+  --os-text-2: var(--dsw-alias-label-secondary);
+  --os-text-3: var(--dsw-alias-label-tertiary);
+  --os-text-4: var(--dsw-alias-label-caption);
+
+  --os-border: var(--dsw-alias-border-l2);
+  --os-border-soft: var(--dsw-alias-border-l1);
+  --os-border-strong: var(--dsw-alias-border-l3);
+
+  --os-primary: var(--dsw-alias-brand-primary);
+  --os-primary-hover: var(--dsw-alias-brand-primary-hover);
+  --os-accent: var(--dsw-alias-link);
+  --os-accent-soft: var(--dsw-static-deepseek-50);
+  --os-focus-ring: var(--dsw-alias-link);
+
+  --os-success: var(--dsw-alias-state-success-primary);
+  --os-warn: var(--dsw-alias-state-warn-label);
+  --os-danger: var(--dsw-alias-state-error-primary);
+
+  --os-radius-sm: 8px;
+  --os-radius: 12px;
+  --os-radius-lg: 16px;
+
+  --os-shadow-1: 0 2px 4px 0 #0000000d;
+  --os-shadow-2: 0 4px 12px 0 #00000005, 0 2px 8px 0 #0000000a;
+  --os-elevation: 0 0 0 0.5px var(--os-border), 0 3px 8px 0 #00000008, 0 0 16px 0 #00000005;
+
+  --os-sidebar-w: 280px;
+  --os-sidebar-w-collapsed: 64px;
+  --os-topbar-h: 52px;
+  --os-font:
+    -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB',
+    'Microsoft YaHei', 'Helvetica Neue', Helvetica, Arial, sans-serif;
+  --os-font-code: 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, 'Courier New', monospace;
+
+  --ds-ease-in-out: cubic-bezier(0.4, 0, 0.2, 1);
+  --ds-duration-fast: 0.15s;
+  --ds-duration-base: 0.2s;
+
+  /* 兼容旧组件的语义变量（映射到 DSH 令牌） */
+  --color-bg: var(--os-bg);
+  --color-surface: #fff;
+  --color-surface-alt: var(--dsw-static-neutral-bluish-75);
+  --color-text: var(--os-text);
+  --color-text-secondary: var(--os-text-2);
+  --color-text-tertiary: var(--os-text-3);
+  --color-border: var(--os-border-soft);
+  --color-primary: var(--os-primary);
+  --color-primary-weak: var(--os-accent-soft);
+  --color-danger: var(--os-danger);
+  --color-warning: var(--os-warn);
+  --color-success: var(--os-success);
+
+  --radius-sm: var(--os-radius-sm);
+  --radius-md: var(--os-radius);
+  --radius-lg: var(--os-radius-lg);
 
   --space-1: 4px;
   --space-2: 8px;
@@ -28,35 +143,15 @@
 
   --font-xs: 12px;
   --font-sm: 13px;
-  --font-md: 15px;
-  --font-lg: 17px;
-  --font-xl: 20px;
-  --font-2xl: 24px;
-  --font-3xl: 32px;
+  --font-md: 14px;
+  --font-lg: 16px;
+  --font-xl: 18px;
+  --font-2xl: 22px;
+  --font-3xl: 30px;
 
-  --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.06);
-  --shadow-md: 0 6px 20px rgba(15, 23, 42, 0.08);
+  --shadow-sm: var(--os-shadow-1);
+  --shadow-md: var(--os-shadow-2);
 
-  --duration-fast: 120ms;
-  --duration-base: 200ms;
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    color-scheme: dark;
-    --color-bg: #14161a;
-    --color-surface: #1c1f24;
-    --color-surface-alt: #23262c;
-    --color-text: #e8eaed;
-    --color-text-secondary: #a8adb5;
-    --color-text-tertiary: #7d838c;
-    --color-border: #2e3238;
-    --color-primary: #6d9bff;
-    --color-primary-weak: #1e2a44;
-    --color-danger: #ff6b60;
-    --color-warning: #f0a23a;
-    --color-success: #4cc38a;
-    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4);
-    --shadow-md: 0 6px 20px rgba(0, 0, 0, 0.5);
-  }
+  --duration-fast: var(--ds-duration-fast);
+  --duration-base: var(--ds-duration-base);
 }

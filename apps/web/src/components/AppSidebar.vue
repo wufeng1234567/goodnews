@@ -1,171 +1,579 @@
 <script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import OsIcon from './OsIcon.vue'
+import { listHistory, type HistoryItem } from '@/api/resources'
+
+const props = defineProps<{ collapsed: boolean }>()
+const emit = defineEmits<{ (event: 'toggle'): void; (event: 'navigate'): void }>()
 
 const route = useRoute()
 const router = useRouter()
+const recent = ref<HistoryItem[]>([])
+const searchOpen = ref(false)
+const keyword = ref('')
 
 const navItems = [
-  { name: 'chat', path: '/', label: '对话', icon: '✦' },
-  { name: 'collect', path: '/collect', label: '手动采集', icon: '☷' },
-  { name: 'history', path: '/history', label: '历史', icon: '◷' },
-  { name: 'settings', path: '/settings', label: '设置', icon: '⚙' }
+  { name: 'chat', path: '/', label: '对话', icon: 'chat' },
+  { name: 'collect', path: '/collect', label: '手动采集', icon: 'inbox' },
+  { name: 'history', path: '/history', label: '历史评价', icon: 'history' },
+  { name: 'settings', path: '/settings', label: '模型设置', icon: 'settings' }
 ]
 
-function newChat() {
-  if (route.name !== 'chat') {
-    void router.push('/')
+const filtered = computed(() => {
+  const q = keyword.value.trim().toLowerCase()
+  if (!q) return recent.value
+  return recent.value.filter((item) =>
+    `${item.title ?? ''}${item.sourceUrl ?? ''}`.toLowerCase().includes(q)
+  )
+})
+
+async function loadRecent() {
+  try {
+    const result = await listHistory({ limit: 8 })
+    recent.value = result.items
+  } catch {
+    recent.value = []
   }
-  window.dispatchEvent(new CustomEvent('goodnews:new-chat'))
 }
+
+function newChat() {
+  if (route.name !== 'chat') void router.push('/')
+  window.dispatchEvent(new CustomEvent('goodnews:new-chat'))
+  emit('navigate')
+}
+
+function go(path: string) {
+  void router.push(path)
+  emit('navigate')
+}
+
+function formatTime(value: string): string {
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return ''
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${date.getMonth() + 1}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
+}
+
+function onKeydown(event: KeyboardEvent) {
+  if (!event.ctrlKey || !event.altKey) return
+  if (event.key.toLowerCase() !== 'b') return
+  const target = event.target as HTMLElement | null
+  const tag = target?.tagName?.toLowerCase()
+  if (tag === 'input' || tag === 'textarea') return
+  event.preventDefault()
+  emit('toggle')
+}
+
+onMounted(() => {
+  void loadRecent()
+  window.addEventListener('keydown', onKeydown)
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onKeydown)
+})
 </script>
 
 <template>
-  <aside class="sidebar">
-    <div class="sidebar__brand">
-      <img class="sidebar__logo" src="/goodnews.ico" alt="goodnews" />
-      <div class="sidebar__brand-text">
-        <strong>goodnews</strong>
-        <span>信息质量工作台</span>
-      </div>
+  <aside class="os-sidebar" :class="{ 'is-collapsed': props.collapsed }">
+    <div class="sb-head">
+      <template v-if="!props.collapsed">
+        <button class="sb-brand" type="button" title="回到对话" @click="newChat">
+          <img class="sb-logo" src="/goodnews.ico" alt="goodnews" />
+          <span class="sb-name">goodnews</span>
+        </button>
+        <button
+          class="sb-toggle"
+          type="button"
+          aria-label="收起侧边栏"
+          title="收起侧边栏（Ctrl + Alt + B）"
+          @click="emit('toggle')"
+        >
+          <OsIcon name="panelClose" :size="17" />
+        </button>
+      </template>
+      <template v-else>
+        <button
+          class="sb-toggle sb-rail-toggle"
+          type="button"
+          aria-label="展开侧边栏"
+          title="展开侧边栏（Ctrl + Alt + B）"
+          @click="emit('toggle')"
+        >
+          <OsIcon name="panel" :size="18" />
+        </button>
+      </template>
     </div>
 
-    <button class="sidebar__new" type="button" @click="newChat">＋ 新建对话</button>
+    <button
+      class="sb-new"
+      type="button"
+      :title="props.collapsed ? '新建对话' : ''"
+      @click="newChat"
+    >
+      <OsIcon name="plus" :size="17" />
+      <span v-if="!props.collapsed" class="sb-new__label">新建对话</span>
+    </button>
 
-    <nav class="sidebar__nav" aria-label="主导航">
-      <RouterLink
-        v-for="item in navItems"
-        :key="item.name"
-        :to="item.path"
-        class="sidebar__link"
-        :class="{ 'sidebar__link--active': route.name === item.name }"
+    <div class="sb-scroll">
+      <nav class="sb-features" aria-label="功能导航">
+        <button
+          v-for="item in navItems"
+          :key="item.name"
+          type="button"
+          class="sb-item"
+          :class="{ 'is-active': route.name === item.name }"
+          :title="props.collapsed ? item.label : ''"
+          @click="go(item.path)"
+        >
+          <span class="sb-ico"><OsIcon :name="item.icon" :size="18" /></span>
+          <span v-if="!props.collapsed" class="sb-label">{{ item.label }}</span>
+          <span v-if="props.collapsed && route.name === item.name" class="sb-pip" />
+        </button>
+      </nav>
+
+      <section v-if="!props.collapsed" class="sb-conv">
+        <div class="sb-conv__head">
+          <span class="sb-conv__title">最近评价</span>
+          <button
+            type="button"
+            class="sb-conv__icon"
+            :class="{ 'is-on': searchOpen }"
+            aria-label="搜索历史"
+            @click="searchOpen = !searchOpen"
+          >
+            <OsIcon name="search" :size="15" />
+          </button>
+        </div>
+
+        <div v-if="searchOpen" class="sb-conv__search">
+          <input v-model="keyword" class="sb-search-input" placeholder="搜索标题或链接" />
+        </div>
+
+        <div class="sb-conv__list">
+          <button
+            v-for="item in filtered"
+            :key="item.id"
+            type="button"
+            class="sb-conv__item"
+            :title="item.title ?? item.sourceUrl ?? ''"
+            @click="go('/history')"
+          >
+            <span class="sb-conv__name">{{ item.title ?? item.sourceUrl ?? '未命名记录' }}</span>
+            <span class="sb-conv__meta">{{ formatTime(item.createdAt) }}</span>
+          </button>
+
+          <p v-if="filtered.length === 0" class="sb-conv__empty">还没有评价记录，发一条链接试试</p>
+        </div>
+
+        <button type="button" class="sb-conv__more" @click="go('/history')">查看全部历史</button>
+      </section>
+    </div>
+
+    <div class="sb-foot">
+      <button
+        type="button"
+        class="sb-item"
+        :class="{ 'is-active': route.name === 'settings' }"
+        :title="props.collapsed ? '模型设置' : ''"
+        @click="go('/settings')"
       >
-        <span class="sidebar__icon" aria-hidden="true">{{ item.icon }}</span>
-        <span class="sidebar__label">{{ item.label }}</span>
-      </RouterLink>
-    </nav>
-
-    <div class="sidebar__footer">
-      <p>仅本机运行</p>
-      <p>127.0.0.1</p>
+        <span class="sb-ico"><OsIcon name="settings" :size="18" /></span>
+        <span v-if="!props.collapsed" class="sb-label">模型设置</span>
+      </button>
+      <p v-if="!props.collapsed" class="sb-status">
+        <i class="sb-status__dot" />
+        本机运行 · 127.0.0.1
+      </p>
     </div>
   </aside>
 </template>
 
 <style scoped>
-.sidebar {
+.os-sidebar {
+  position: relative;
+  width: var(--os-sidebar-w);
+  flex-shrink: 0;
+  height: 100%;
   display: flex;
   flex-direction: column;
-  gap: var(--space-4);
-  padding: var(--space-5) var(--space-4);
-  border-right: 1px solid var(--color-border);
-  background: var(--color-surface);
-  height: 100vh;
+  padding: 6px 12px;
+  background: var(--os-bg-sidebar);
+  color: var(--os-text);
+  font-size: 14px;
+  overflow: hidden;
+  transition:
+    width var(--ds-duration-base) var(--ds-ease-in-out),
+    padding var(--ds-duration-base) var(--ds-ease-in-out);
 }
 
-.sidebar__brand {
+.os-sidebar.is-collapsed {
+  width: var(--os-sidebar-w-collapsed);
+  padding: 6px 10px;
+}
+
+.sb-head {
   display: flex;
   align-items: center;
-  gap: var(--space-3);
-  padding: 0 var(--space-2);
+  gap: 8px;
+  height: 60px;
+  padding: 8px 0 8px 4px;
+  margin-bottom: 4px;
+  flex-shrink: 0;
 }
 
-.sidebar__logo {
-  width: 34px;
+.is-collapsed .sb-head {
+  height: 44px;
+  padding: 0;
+  justify-content: center;
+  margin-bottom: 10px;
+}
+
+.sb-brand {
+  flex: 1;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
   height: 34px;
-  border-radius: var(--radius-md);
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  overflow: hidden;
 }
 
-.sidebar__brand-text {
-  display: flex;
-  flex-direction: column;
-  line-height: 1.2;
+.sb-logo {
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
 }
 
-.sidebar__brand-text strong {
-  font-size: var(--font-md);
-}
-
-.sidebar__brand-text span {
-  color: var(--color-text-tertiary);
-  font-size: var(--font-xs);
-}
-
-.sidebar__new {
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
-  background: var(--color-primary-weak);
-  color: var(--color-primary);
-  padding: var(--space-3);
-  font-size: var(--font-sm);
+.sb-name {
+  font-size: 17px;
   font-weight: 600;
-  transition: background var(--duration-fast) ease;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
 }
 
-.sidebar__new:hover {
-  background: var(--color-surface-alt);
+.sb-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  flex: none;
+  padding: 0;
+  border: none;
+  border-radius: var(--os-radius-sm);
+  background: transparent;
+  color: var(--os-text-3);
+  transition:
+    background-color var(--ds-duration-fast) var(--ds-ease-in-out),
+    color var(--ds-duration-fast) var(--ds-ease-in-out);
 }
 
-.sidebar__nav {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-1);
+.sb-toggle:hover {
+  background: var(--os-bg-hover);
+  color: var(--os-text);
 }
 
-.sidebar__link {
+.sb-rail-toggle {
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  color: var(--os-text-2);
+}
+
+.sb-new {
   display: flex;
   align-items: center;
-  gap: var(--space-3);
-  padding: var(--space-3);
-  border-radius: var(--radius-md);
-  color: var(--color-text-secondary);
-  font-size: var(--font-sm);
+  justify-content: center;
+  gap: 7px;
+  width: 100%;
+  height: 38px;
+  margin: 0 0 10px;
+  padding: 0 12px;
+  flex-shrink: 0;
+  border: 0.5px solid var(--os-border-strong);
+  border-radius: var(--os-radius);
+  background: #fff;
+  color: var(--os-text);
+  font-size: 14px;
+  font-weight: 500;
+  transition: background-color var(--ds-duration-fast) var(--ds-ease-in-out);
 }
 
-.sidebar__link:hover {
-  background: var(--color-surface-alt);
-  text-decoration: none;
+.sb-new:hover {
+  background: var(--dsw-static-neutral-bluish-75);
 }
 
-.sidebar__link--active {
-  background: var(--color-primary-weak);
-  color: var(--color-primary);
-  font-weight: 600;
+.is-collapsed .sb-new {
+  width: 38px;
+  padding: 0;
+  border-color: transparent;
+  background: transparent;
 }
 
-.sidebar__icon {
+.is-collapsed .sb-new:hover {
+  background: var(--os-bg-hover);
+}
+
+.sb-new__label {
+  white-space: nowrap;
+}
+
+.sb-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.sb-features {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: none;
+}
+
+.sb-item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  flex: 1;
+  min-width: 0;
+  height: 36px;
+  padding: 0 9px;
+  border: none;
+  border-radius: var(--os-radius);
+  background: transparent;
+  color: var(--os-text-2);
+  font-size: 14px;
+  text-align: left;
+  transition:
+    background-color var(--ds-duration-fast) var(--ds-ease-in-out),
+    color var(--ds-duration-fast) var(--ds-ease-in-out);
+}
+
+.sb-item:hover {
+  background: var(--os-bg-hover);
+  color: var(--os-text);
+}
+
+.sb-item.is-active {
+  background: var(--dsw-specific-sidebar-nav-item-active);
+  color: var(--os-text);
+  font-weight: 500;
+}
+
+.is-collapsed .sb-item {
+  flex: none;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  justify-content: center;
+}
+
+.sb-ico {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   width: 18px;
-  text-align: center;
+  opacity: 0.9;
 }
 
-.sidebar__footer {
-  margin-top: auto;
-  padding: var(--space-2);
-  color: var(--color-text-tertiary);
-  font-size: var(--font-xs);
+.sb-item.is-active .sb-ico {
+  opacity: 1;
+}
+
+.sb-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sb-pip {
+  position: absolute;
+  left: 3px;
+  top: 50%;
+  width: 3px;
+  height: 14px;
+  margin-top: -7px;
+  border-radius: 2px;
+  background: var(--os-accent);
+}
+
+.sb-conv {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  margin-top: 16px;
+  padding-bottom: 4px;
+}
+
+.sb-conv__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  height: 26px;
+  padding: 0 4px 0 9px;
+  flex-shrink: 0;
+}
+
+.sb-conv__title {
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.06em;
+  color: var(--os-text-4);
+  user-select: none;
+}
+
+.sb-conv__icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--os-text-4);
+}
+
+.sb-conv__icon:hover,
+.sb-conv__icon.is-on {
+  background: var(--os-bg-hover);
+  color: var(--os-text-2);
+}
+
+.sb-conv__search {
+  padding: 2px 2px 6px;
+}
+
+.sb-search-input {
+  width: 100%;
+  height: 30px;
+  padding: 0 9px;
+  border: 1px solid var(--os-border);
+  border-radius: var(--os-radius-sm);
+  background: #fff;
+  color: var(--os-text);
+  font-size: 13px;
+  outline: none;
+}
+
+.sb-search-input:focus {
+  border-color: var(--dsw-static-neutral-bluish-400);
+}
+
+.sb-conv__list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 2px 2px 4px;
+}
+
+.sb-conv__item {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  padding: 7px 9px;
+  border: none;
+  border-radius: var(--os-radius-sm);
+  background: transparent;
+  color: var(--os-text-2);
+  text-align: left;
+  transition:
+    background-color var(--ds-duration-fast) var(--ds-ease-in-out),
+    color var(--ds-duration-fast) var(--ds-ease-in-out);
+}
+
+.sb-conv__item:hover {
+  background: var(--os-bg-hover);
+  color: var(--os-text);
+}
+
+.sb-conv__name {
+  font-size: 13px;
+  line-height: 1.4;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sb-conv__meta {
+  font-size: 11px;
+  line-height: 1.3;
+  color: var(--os-text-4);
+}
+
+.sb-conv__empty {
+  margin: 10px 4px;
+  font-size: 12px;
   line-height: 1.6;
+  color: var(--os-text-4);
 }
 
-.sidebar__footer p {
-  margin: 0;
+.sb-conv__more {
+  margin: 4px 2px 0;
+  padding: 6px 9px;
+  border: none;
+  border-radius: var(--os-radius-sm);
+  background: transparent;
+  color: var(--os-text-3);
+  font-size: 12px;
+  text-align: left;
+}
+
+.sb-conv__more:hover {
+  background: var(--os-bg-hover);
+  color: var(--os-text);
+}
+
+.sb-foot {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-top: 8px;
+  margin-top: 6px;
+}
+
+.is-collapsed .sb-foot {
+  align-items: center;
+}
+
+.sb-status {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 4px 0 0;
+  padding: 0 9px;
+  font-size: 11px;
+  color: var(--os-text-4);
+}
+
+.sb-status__dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--os-success);
 }
 
 @media (max-width: 900px) {
-  .sidebar {
-    padding: var(--space-4) var(--space-2);
-    align-items: center;
-  }
-
-  .sidebar__brand-text,
-  .sidebar__label,
-  .sidebar__footer {
-    display: none;
-  }
-
-  .sidebar__new {
-    width: 44px;
-    overflow: hidden;
-    white-space: nowrap;
-    padding: var(--space-3) 0;
+  .os-sidebar {
+    width: min(86vw, 320px);
   }
 }
 </style>
