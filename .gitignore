@@ -1,0 +1,48 @@
+# dependencies
+node_modules/
+.pnpm-store/
+
+# build output
+dist/
+build/
+*.tsbuildinfo
+
+# env & secrets
+.env
+.env.*
+!.env.example
+
+# runtime data
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+data/
+uploads/
+exports/
+logs/
+*.log
+
+# browser / platform credentials
+.browser-profiles/
+storage-state*.json
+
+# tool cache
+coverage/
+.vitest/
+.eslintcache
+.ruff_cache/
+.pytest_cache/
+
+# editor / OS
+.vscode/*
+!.vscode/extensions.json
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# temp
+tmp/
+*.tmp
