@@ -31,14 +31,15 @@ export async function streamAgentRun(message: string, handlers: StreamHandlers):
 
     buffer += decoder.decode(value, { stream: true })
 
-    let boundary = buffer.indexOf('\n\n')
-    while (boundary >= 0) {
-      const chunk = buffer.slice(0, boundary)
-      buffer = buffer.slice(boundary + 2)
-      boundary = buffer.indexOf('\n\n')
+    // SSE 分隔符可能是 \n\n，也可能被中间层规范化为 \r\n\r\n
+    let match = buffer.match(/\r?\n\r?\n/)
+    while (match && match.index !== undefined) {
+      const chunk = buffer.slice(0, match.index)
+      buffer = buffer.slice(match.index + match[0].length)
+      match = buffer.match(/\r?\n\r?\n/)
 
       const dataLines = chunk
-        .split('\n')
+        .split(/\r?\n/)
         .filter((line) => line.startsWith('data:'))
         .map((line) => line.slice(5).trim())
 

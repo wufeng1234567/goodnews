@@ -30,7 +30,8 @@ export function useAgentChat() {
       error: null
     }
     messages.value.push(message)
-    return message
+    // 必须返回数组中的响应式代理；返回原始对象时，后续 text/reasoning 自增不会触发视图更新
+    return messages.value[messages.value.length - 1] as ChatMessage
   }
 
   function applyEvent(target: ChatMessage, event: AgentEvent): void {
