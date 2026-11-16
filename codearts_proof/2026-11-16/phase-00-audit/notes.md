@@ -1,7 +1,7 @@
 # Phase 0 笔记：旧项目审计、映射与决策
 
-时间：2026-11-16 15:34（16:45 修订，修复第三轮 8 项 P1 与第四轮 5 项 P1）
-状态：Phase 0 修订稿，第四轮 5 项 P1 已修，待第五轮复核
+时间：2026-11-16 16:50（记录时间；提交时间以 git log 为准）
+状态：Phase 0 修订稿，第五轮 3 项 P1 已修，待第六轮复核
 
 ## 1. 环境事实
 
@@ -69,7 +69,7 @@ goodnews_python/
     services/                      9 个业务服务
     crawler/                       Scrapy spider + trafilatura + runner
   frontend/src/                    3 views / 18 components / 6 composables / 5 stores
-  tests/                           8 个测试文件（README 标注 20 passed，本次未复跑）
+  backend/tests/                   8 个测试文件（README 标注 20 passed，本次未复跑）
 ```
 
 ## 4. 关键契约（重构对齐基准）
@@ -229,7 +229,7 @@ goodnews_python/
 | 平台登录态 | Playwright storage_state | SQLite 凭据表 + 手动导入 Cookie | 降级 | 加密存储；过期检测保留 |
 | 后台任务 | asyncio task + DB 状态 | job runner + DB 状态 + 幂等键 + 断点 | 保留 | 无 Celery |
 | 导出 | openpyxl | exceljs 流式 | 保留 | 3 格式 + 评价维度 |
-| 前端 | Vue3 + Element Plus | Vue3 + 自研 token 组件 | 改造 | 仅 13 处 el-* 标签，替换成本低 |
+| 前端 | Vue3 + Element Plus | Vue3 + 自研 token 组件 | 改造 | 实测 42 处 `el-*`、12 种、10 个文件，替换成本可控 |
 | 登录/JWT | 无 | 无 | 保留 | 绑定 127.0.0.1 |
 | 历史记录 | PG 快照 | SQLite 快照 + 筛选 | 保留 | 平台/时间/关键词 |
 | UI 冒烟 | Playwright Python | 接口级冒烟 | 降级 | Phase 5 手动清单 |
@@ -293,16 +293,24 @@ goodnews_python/
 | `unverifiable` | 没有任何可追溯来源 |
 | `opinion` | 观点、预测、价值判断，不可事实核验 |
 
+> **特殊分支**：未抽取到任何 claims 时输出 `insufficient`，但必须带
+> `reason="no_claims"`，不适用“有材料但不足”的常规定义；报告措辞固定为
+> “未提取到可评价说法”。
+
 ### 7.5 旧 4 值 → 新 6 值映射（兼容别名）
 
 | 旧 verdict | 新 fact_status | 附加条件 |
 |------------|----------------|----------|
 | `true` | `supported` | 必须有 ≥2 独立来源，否则降为 partially_supported |
 | `partially_true` | `partially_supported` | — |
-| `false` | `conflicting` | 必须有明确反证；无反证的旧 `false` 迁移时标 `insufficient` 并加 `legacy_false_without_counter_evidence` |
+| `false` | `conflicting` | 必须有明确反证 |
 | `insufficient_evidence` | `insufficient` | 有材料但不足 |
 | `insufficient_evidence` | `unverifiable` | 完全无来源 |
 | —（新增） | `opinion` | 观点/预测 |
+
+**迁移说明**：旧记录里 `false` 但没有任何反证，属于旧版误判，**不参与上表映射**。
+导入时写 `insufficient` + `warnings: ["legacy_false_without_counter_evidence"]`，
+并在历史页标注“旧版无证据判假，已重评”。
 
 `/api/v1/factcheck` 兼容别名返回：旧字段结构（`verdict`/`confidence`/`claims`/`evidence`/`reasoning`）+ 新字段 `evaluation` 附加，`verdict` 由 `fact_status` 反推。文档与 UI 均标注“兼容接口，建议使用 `/api/v1/evaluations`”。
 
@@ -328,15 +336,27 @@ goodnews_python/
 | S1 | 带原文链接、作者、日期的官方通报，另有 2 家**不同域名**媒体转述 | `source_transparency=100`；`evidence_support=100`；`status=supported`（不断言 overall，因 completeness 未给定） |
 | S2 | 社交截图，只有昵称，无原文链接、无可核验时间 | `source_transparency=25`；`evidence_support=null`；`timeliness=null`；`completeness=null`；`status=unverifiable`；可用权重 0.30 < 0.60 → `overall=null` |
 | S3 | 引用 2019 年数据讨论 2026 年政策 | `timeliness=25`；`warnings` 必含 `outdated_material` |
-| S4 | 只呈现单方说法、无对方回应 | `completeness=50`；`limitations` 必含 `single_side` |
+| S4 | 有基本背景，但只呈现单方说法、无对方回应 | `completeness=50`；`limitations` 必含 `single_side` |
 | S5 | 纯观点评论“我觉得这个政策不行” | `status=opinion`；不计事实分；`stance_emotion.label=opinion` |
 | S6 | 评论区大量重复短句、账号名相似 | `propagation_quality.label=suspicious`；`evidence_support` 不受影响 |
 | S7 | 官方通报与另一权威来源就同一数据给出不同数值 | `status=conflicting`；`evidence_support=25`（R2 封顶取不高于 25 的锚点）；报告并列两方数值与来源 |
 | S8 | 有作者与发布时间、无原文链接的自媒体转述官方文件 | `status=partially_supported`；`source_transparency=50`；`evidence_support=50` |
 | S9 | 2025 年 12 月发布、2026 年 11 月评价的年度统计 | `timeliness=75`（6–12 个月，未过时） |
-| S10 | 单一媒体报道，有作者时间，但无原文、无数据、无第三方来源 | `status=insufficient`；`evidence_support=50`；`source_transparency=75` |
+| S10 | 单一媒体报道，有作者时间，但无原文链接、无数据、无第三方来源 | `status=insufficient`；`evidence_support=50`；`source_transparency=50` |
 
-覆盖矩阵：`supported`=S1，`unverifiable`=S2，时效边界=S3/S9，`conflicting`=S7，`partially_supported`=S8，`opinion`=S5，`insufficient`=S10（有材料但不足）与 R6（无 claims 的特殊 insufficient）；`completeness` 边界=S4；`propagation`=S6。
+覆盖矩阵：`supported`=S1，`unverifiable`=S2，时效边界=S3/S9，`conflicting`=S7，`partially_supported`=S8，`opinion`=S5，`insufficient`=S10（有材料但不足）与 R6（无 claims 特殊分支，`reason=no_claims`）；`completeness` 边界=S4；`propagation`=S6。
+
+### 7.7 枚举与标签（固定值，禁止自由文本）
+
+| 类型 | 允许值 |
+|------|--------|
+| `warnings` | `outdated_material` / `unresolved_source_link` / `legacy_false_without_counter_evidence` / `opinion_content` |
+| `limitations` | `single_side` / `missing_background` / `truncated_excerpt` / `graph_unavailable` |
+| `stance_emotion.label` | `neutral` / `opinion` / `emotional` / `incitement` |
+| `propagation_quality.label` | `normal` / `suspicious` / `abnormal` |
+| `fact_status` | 6 值见 7.4 |
+
+新增标签必须同时更新本表与对应快照测试。
 
 ## 8. 护栏迁移逐条对照
 
@@ -351,13 +371,13 @@ goodnews_python/
 | R3 未覆盖主张 → 不得整体 true，conf ≤0.60（`:75-78`） | 存在未覆盖 claim → `completeness ≤ 50`，局限性必含未覆盖项 | `guardrail.uncovered_claims` |
 | R4 图谱不足 → conf ≤0.70（`:81-83`） | `graph.available=false` → 报告固定写“图谱不可用，未做图谱校验”；**不扣分、不加分** | `guardrail.graph_unavailable` |
 | R5 每条主张必须有结论（`:86-100`） | 每条 claim 必须有 `status` + `evidence_ids`；缺失标 `unverifiable` | `guardrail.claim_completeness` |
-| R6 无 claims → insufficient，conf ≤0.20（`:28-32`，提前返回） | 无 claims → 不计算总分，`status=insufficient`，报告写“未提取到可评价说法” | `guardrail.no_claims` |
+| R6 无 claims → insufficient，conf ≤0.20（`:28-32`，提前返回） | 无 claims → 不计算总分，`status=insufficient` + `reason=no_claims`，报告写“未提取到可评价说法” | `guardrail.no_claims` |
 
 **新增规则：**
 
 | # | 规则 | 测试用例 |
 |---|------|----------|
-| R7 | `evidence_support ≥ 75` 必须 ≥2 个不同域名来源，否则封顶 74 | `guardrail.evidence_independence` |
+| R7 | `evidence_support ≥ 75` 必须 ≥2 个不同域名来源，否则封顶 50（不高于 74 的最大锚点） | `guardrail.evidence_independence` |
 | R8 | 非社媒内容不输出 `propagation_quality`（必须 null），禁止伪造评论区数据 | `guardrail.propagation_social_only` |
 | R9 | 来源为未解析的 Google News 内部链接 → `source_transparency ≤ 50` 且标注“未解析为源站链接” | `guardrail.unresolved_source_link` |
 | R10 | `stance_emotion` 只允许输出 label 枚举 + 强度，禁止“好/坏/可信/不可信”判断 | `guardrail.stance_descriptive_only` |
@@ -495,7 +515,7 @@ agent tools ──┘
 3. **`factcheck` 兼容别名**：内部转 evaluation service，返回旧结构 + 新 `evaluation`。
 4. **图谱默认关闭**：输出固定标注“图谱不可用”。
 5. **小红书按 9.2 两路线**：先 spike 纯算签名，Playwright 仅可选兜底。
-6. **移除 Element Plus**：旧项目仅 13 处 `el-*` 标签，自研 token 组件可一对一替换。
+6. **移除 Element Plus**：实测 42 处 `el-*` 标签、12 种组件、10 个文件（`main.ts` 全量注册），自研 token 组件可一对一替换，决策不变。
 7. **评价引擎归 Phase 2**，导出在 Phase 3 依赖其结果。
 
 ## 14. 风险清单
@@ -534,3 +554,8 @@ agent tools ──┘
   4. FTS5 归属改为“Phase 1 探针 + Phase 2 强制断言”，消除阶段边界冲突；
   5. S7 封顶值改为 25（落在锚点上），表头改为“关键断言”。
 - 第四轮 P2 已处理：新增 S10 覆盖 insufficient；兼容别名改为有损映射并改名测试；S1/S8 输入补齐锚点条件；性能 DoD 增加环境说明。
+- 第五轮复核 3 项 P1 已修：
+  1. plan / README 状态统一为“第五轮已修，待第六轮”，并消除 plan 内部矛盾；
+  2. S10 `source_transparency` 由 75 改为 50（无原文链接对应 50 档）；
+  3. `el-*` 数量由“13 处”更正为 42 处 / 12 种 / 10 个文件。
+- 第五轮 P2 已处理：S4 输入补“有基本背景”；false→insufficient 移出映射表改为迁移修正；R7 封顶改为 50；7.4 补 no_claims 特殊分支；新增 7.7 枚举表；tests 路径更正为 `backend/tests/`；时间戳改为记录时间并指向 git log。
