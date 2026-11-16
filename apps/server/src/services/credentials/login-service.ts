@@ -13,10 +13,20 @@ export type LoginView = {
   createdAt: number
 }
 
+export type PlatformLoginView = LoginView
+
+type XhsState = {
+  hasUserInfo: boolean
+  guest: boolean | null
+  hasUserId: boolean
+  hasNickname: boolean
+}
+
 type LoginTask = LoginView & {
   context?: BrowserContext
   page?: Page
-  lastReload?: number
+  xhsBaseline?: string
+  xhsCheckedSession?: string
 }
 
 const LOGIN_URLS: Record<PlatformName, string> = {
@@ -31,8 +41,15 @@ const COOKIE_URLS: Record<PlatformName, string> = {
   xiaohongshu: 'https://www.xiaohongshu.com'
 }
 
+const XHS_HOME = 'https://www.xiaohongshu.com/explore'
 const LOGIN_TIMEOUT_MS = 5 * 60_000
 const POLL_INTERVAL_MS = 2_000
+const EMPTY_XHS_STATE: XhsState = {
+  hasUserInfo: false,
+  guest: null,
+  hasUserId: false,
+  hasNickname: false
+}
 
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))
@@ -65,7 +82,7 @@ export class PlatformLoginService {
       status: 'pending',
       message:
         platform === 'xiaohongshu'
-          ? '请在弹出的浏览器中登录；未确认账号登录成功前不会保存游客会话'
+          ? '请在弹出的浏览器中登录；只有确认账号登录成功才会保存，游客会话不会保存'
           : '请在弹出的浏览器中完成登录，成功后自动保存登录态',
       createdAt: Date.now()
     }
@@ -135,7 +152,7 @@ export class PlatformLoginService {
       task.status = 'timeout'
       task.message =
         task.platform === 'xiaohongshu'
-          ? '登录超时：未确认到账号登录态（游客会话不会保存）。请确认页面右上角已显示你的账号后重试'
+          ? '登录超时：未确认到账号登录态（游客会话不会保存）。请确认页面右上角显示你的账号后重试'
           : '登录超时，未捕获到有效登录态，请重试'
     } catch (error) {
       task.status = 'failed'
@@ -199,51 +216,78 @@ export class PlatformLoginService {
       return { confirmed: false }
     }
 
-    // 小红书：游客也会写入 web_session，必须用页面登录态确认 guest=false
+    return this.checkXiaohongshu(task, cookies, map)
+  }
+
+  private async checkXiaohongshu(
+    task: LoginTask,
+    cookies: Array<{ name: string; value: string }>,
+    map: Map<string, string>
+  ): Promise<{ confirmed: boolean; cookie?: string }> {
     const session = map.get('web_session') ?? map.get('sns_web_session')
+    // 游客也会写入 web_session，因此它只能作为“登录动作发生”的信号，不能作为登录证据
     if (!session || session.length < 10) return { confirmed: false }
 
-    if (!task.lastReload || Date.now() - task.lastReload > 10_000) {
-      task.lastReload = Date.now()
-      await task.page?.reload({ waitUntil: 'domcontentloaded', timeout: 20_000 }).catch(() => undefined)
+    const current = await this.readXhsState(task)
+    if (this.isXhsConfirmed(current)) {
+      return { confirmed: true, cookie: cookieHeader(cookies) }
     }
 
+    if (task.xhsBaseline === undefined) {
+      task.xhsBaseline = session
+      return { confirmed: false }
+    }
+
+    const url = task.page?.url() ?? ''
+    const leftLoginPage = url.length > 0 && !url.includes('/login')
+    const sessionChanged = session !== task.xhsBaseline
+    const needsProbe = sessionChanged || (leftLoginPage && task.xhsCheckedSession === undefined)
+
+    // 每次 cookie 变化只强制刷新一次，避免反复跳转打断用户操作
+    if (!needsProbe || task.xhsCheckedSession === session) return { confirmed: false }
+
+    task.xhsCheckedSession = session
+    task.message = '检测到登录动作，正在确认账号状态…'
+    await task.page
+      ?.goto(XHS_HOME, { waitUntil: 'domcontentloaded', timeout: 20_000 })
+      .catch(() => undefined)
+
+    const refreshed = await this.readXhsState(task)
+    if (this.isXhsConfirmed(refreshed)) {
+      return { confirmed: true, cookie: cookieHeader(cookies) }
+    }
+
+    if (refreshed.hasUserInfo && refreshed.guest === true) {
+      task.message = '当前仍为游客状态，请在页面右上角完成账号登录'
+    }
+    return { confirmed: false }
+  }
+
+  private async readXhsState(task: LoginTask): Promise<XhsState> {
     const state = await task.page
       ?.evaluate(() => {
         const scope = globalThis as unknown as {
           __INITIAL_STATE__?: {
             user?: {
               userInfo?: { guest?: boolean; nickname?: string; userId?: string }
-              loggedIn?: boolean
             }
           }
-          document?: { querySelector: (selector: string) => unknown }
         }
-        const user = scope.__INITIAL_STATE__?.user
-        const info = user?.userInfo
-        const domName = scope.document?.querySelector(
-          '.user .name, .user-info .name, .side-bar .user .name, .reds-avatar + .name'
-        )
+        const info = scope.__INITIAL_STATE__?.user?.userInfo
         return {
-          known: Boolean(info) || Boolean(user?.loggedIn),
-          guest: info?.guest === true,
-          nickname: info?.nickname ?? null,
-          userId: info?.userId ?? null,
-          hasDomName: Boolean(domName)
+          hasUserInfo: Boolean(info) && Object.keys(info as object).length > 0,
+          guest: typeof info?.guest === 'boolean' ? info.guest : null,
+          hasUserId: typeof info?.userId === 'string' && info.userId.length > 0,
+          hasNickname: typeof info?.nickname === 'string' && info.nickname.length > 0
         }
       })
       .catch(() => null)
 
-    if (!state) return { confirmed: false }
+    return state ?? EMPTY_XHS_STATE
+  }
 
-    const loggedIn =
-      !state.guest &&
-      Boolean(state.userId || state.nickname || state.hasDomName || state.known === true)
-
-    // 仅当能明确排除游客时才保存
-    if (loggedIn && state.guest === false) {
-      return { confirmed: true, cookie: cookieHeader(cookies) }
-    }
-    return { confirmed: false }
+  private isXhsConfirmed(state: XhsState): boolean {
+    // 必须显式确认非游客状态，且能拿到账号标识；缺任何一项都不保存
+    return state.hasUserInfo && state.guest === false && (state.hasUserId || state.hasNickname)
   }
 }
