@@ -88,12 +88,40 @@ describe('agent runtime', () => {
     }
   })
 
-  it('reports a clear error when collect has no url', async () => {
+  it('reports INVALID_ARGUMENT when collect has no url', async () => {
     const { runtime, db, dir } = createRuntime()
     try {
       const events = await collect(runtime, '帮我采集评论')
-      expect(events.some((event) => event.type === 'error')).toBe(true)
+      const error = events.find((event) => event.type === 'error')
+      expect(error && error.type === 'error' ? error.error.code : null).toBe('INVALID_ARGUMENT')
       expect(events.at(-1)?.type).toBe('run_finished')
+    } finally {
+      db.close()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('reuses the session when sessionId is provided', async () => {
+    const { runtime, db, dir } = createRuntime()
+    try {
+      const first = await collect(runtime, '看一下模型配置')
+      const started = first.find((event) => event.type === 'run_started')
+      const sessionId = started && started.type === 'run_started' ? started.sessionId : ''
+      expect(sessionId).toBeTruthy()
+
+      const secondEvents: AgentEvent[] = []
+      await runtime.run({ message: '查询历史记录', sessionId }, (event) =>
+        secondEvents.push(event)
+      )
+
+      const row = db.prepare('SELECT COUNT(*) AS count FROM agent_sessions').get() as {
+        count: number
+      }
+      expect(row.count).toBe(1)
+      const runs = db
+        .prepare('SELECT COUNT(*) AS count FROM agent_runs WHERE session_id = ?')
+        .get(sessionId) as { count: number }
+      expect(runs.count).toBe(2)
     } finally {
       db.close()
       rmSync(dir, { recursive: true, force: true })

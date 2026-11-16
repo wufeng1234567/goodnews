@@ -25,6 +25,7 @@ export type ToolContext = {
   modelConfig: ModelConfigService
   evaluations: EvaluationRepository
   contents: ContentRepository
+  signal?: AbortSignal
 }
 
 export type ToolOutcome = {
@@ -97,7 +98,11 @@ export const TOOLS: ToolDefinition[] = [
     async execute(args, ctx) {
       const input = collectSchema.parse(args)
       try {
-        const result = await ctx.comments.fetchPreview(input)
+        const result = await ctx.comments.fetchPreview(
+          input,
+          ctx.signal ? ctx.signal : undefined,
+          undefined
+        )
         const rows = result.comments.slice(0, 50).map((comment) => ({
           id: comment.platformCommentId,
           text: comment.text,

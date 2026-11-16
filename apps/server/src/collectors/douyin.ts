@@ -169,7 +169,13 @@ async function getJson(
     throw collectorError('EMPTY_RESULT', '抖音评论接口返回空响应体；ttwid 可能失效或被风控')
   }
 
-  const payload = asRecord(JSON.parse(text) as unknown)
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(text)
+  } catch {
+    throw collectorError('PLATFORM_BLOCKED', '抖音返回了非 JSON 响应，可能触发风控，请稍后重试')
+  }
+  const payload = asRecord(parsed)
   const statusCode = payload.status_code
   if (statusCode !== undefined && statusCode !== 0 && statusCode !== null) {
     throw collectorError(
@@ -311,8 +317,12 @@ export async function fetchDouyinComments(
       break
     }
 
+    let pageFullyConsumed = true
     for (const raw of rawComments) {
-      if (fetched >= options.maxComments) break
+      if (fetched >= options.maxComments) {
+        pageFullyConsumed = false
+        break
+      }
       const comment = parseDouyinComment(raw)
       if (!comment.platformCommentId || seen.has(comment.platformCommentId)) continue
       seen.add(comment.platformCommentId)
@@ -321,13 +331,19 @@ export async function fetchDouyinComments(
         if (withSession) {
           const remaining = options.maxComments - fetched - 1
           if (remaining > 0) {
-            comment.replies = await fetchReplies(
-              options.awemeId,
-              comment.platformCommentId,
-              remaining,
-              cookie,
-              options.signal
-            )
+            try {
+              comment.replies = await fetchReplies(
+                options.awemeId,
+                comment.platformCommentId,
+                remaining,
+                cookie,
+                options.signal
+              )
+            } catch {
+              if (!warnings.includes('douyin_replies_failed')) {
+                warnings.push('douyin_replies_failed')
+              }
+            }
           }
         } else if (!warnings.includes('douyin_replies_need_login')) {
           warnings.push('douyin_replies_need_login')
@@ -339,6 +355,11 @@ export async function fetchDouyinComments(
     }
 
     options.onProgress?.(fetched, String(payload.cursor ?? '') || null)
+
+    // 本页未消费完就达到上限：不要推进 cursor，否则被丢弃的评论在 resume 时永远跳过
+    if (!pageFullyConsumed) {
+      return { comments, totalFetched: fetched, warnings, nextCursor: cursor }
+    }
 
     const hasMore = Boolean(payload.has_more)
     const next = String(payload.cursor ?? '')

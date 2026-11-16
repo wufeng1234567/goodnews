@@ -13,6 +13,7 @@ export function useAgentChat() {
   const messages = ref<ChatMessage[]>([])
   const running = ref(false)
   const stage = ref<{ stage: AgentStage; message: string } | null>(null)
+  const sessionId = ref<string | null>(null)
   let controller: AbortController | null = null
 
   const hasMessages = computed(() => messages.value.length > 0)
@@ -32,6 +33,9 @@ export function useAgentChat() {
 
   function applyEvent(target: ChatMessage, event: AgentEvent): void {
     switch (event.type) {
+      case 'run_started':
+        sessionId.value = event.sessionId
+        break
       case 'status':
         stage.value = { stage: event.stage, message: event.message }
         break
@@ -80,6 +84,7 @@ export function useAgentChat() {
     try {
       await streamAgentRun(trimmed, {
         signal: controller.signal,
+        ...(sessionId.value ? { sessionId: sessionId.value } : {}),
         onEvent: (event) => applyEvent(assistant, event)
       })
     } catch (error) {
@@ -107,6 +112,7 @@ export function useAgentChat() {
   function reset(): void {
     messages.value = []
     stage.value = null
+    sessionId.value = null
   }
 
   function addToolTrace(messageId: string, trace: ToolTrace): void {
@@ -114,16 +120,20 @@ export function useAgentChat() {
     if (target) target.tools.push(trace)
   }
 
-  async function loadSession(sessionId: string): Promise<void> {
-    const detail = await getAgentSession(sessionId)
+  async function loadSession(loadId: string): Promise<void> {
+    const detail = await getAgentSession(loadId)
     messages.value = []
+    sessionId.value = loadId
+    stage.value = null
 
     for (const run of detail.runs) {
       if (run.inputText) append('user', run.inputText)
       const assistant = append('assistant')
       const events = Array.isArray(run.events) ? (run.events as AgentEvent[]) : []
       for (const event of events) {
+        // 历史状态不应污染当前运行状态条
         if (event.type === 'run_started' || event.type === 'run_finished') continue
+        if (event.type === 'status') continue
         applyEvent(assistant, event)
       }
 

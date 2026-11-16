@@ -27,7 +27,8 @@ export class CommentService {
 
   async fetchPreview(
     input: FetchPreviewInput,
-    externalSignal?: AbortSignal
+    externalSignal?: AbortSignal,
+    onProgress?: (fetched: number, nextCursor: string | null) => void
   ): Promise<FetchPreviewResult> {
     const platform = detectPlatform(input.url)
     const timeoutSignal = AbortSignal.timeout(120_000)
@@ -44,7 +45,8 @@ export class CommentService {
         maxComments: input.maxComments,
         includeReplies: input.includeReplies,
         signal,
-        ...(cookie ? { cookie } : {})
+        ...(cookie ? { cookie } : {}),
+        ...(onProgress ? { onProgress: (count: number) => onProgress(count, null) } : {})
       })
 
       const stored = this.repo.upsertContent(content)
@@ -77,7 +79,10 @@ export class CommentService {
         includeReplies: input.includeReplies,
         signal,
         ...(cookie ? { cookie } : {}),
-        ...(input.cursor ? { cursor: input.cursor } : {})
+        ...(input.cursor ? { cursor: input.cursor } : {}),
+        ...(onProgress
+          ? { onProgress: (count: number, next: string | null) => onProgress(count, next) }
+          : {})
       })
 
       const content: CollectedContent = {

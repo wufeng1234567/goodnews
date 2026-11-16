@@ -36,6 +36,20 @@ function apiError(code: ErrorCode, message: string, requestId: string): ApiError
   }
 }
 
+/**
+ * 按事件条数截断，而不是按字符串截断：后者会破坏 JSON 导致会话无法解析。
+ * 保留首尾事件（开头 run_started、结尾 run_finished），中间逐条丢弃。
+ */
+function serializeEvents(events: AgentEvent[]): string {
+  const copy = [...events]
+  let json = JSON.stringify(copy)
+  while (json.length > 400_000 && copy.length > 60) {
+    copy.splice(1, 1)
+    json = JSON.stringify(copy)
+  }
+  return json
+}
+
 function detectUrl(message: string): string | null {
   const match = message.match(/https?:\/\/[^\s"'<>]+/)
   return match?.[0] ?? null
@@ -110,7 +124,7 @@ export class AgentRuntime {
     options?: Partial<AgentRunOptions>
   ): Promise<void> {
     const runId = options?.runId ?? randomUUID()
-    const sessionId = options?.sessionId ?? this.ensureSession(input.message)
+    const sessionId = input.sessionId ?? options?.sessionId ?? this.ensureSession(input.message)
     const controller = new AbortController()
     this.active.set(runId, controller)
 
@@ -162,7 +176,7 @@ export class AgentRuntime {
         send({ type: 'status', stage: 'calling_tool', message: `正在调用 ${step}` })
 
         const outcome = await this.withTimeout(
-          tool.execute(args, this.ctx),
+          tool.execute(args, { ...this.ctx, signal: controller.signal }),
           TOOL_TIMEOUT_MS,
           controller.signal,
           step
@@ -200,7 +214,9 @@ export class AgentRuntime {
         return
       }
 
-      send({ type: 'status', stage: 'reporting', message: '正在生成报告' })
+      if (!failed) {
+        send({ type: 'status', stage: 'reporting', message: '正在生成报告' })
+      }
       this.finishRun(runId, failed ? 'failed' : 'completed', events)
       send({ type: 'run_finished', runId, status: failed ? 'failed' : 'completed' })
     } catch (error) {
@@ -330,7 +346,7 @@ export class AgentRuntime {
   ): void {
     this.db
       .prepare('UPDATE agent_runs SET status = ?, steps_json = ?, finished_at = ? WHERE id = ?')
-      .run(status, JSON.stringify(events).slice(0, 500_000), new Date().toISOString(), runId)
+      .run(status, serializeEvents(events), new Date().toISOString(), runId)
 
     this.db
       .prepare(

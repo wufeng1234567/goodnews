@@ -56,6 +56,27 @@ export function registerErrorHandler(
       return
     }
 
+    const businessCode = (error as { code?: string }).code
+    if (businessCode && businessCode in ERROR_META) {
+      const code = businessCode as ErrorCode
+      const statusMap: Record<string, number> = {
+        AUTH_REQUIRED: 401,
+        CAPABILITY_UNAVAILABLE: 409,
+        RATE_LIMITED: 429,
+        PLATFORM_BLOCKED: 423,
+        EMPTY_RESULT: 422,
+        MODEL_ERROR: 502,
+        CANCELLED: 409,
+        FORBIDDEN: 403,
+        NOT_FOUND: 404,
+        PAYLOAD_TOO_LARGE: 413
+      }
+      const status = statusMap[code] ?? 400
+      request.log.warn({ err: error, code }, 'business error')
+      reply.code(status).send(buildError(code, error.message, request.id))
+      return
+    }
+
     const statusCode = error.statusCode ?? 500
     if (statusCode >= 500) {
       request.log.error({ err: error }, 'request failed')

@@ -73,3 +73,17 @@ GET /agent/sessions/:id    -> inputText 完整、events=19、status=completed
 - 多步规划是规则实现，复杂自然语言仍需后续接入 LLM 规划。
 - 导出仍为主线程分批；25 万条压测未做。
 - vendor 混淆 JS 已加入 eslint/prettier 忽略，避免被格式化破坏。
+## 7. 独立复核与 P1 修复（20:15）
+
+子代理复核：无 P0，10 项 P1，已全部修复。
+
+- 事件持久化改为按条数截断，保证 JSON 合法；
+- 前端携带并复用 `sessionId`，会话可追加；
+- 恢复历史时跳过 `status`，不污染运行状态条；
+- `resume` 增加状态机限制；
+- 取消通过 `signal` + SSE 连接关闭传导到底层采集；
+- 业务错误码不再被吞成 `INTERNAL`（新增 API 测试：小红书 409）；
+- 抖音页内截断不推进 cursor；非 JSON 响应映射为 `PLATFORM_BLOCKED`；楼中楼异常降级 warning；
+- 运行中按进度持久化 cursor，中断后可 resume。
+
+复测：`typecheck / lint / build` 全绿，82 个测试通过。

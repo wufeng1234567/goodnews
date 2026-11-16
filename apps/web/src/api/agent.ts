@@ -3,13 +3,17 @@ import type { AgentEvent } from '@/types/agent'
 export type StreamHandlers = {
   onEvent: (event: AgentEvent) => void
   signal?: AbortSignal
+  sessionId?: string
 }
 
 export async function streamAgentRun(message: string, handlers: StreamHandlers): Promise<void> {
   const response = await fetch('/api/v1/agent/runs', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ message }),
+    body: JSON.stringify({
+      message,
+      ...(handlers.sessionId ? { sessionId: handlers.sessionId } : {})
+    }),
     signal: handlers.signal
   })
 

@@ -15,24 +15,29 @@ afterEach(() => {
   db.close()
 })
 
+export const cursorCalls: Array<string | undefined> = []
+
 function fakeService(nextCursor: string | null): CommentService {
   return {
-    fetchPreview: async () => ({
-      content: {
-        platform: 'douyin',
-        contentId: '7300000000000000000',
-        url: 'https://www.douyin.com/video/7300000000000000000',
-        title: '抖音视频',
-        author: null,
-        publishedAt: null,
-        raw: {}
-      },
-      comments: [],
-      totalFetched: 2,
-      warnings: [],
-      localContentId: 'local-content-1',
-      nextCursor
-    })
+    fetchPreview: async (input: { cursor?: string }) => {
+      cursorCalls.push(input.cursor)
+      return {
+        content: {
+          platform: 'douyin',
+          contentId: '7300000000000000000',
+          url: 'https://www.douyin.com/video/7300000000000000000',
+          title: '抖音视频',
+          author: null,
+          publishedAt: null,
+          raw: {}
+        },
+        comments: [],
+        totalFetched: 2,
+        warnings: [],
+        localContentId: 'local-content-1',
+        nextCursor
+      }
+    }
   } as unknown as CommentService
 }
 
@@ -62,6 +67,7 @@ describe('job runner cursor', () => {
   })
 
   it('can resume from a saved cursor', async () => {
+    cursorCalls.length = 0
     const runner = new JobRunner(db, fakeService('cursor-2'))
     const id = runner.create({
       url: 'https://www.douyin.com/video/7300000000000000000',
@@ -72,6 +78,7 @@ describe('job runner cursor', () => {
 
     expect(runner.resume(id)).toBe(true)
     await waitForStatus(runner, id, 'completed')
+    expect(cursorCalls).toEqual([undefined, 'cursor-2'])
   })
 
   it('refuses to resume when there is no cursor', async () => {

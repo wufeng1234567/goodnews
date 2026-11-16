@@ -127,4 +127,20 @@ describe('api routes', () => {
     })
     expect(response.statusCode).toBe(403)
   })
+
+  it('surfaces CAPABILITY_UNAVAILABLE for xiaohongshu instead of INTERNAL', async () => {
+    const response = await app.inject({
+      method: 'POST',
+      url: '/api/v1/comments/fetch',
+      headers: { origin: 'http://127.0.0.1:3000' },
+      payload: {
+        url: 'https://www.xiaohongshu.com/explore/abc123',
+        maxComments: 10,
+        includeReplies: false
+      }
+    })
+
+    expect(response.statusCode).toBe(409)
+    expect(response.json().code).toBe('CAPABILITY_UNAVAILABLE')
+  })
 })

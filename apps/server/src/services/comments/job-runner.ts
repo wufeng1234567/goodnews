@@ -83,6 +83,7 @@ export class JobRunner {
   resume(id: string): boolean {
     const job = this.get(id)
     if (!job) return false
+    if (!['cancelled', 'failed', 'interrupted', 'completed'].includes(job.status)) return false
 
     const stored = job.cursor as {
       url?: string
@@ -143,7 +144,20 @@ export class JobRunner {
     this.update(id, { status: 'running', progress: 5 })
 
     try {
-      const result = await this.comments.fetchPreview(input, controller.signal)
+      const result = await this.comments.fetchPreview(
+        input,
+        controller.signal,
+        (fetched, nextCursor) => {
+          this.update(id, {
+            progress: Math.min(
+              90,
+              Math.max(5, Math.round((fetched / Math.max(input.maxComments, 1)) * 90))
+            ),
+            total: fetched,
+            cursor: { ...input, cursor: nextCursor }
+          })
+        }
+      )
       this.update(id, {
         status: 'completed',
         progress: 100,
