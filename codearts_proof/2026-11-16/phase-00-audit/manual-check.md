@@ -1,6 +1,6 @@
 # Phase 0 手动验证清单
 
-时间：2026-11-16（16:10 修订）
+时间：2026-11-16（提交时间以 git log 为准）
 适用对象：用户在本机 `D:\goodnews` 下探查确认。
 
 ## 1. 确认旧项目未被修改
@@ -35,7 +35,7 @@ grep -c "[^[:space:]]" frontend/src/views/SocialView.vue
 
 1. `codearts_proof\2026-11-16\phase-00-audit\plan.md`
 2. `codearts_proof\2026-11-16\phase-00-audit\notes.md`
-3. `codearts_proof\2026-11-16\phase-00-audit\review\` 下两份记录
+3. `codearts_proof\2026-11-16\phase-00-audit\review\` 下五份记录
 
 重点确认以下四处是否符合预期：
 
