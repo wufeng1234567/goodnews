@@ -3,23 +3,36 @@ import { onMounted, reactive } from 'vue'
 import { usePlatformCreds } from '../composables/usePlatformCreds'
 import type { PlatformName } from '@/api/resources'
 
-const { items, loading, busy, error, message, load, save, remove } = usePlatformCreds()
+const {
+  items,
+  loading,
+  busy,
+  error,
+  message,
+  login,
+  loginBusy,
+  load,
+  save,
+  remove,
+  startLogin,
+  cancelLogin
+} = usePlatformCreds()
 
 const platforms: Array<{ id: PlatformName; label: string; note: string }> = [
   {
     id: 'bilibili',
     label: 'Bilibili',
-    note: '导入浏览器 Cookie（SESSDATA 等），可提升深翻页通过率'
+    note: '点击登录后在本机浏览器完成扫码/密码登录，成功后自动加密保存 Cookie'
   },
   {
     id: 'douyin',
     label: '抖音',
-    note: '导入包含 sessionid 的 Cookie；一级评论匿名可用，楼中楼需要登录态'
+    note: '浏览器登录后自动捕获 sessionid；一级评论匿名可用，楼中楼需要登录态'
   },
   {
     id: 'xiaohongshu',
     label: '小红书',
-    note: '需要 Cookie 与 xsec_token；Web API 还需页面签名，当前采集未启用'
+    note: '仅确认账号登录成功（非游客）才保存；Web API 仍需页面签名，当前采集未启用'
   }
 ]
 
@@ -31,6 +44,14 @@ const drafts = reactive<Record<PlatformName, { cookie: string; xsecToken: string
 
 function statusOf(platform: PlatformName) {
   return items.value.find((item) => item.platform === platform)
+}
+
+function isPending(platform: PlatformName): boolean {
+  return login.value?.platform === platform && login.value.status === 'pending'
+}
+
+function isStarting(platform: PlatformName): boolean {
+  return loginBusy.value === platform
 }
 
 async function submit(platform: PlatformName) {
@@ -47,7 +68,7 @@ onMounted(load)
   <section class="platform-auth">
     <header class="platform-auth__head">
       <h2>平台登录态</h2>
-      <p>Cookie 使用 AES-256-GCM 加密保存在本机 SQLite，接口只返回掩码。</p>
+      <p>点击“浏览器登录”会在本机打开 Chrome/Edge 登录页，登录成功后自动捕获 Cookie 并加密保存在本机 SQLite，接口只返回掩码。</p>
     </header>
 
     <p v-if="error" class="platform-auth__error">{{ error }}</p>
@@ -69,52 +90,79 @@ onMounted(load)
         </span>
       </header>
 
-      <div class="platform-card__form">
-        <label>
-          <span>Cookie</span>
-          <textarea
-            v-model="drafts[platform.id].cookie"
-            rows="2"
-            :placeholder="
-              statusOf(platform.id)?.hasCookie
-                ? '粘贴新 Cookie 可覆盖（留空表示不修改）'
-                : '粘贴浏览器 Cookie'
-            "
-          />
-        </label>
-
-        <label v-if="platform.id === 'xiaohongshu'">
-          <span>xsec_token</span>
-          <input
-            v-model="drafts[platform.id].xsecToken"
-            :placeholder="
-              statusOf(platform.id)?.hasXsecToken
-                ? '已保存，留空表示不修改'
-                : '笔记链接中的 xsec_token'
-            "
-          />
-        </label>
-
-        <div class="platform-card__actions">
-          <button
-            type="button"
-            class="platform-card__btn"
-            :disabled="busy === platform.id"
-            @click="submit(platform.id)"
-          >
-            {{ busy === platform.id ? '保存中…' : '保存登录态' }}
-          </button>
-          <button
-            v-if="statusOf(platform.id)?.hasCookie"
-            type="button"
-            class="platform-card__btn platform-card__btn--ghost"
-            :disabled="busy === platform.id"
-            @click="remove(platform.id)"
-          >
-            清除
-          </button>
-        </div>
+      <div class="platform-card__actions">
+        <button
+          type="button"
+          class="platform-card__btn"
+          :disabled="isStarting(platform.id) || isPending(platform.id)"
+          @click="startLogin(platform.id)"
+        >
+          {{ isStarting(platform.id) ? '启动浏览器…' : '浏览器登录' }}
+        </button>
+        <button
+          v-if="isPending(platform.id)"
+          type="button"
+          class="platform-card__btn platform-card__btn--ghost"
+          @click="cancelLogin"
+        >
+          取消登录
+        </button>
+        <button
+          v-if="statusOf(platform.id)?.hasCookie"
+          type="button"
+          class="platform-card__btn platform-card__btn--ghost"
+          :disabled="busy === platform.id || isPending(platform.id)"
+          @click="remove(platform.id)"
+        >
+          清除
+        </button>
       </div>
+
+      <p v-if="isPending(platform.id)" class="platform-card__login">
+        <span class="platform-card__dot" aria-hidden="true" />
+        {{ login?.message }}
+      </p>
+
+      <details class="platform-card__details">
+        <summary>手动粘贴 Cookie</summary>
+        <div class="platform-card__form">
+          <label>
+            <span>Cookie</span>
+            <textarea
+              v-model="drafts[platform.id].cookie"
+              rows="2"
+              :placeholder="
+                statusOf(platform.id)?.hasCookie
+                  ? '粘贴新 Cookie 可覆盖（留空表示不修改）'
+                  : '粘贴浏览器 Cookie'
+              "
+            />
+          </label>
+
+          <label v-if="platform.id === 'xiaohongshu'">
+            <span>xsec_token</span>
+            <input
+              v-model="drafts[platform.id].xsecToken"
+              :placeholder="
+                statusOf(platform.id)?.hasXsecToken
+                  ? '已保存，留空表示不修改'
+                  : '笔记链接中的 xsec_token'
+              "
+            />
+          </label>
+
+          <div class="platform-card__actions">
+            <button
+              type="button"
+              class="platform-card__btn platform-card__btn--ghost"
+              :disabled="busy === platform.id"
+              @click="submit(platform.id)"
+            >
+              {{ busy === platform.id ? '保存中…' : '保存登录态' }}
+            </button>
+          </div>
+        </div>
+      </details>
     </article>
   </section>
 </template>
@@ -136,6 +184,7 @@ onMounted(load)
   margin: 0 0 14px;
   color: var(--os-text-3);
   font-size: 12.5px;
+  line-height: 1.6;
 }
 
 .platform-auth__error {
@@ -198,10 +247,57 @@ onMounted(load)
   color: var(--os-primary);
 }
 
+.platform-card__login {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 10px 0 0;
+  padding: 8px 10px;
+  border-radius: var(--os-radius-sm);
+  background: var(--os-bg-subtle);
+  color: var(--os-text-2);
+  font-size: 12.5px;
+}
+
+.platform-card__dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--os-primary);
+  animation: platform-card-pulse 1.4s ease-in-out infinite;
+}
+
+@keyframes platform-card-pulse {
+  0%,
+  100% {
+    opacity: 0.35;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+.platform-card__details {
+  margin-top: 12px;
+}
+
+.platform-card__details summary {
+  cursor: pointer;
+  color: var(--os-text-3);
+  font-size: 12px;
+  user-select: none;
+}
+
+.platform-card__details summary:hover {
+  color: var(--os-text-2);
+}
+
 .platform-card__form {
   display: flex;
   flex-direction: column;
   gap: 10px;
+  margin-top: 10px;
 }
 
 .platform-card__form label {
@@ -232,6 +328,7 @@ onMounted(load)
 
 .platform-card__actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
 }
 

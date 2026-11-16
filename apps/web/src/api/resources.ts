@@ -191,3 +191,24 @@ export function removePlatformCredential(
 ): Promise<{ platform: string; removed: boolean }> {
   return apiFetch(`/platforms/${platform}/auth`, { method: 'DELETE' })
 }
+export type PlatformLoginStatus = 'pending' | 'success' | 'failed' | 'cancelled' | 'timeout'
+
+export type PlatformLoginView = {
+  loginId: string
+  platform: PlatformName
+  status: PlatformLoginStatus
+  message: string
+  createdAt: number
+}
+
+export function startPlatformLogin(platform: PlatformName): Promise<PlatformLoginView> {
+  return apiFetch(`/platforms/${platform}/login`, { method: 'POST', body: '{}' })
+}
+
+export function getPlatformLogin(loginId: string): Promise<PlatformLoginView> {
+  return apiFetch(`/platforms/login/${loginId}`)
+}
+
+export function cancelPlatformLogin(loginId: string): Promise<PlatformLoginView> {
+  return apiFetch(`/platforms/login/${loginId}/cancel`, { method: 'POST', body: '{}' })
+}

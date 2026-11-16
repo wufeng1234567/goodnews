@@ -9,6 +9,7 @@ import { SettingsRepository } from './infra/db/repositories/settings-repository.
 import { ContentRepository } from './infra/db/repositories/content-repository.js'
 import { SecretBox } from './services/credentials/crypto.js'
 import { PlatformCredentialService } from './services/credentials/platform-credentials.js'
+import { PlatformLoginService } from './services/credentials/login-service.js'
 import { ModelConfigService } from './services/model-config/service.js'
 import { LlmClient } from './services/llm/client.js'
 import { CommentService } from './services/comments/service.js'
@@ -34,6 +35,7 @@ import type { Env } from './config/env.js'
 export type AppDeps = {
   db?: Db
   secretBox?: SecretBox
+  platformLogin?: PlatformLoginService
 }
 
 export function buildApp(env: Env, deps: AppDeps = {}): FastifyInstance {
@@ -53,6 +55,8 @@ export function buildApp(env: Env, deps: AppDeps = {}): FastifyInstance {
     apiKey: env.OPENAI_API_KEY
   })
   const credentialService = new PlatformCredentialService(db, secretBox)
+  const platformLoginService =
+    deps.platformLogin ?? new PlatformLoginService(credentialService, env.DATA_DIR)
   const llmClient = new LlmClient(modelConfig)
   const commentService = new CommentService(contentRepo, credentialService)
   const jobRunner = new JobRunner(db, commentService)
@@ -108,7 +112,7 @@ export function buildApp(env: Env, deps: AppDeps = {}): FastifyInstance {
       await exportRoutes(instance, exportService)
       await hotRoutes(instance, hotService, db)
       await agentRoutes(instance, agentRuntime, db)
-      await platformRoutes(instance, credentialService)
+      await platformRoutes(instance, credentialService, platformLoginService)
     },
     { prefix: '/api/v1' }
   )
