@@ -66,6 +66,14 @@ describe('collectors parsing', () => {
     expect(detectPlatform('https://www.bilibili.com/video/BV1xx411c7mD')).toBe('bilibili')
     expect(detectPlatform('https://v.douyin.com/abc123/')).toBe('douyin')
     expect(detectPlatform('https://www.xiaohongshu.com/explore/abc')).toBe('xiaohongshu')
+    expect(
+      detectPlatform(
+        'https://www.xiaohongshu.com/explore/6a244673000000002003acdc?xsec_token=ABV4RJ9IlZiAWFb54OiNoq7muhFGxAJAFaXIT4lJ0EJgM='
+      )
+    ).toBe('xiaohongshu')
+    expect(detectPlatform('https://www.douyin.com/jingxuan?modal_id=7706972902813420838')).toBe(
+      'douyin'
+    )
     expect(() => detectPlatform('https://example.com/x')).toThrow(/无法识别的平台/)
   })
 })

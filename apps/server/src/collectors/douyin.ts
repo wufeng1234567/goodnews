@@ -17,8 +17,17 @@ export function parseDouyinUrl(input: string): string | null {
 }
 
 export function extractAwemeId(url: string): string | null {
-  const match = url.match(/\/(?:video|note)\/(\d{6,})/)
-  return match?.[1] ?? null
+  const direct = url.match(/\/(?:video|note)\/(\d{6,})/)
+  if (direct?.[1]) return direct[1]
+
+  // 精选页/发现页通过查询参数携带视频 ID：?modal_id=7706972902813420838
+  try {
+    const modal = new URL(url).searchParams.get('modal_id')
+    if (modal && /^\d{6,}$/.test(modal)) return modal
+  } catch {
+    return null
+  }
+  return null
 }
 
 export async function resolveDouyinUrl(url: string, signal: AbortSignal): Promise<string> {

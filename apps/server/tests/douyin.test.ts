@@ -18,6 +18,9 @@ describe('douyin collector', () => {
     expect(extractAwemeId('https://www.douyin.com/video/7300000000000000000')).toBe(
       '7300000000000000000'
     )
+    expect(
+      extractAwemeId('https://www.douyin.com/jingxuan?modal_id=7706972902813420838')
+    ).toBe('7706972902813420838')
   })
 
   it('parses comment fields', () => {

@@ -9,10 +9,18 @@ const API = 'https://api.bilibili.com'
 export type BilibiliTarget = { bvid?: string; aid?: number }
 
 export function parseBilibiliUrl(input: string): BilibiliTarget | null {
-  const bvMatch = input.match(/BV[0-9A-Za-z]{10}/)
-  if (bvMatch) return { bvid: bvMatch[0] }
+  let hostname = ''
+  try {
+    hostname = new URL(input).hostname.toLowerCase()
+  } catch {
+    return null
+  }
+  if (!/(^|\.)bilibili\.com$/.test(hostname)) return null
 
-  const avMatch = input.match(/\/av(\d+)/i)
+  const bvMatch = input.match(/\/video\/(BV[0-9A-Za-z]{10})/)
+  if (bvMatch?.[1]) return { bvid: bvMatch[1] }
+
+  const avMatch = input.match(/\/video\/av(\d+)/i)
   if (avMatch?.[1]) return { aid: Number(avMatch[1]) }
 
   return null
