@@ -264,26 +264,51 @@ export class PlatformLoginService {
   }
 
   private async readXhsState(task: LoginTask): Promise<XhsState> {
-    const state = await task.page
+    const probe = await task.page
       ?.evaluate(() => {
+        type Info = {
+          guest?: unknown
+          userId?: unknown
+          user_id?: unknown
+          nickname?: unknown
+          __v_isRef?: unknown
+          _rawValue?: unknown
+          _value?: unknown
+        }
         const scope = globalThis as unknown as {
-          __INITIAL_STATE__?: {
-            user?: {
-              userInfo?: { guest?: boolean; nickname?: string; userId?: string }
-            }
-          }
+          __INITIAL_STATE__?: { user?: { userInfo?: Info } }
         }
         const info = scope.__INITIAL_STATE__?.user?.userInfo
+        // 小红书可能把 userInfo 包成 Vue ref，真实数据在 _rawValue/_value
+        const source = (info?.__v_isRef ? (info._rawValue ?? info._value) : info) as
+          | Info
+          | undefined
+
+        const userId =
+          typeof source?.userId === 'string' && source.userId
+            ? source.userId
+            : typeof source?.user_id === 'string' && source.user_id
+              ? source.user_id
+              : null
+
         return {
-          hasUserInfo: Boolean(info) && Object.keys(info as object).length > 0,
-          guest: typeof info?.guest === 'boolean' ? info.guest : null,
-          hasUserId: typeof info?.userId === 'string' && info.userId.length > 0,
-          hasNickname: typeof info?.nickname === 'string' && info.nickname.length > 0
+          hasInfo: Boolean(source) && typeof source === 'object' && Object.keys(source).length > 0,
+          guest: typeof source?.guest === 'boolean' ? source.guest : null,
+          userId,
+          nickname:
+            typeof source?.nickname === 'string' && source.nickname ? source.nickname : null
         }
       })
       .catch(() => null)
 
-    return state ?? EMPTY_XHS_STATE
+    if (!probe) return EMPTY_XHS_STATE
+
+    return {
+      hasUserInfo: probe.hasInfo,
+      guest: probe.guest,
+      hasUserId: Boolean(probe.userId),
+      hasNickname: Boolean(probe.nickname)
+    }
   }
 
   private isXhsConfirmed(state: XhsState): boolean {
