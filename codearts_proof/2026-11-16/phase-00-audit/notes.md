@@ -1,7 +1,7 @@
 # Phase 0 笔记：旧项目审计、映射与决策
 
-时间：2026-11-16 15:34（16:10 修订，修复 Review P0/P1）
-状态：Phase 0 修订稿，等待独立复核
+时间：2026-11-16 15:34（16:45 修订，修复第三轮 8 项 P1 与第四轮 5 项 P1）
+状态：Phase 0 修订稿，第四轮 5 项 P1 已修，待第五轮复核
 
 ## 1. 环境事实
 
@@ -27,7 +27,7 @@
 | 后端全量 Python | `backend/**/*.py`，排除 `.venv/`、`__pycache__/`、`.pytest_cache/`、`*.egg-info` | **8,355** | **7,239** |
 | 前端组件 | `frontend/src/components/*.vue`，18 个文件 | **3,216** | **2,812** |
 | 前端页面 | `SocialView.vue` | **908** | **810** |
-| 前端页面 | `HomeView.vue` / `ExploreView.vue` | 413 / 276 | 366 / 246 |
+| 前端页面 | `HomeView.vue` / `ExploreView.vue` | 413 / 276 | 356 / 235 |
 
 统计命令：
 
@@ -188,12 +188,14 @@ goodnews_python/
 
 | # | 条件 | 处置 | 阈值 |
 |---|------|------|------|
-| R0 | 无 claims | 提前返回 insufficient | confidence ≤ 0.20 |
 | R1 | 无证据且图谱 insufficient | 整体降级 | confidence ≤ 0.25 |
 | R2 | 图谱存在矛盾且整体 true | 改 partial/false | confidence ≤ 0.75 |
 | R3 | 整体 true 但有未覆盖主张 | 改 partial | confidence ≤ 0.60 |
 | R4 | 图谱 insufficient | 置信度封顶 | ≤ 0.70 |
 | R5 | 主张缺少独立判断 | 补 insufficient | 0.0 |
+| R6 | 无 claims | 提前返回 insufficient | confidence ≤ 0.20 |
+
+> 编号与第 8 节一致（R1–R6），R0 为早期草稿编号，已废弃。
 
 ### 5.3 采集（修正版）
 
@@ -297,15 +299,17 @@ goodnews_python/
 |------------|----------------|----------|
 | `true` | `supported` | 必须有 ≥2 独立来源，否则降为 partially_supported |
 | `partially_true` | `partially_supported` | — |
-| `false` | `conflicting` | 有明确反证时 |
-| `false` | `insufficient` | 仅“未找到证据”时，不得直接判 false |
+| `false` | `conflicting` | 必须有明确反证；无反证的旧 `false` 迁移时标 `insufficient` 并加 `legacy_false_without_counter_evidence` |
 | `insufficient_evidence` | `insufficient` | 有材料但不足 |
 | `insufficient_evidence` | `unverifiable` | 完全无来源 |
 | —（新增） | `opinion` | 观点/预测 |
 
 `/api/v1/factcheck` 兼容别名返回：旧字段结构（`verdict`/`confidence`/`claims`/`evidence`/`reasoning`）+ 新字段 `evaluation` 附加，`verdict` 由 `fact_status` 反推。文档与 UI 均标注“兼容接口，建议使用 `/api/v1/evaluations`”。
 
-反推规则（必须有契约测试 `contract.factcheck_alias_roundtrip`）：
+**有损兼容说明**：`insufficient` / `unverifiable` / `opinion` 都映射为旧值
+`insufficient_evidence`，反推无法恢复原值。因此契约测试命名为
+`contract.factcheck_alias_mapping`（不是 roundtrip），只断言下表的前向映射与
+`confidence`、`evaluation.id` 一致，不断言有损项可逆。
 
 | 新 fact_status | 旧 verdict |
 |----------------|------------|
@@ -319,19 +323,20 @@ goodnews_python/
 
 ### 7.6 评价样例（Phase 2 测试基准）
 
-| # | 输入 | 期望（唯一断言） |
-|---|------|------------------|
-| S1 | 带原文链接、作者、日期的官方通报，另有 2 家媒体转述 | `source_transparency=100`（作者+链接+时间齐全）；`evidence_support=100`（≥2 独立域名）；`status=supported`；`overall=100` |
-| S2 | 社交平台截图，无链接无作者 | `source_transparency=25`；`evidence_support=null`；`status=unverifiable`；可用权重 0.65（source 0.30 + completeness 0.20 + timeliness 0.15）≥0.60 → **输出 overall=25 并标注“仅基于有限信息”** |
-| S3 | 引用 2019 年数据讨论 2026 年政策 | `timeliness=25`；`warnings` 含 `outdated_material`；总分不得因该维被“平均掩盖” |
+| # | 输入 | 关键断言（每项为确定值） |
+|---|------|--------------------------|
+| S1 | 带原文链接、作者、日期的官方通报，另有 2 家**不同域名**媒体转述 | `source_transparency=100`；`evidence_support=100`；`status=supported`（不断言 overall，因 completeness 未给定） |
+| S2 | 社交截图，只有昵称，无原文链接、无可核验时间 | `source_transparency=25`；`evidence_support=null`；`timeliness=null`；`completeness=null`；`status=unverifiable`；可用权重 0.30 < 0.60 → `overall=null` |
+| S3 | 引用 2019 年数据讨论 2026 年政策 | `timeliness=25`；`warnings` 必含 `outdated_material` |
 | S4 | 只呈现单方说法、无对方回应 | `completeness=50`；`limitations` 必含 `single_side` |
 | S5 | 纯观点评论“我觉得这个政策不行” | `status=opinion`；不计事实分；`stance_emotion.label=opinion` |
 | S6 | 评论区大量重复短句、账号名相似 | `propagation_quality.label=suspicious`；`evidence_support` 不受影响 |
-| S7 | 官方通报与另一权威来源就同一数据给出不同数值 | `status=conflicting`；`evidence_support≤40`；报告必须并列两方数值与来源 |
-| S8 | 单一自媒体转述官方文件，无可核验原文 | `status=partially_supported`；`source_transparency=50`；`evidence_support=50` |
-| S9 | 2025 年 12 月发布、2026 年 11 月评价，内容为年度统计 | `timeliness=75`（6–12 个月，未过时） |
+| S7 | 官方通报与另一权威来源就同一数据给出不同数值 | `status=conflicting`；`evidence_support=25`（R2 封顶取不高于 25 的锚点）；报告并列两方数值与来源 |
+| S8 | 有作者与发布时间、无原文链接的自媒体转述官方文件 | `status=partially_supported`；`source_transparency=50`；`evidence_support=50` |
+| S9 | 2025 年 12 月发布、2026 年 11 月评价的年度统计 | `timeliness=75`（6–12 个月，未过时） |
+| S10 | 单一媒体报道，有作者时间，但无原文、无数据、无第三方来源 | `status=insufficient`；`evidence_support=50`；`source_transparency=75` |
 
-覆盖矩阵：`supported`=S1，`unverifiable`=S2，时效边界=S3/S9，`conflicting`=S7，`partially_supported`=S8，`opinion`=S5，`insufficient` 由 R1 用例覆盖；`completeness` 边界=S4；`propagation`=S6。
+覆盖矩阵：`supported`=S1，`unverifiable`=S2，时效边界=S3/S9，`conflicting`=S7，`partially_supported`=S8，`opinion`=S5，`insufficient`=S10（有材料但不足）与 R6（无 claims 的特殊 insufficient）；`completeness` 边界=S4；`propagation`=S6。
 
 ## 8. 护栏迁移逐条对照
 
@@ -342,7 +347,7 @@ goodnews_python/
 | 旧规则（代码顺序） | 新落点 | 测试用例 |
 |--------|--------|----------|
 | R1 无证据 + 图谱不足 → 降级，conf ≤0.25（`guardrails.py:54-57`） | `evidence_support` 无任何来源时必须 `null`，不得给分；总分不计该维 | `guardrail.no_evidence` |
-| R2 图谱矛盾 → 不得整体 true，conf ≤0.75（`:60-72`） | 相关 claim `status=conflicting`；`evidence_support ≤ 40`；报告列出矛盾来源 | `guardrail.graph_contradiction` |
+| R2 图谱矛盾 → 不得整体 true，conf ≤0.75（`:60-72`） | 相关 claim `status=conflicting`；`evidence_support ≤ 25`（取不高于封顶的锚点）；报告列出矛盾来源 | `guardrail.graph_contradiction` |
 | R3 未覆盖主张 → 不得整体 true，conf ≤0.60（`:75-78`） | 存在未覆盖 claim → `completeness ≤ 50`，局限性必含未覆盖项 | `guardrail.uncovered_claims` |
 | R4 图谱不足 → conf ≤0.70（`:81-83`） | `graph.available=false` → 报告固定写“图谱不可用，未做图谱校验”；**不扣分、不加分** | `guardrail.graph_unavailable` |
 | R5 每条主张必须有结论（`:86-100`） | 每条 claim 必须有 `status` + `evidence_ids`；缺失标 `unverifiable` | `guardrail.claim_completeness` |
@@ -404,10 +409,14 @@ goodnews_python/
 ### 9.4 FTS5 中文检索（P1 修复）
 
 - 状态：**方案层可行，运行层未实测**。
-- Phase 1 末尾（依赖安装后）必须实测并记录：
-  1. `SELECT sqlite_version()` 输出实际版本，写入 `notes` 与 `/health`；
-  2. 实际执行 `CREATE VIRTUAL TABLE _fts_probe USING fts5(x, tokenize='trigram')`，确认不报错；
-  3. 若版本 < 3.34 或 trigram 不可用 → **启动 fail fast**，错误码 `FTS_UNAVAILABLE`，README 给出升级/替换说明（备选：`node:sqlite` 或外部分词 + unicode61）。
+- **阶段归属**：Phase 1 只做依赖探针（安装 better-sqlite3 后执行
+  `SELECT sqlite_version()` 与 `CREATE VIRTUAL TABLE _fts_probe USING fts5(x, tokenize='trigram')`，
+  记录结果，不建业务表）；**Phase 2 migration 启动时强制断言**，不满足则 fail fast。
+- Phase 2 断言内容：
+  1. `sqlite_version() ≥ 3.34`；
+  2. trigram 建表成功；
+  3. 若失败 → 进程启动失败，错误码 `FTS_UNAVAILABLE`，README 给出升级/替换说明
+     （备选：`node:sqlite` 或外部分词 + unicode61）。
 - 建索引：`CREATE VIRTUAL TABLE ... USING fts5(..., tokenize='trigram')`。
 - trigram 最短查询 3 字符；**< 3 字符自动回退** `LIKE '%q%'`（限制结果数，避免全表扫描放大）。
 - 中文不额外分词，直接 3-gram 切分；英文与数字同样按 3-gram。
@@ -512,10 +521,16 @@ agent tools ──┘
 - 第三轮复核 8 项 P1 已修：
   1. XHS 路线 A 标注 spike gate，未通过前不作承诺；
   2. Google News 解码标注未验证 + 三条测试设计；
-  3. FTS5 要求 Phase 1 实测版本 + 启动 fail fast；
-  4. 补每维判定语句，S2 改为唯一断言；
-  5. 样例补 S7–S9，覆盖 conflicting / partially_supported / 时效边界；
+  3. FTS5 要求实测版本 + 启动 fail fast；
+  4. 补每维判定语句，S2 改为确定值断言；
+  5. 样例补 S7–S10，覆盖 conflicting / partially_supported / timeliness / insufficient；
   6. 统计表补非空列与口径说明；
   7. 性能 DoD 改为可度量指标；
-  8. 状态文档统一为“待第四轮子代理复核”。
-- P2 已处理：R0→R6 重编号并说明；FTS5 测试统一为 6 类；S1 锚点具体化；兼容别名加契约测试。
+  8. 状态文档统一。
+- 第四轮复核 5 项 P1 已修：
+  1. S2 输入改为“只有昵称”，与锚点 25 档一致；completeness 显式 null；
+  2. HomeView / ExploreView 非空行更正为 356 / 235；
+  3. 护栏编号全仓统一为 R1–R6（5.2 与第 8 节一致，R0 废弃）；
+  4. FTS5 归属改为“Phase 1 探针 + Phase 2 强制断言”，消除阶段边界冲突；
+  5. S7 封顶值改为 25（落在锚点上），表头改为“关键断言”。
+- 第四轮 P2 已处理：新增 S10 覆盖 insufficient；兼容别名改为有损映射并改名测试；S1/S8 输入补齐锚点条件；性能 DoD 增加环境说明。

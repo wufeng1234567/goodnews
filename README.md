@@ -42,7 +42,8 @@ goodnews_ts/
 
 ## 可选依赖：小红书采集
 
-小红书默认走“纯算签名”路线评估；若该路线不可行，采集能力依赖可选组件 Playwright：
+小红书优先评估“纯算签名”路线（**未验证，Phase 3 spike gate**：连续 3 次成功前
+不承诺“无需浏览器”）；若该路线不可行，采集能力依赖可选组件 Playwright：
 
 - `playwright` 放在 `optionalDependencies`，**默认不安装**。
 - 未安装时调用小红书采集返回 `CAPABILITY_UNAVAILABLE`，并给出安装指引，不会伪造成功。
