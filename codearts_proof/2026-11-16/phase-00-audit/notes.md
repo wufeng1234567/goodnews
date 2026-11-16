@@ -1,7 +1,7 @@
 # Phase 0 笔记：旧项目审计、映射与决策
 
 时间：2026-11-16（记录时间；提交时间以 git log 为准）
-状态：Phase 0 修订稿，第八轮 1 项 P1 已修，待第九轮复核
+状态：Phase 0 修订稿，第九轮 1 项 P1 已修，待第十轮复核
 
 ## 1. 环境事实
 
@@ -32,10 +32,10 @@
 统计命令：
 
 ```bash
-find backend/app -name '*.py' -print0 | xargs -0 wc -l           # 总行
-find backend/app -name '*.py' -print0 | xargs -0 grep -c '[^[:space:]]'  # 非空行
-wc -l frontend/src/views/SocialView.vue                          # 前端总行
-grep -c '[^[:space:]]' frontend/src/views/SocialView.vue         # 前端非空行
+find backend/app -name '*.py' -print0 | xargs -0 wc -l | tail -1
+find backend/app -name '*.py' -print0 | xargs -0 grep -c '[^[:space:]]' | awk -F: '{s+=$2} END{print s}'
+wc -l frontend/src/views/SocialView.vue
+grep -c '[^[:space:]]' frontend/src/views/SocialView.vue
 ```
 
 > **口径差异说明**：`wc -l` 统计换行符，PowerShell `Measure-Object -Line` /
@@ -202,7 +202,7 @@ goodnews_python/
 | 平台 | 真实实现 | 能力边界 |
 |------|----------|----------|
 | Bilibili | `httpx` 直连公开 API；全量主评论 `mode=2` cursor；楼中楼 `/x/v2/reply/reply`；失败回退 WBI 签名 | 匿名可采；深翻页需 Cookie，易触发 `-412` |
-| 抖音 | 纯 HTTP，无浏览器；一级评论匿名（`a_bogus` 用占位 `"1"`）；**详情**需 `websign` 签名 + 登录态；楼中楼需登录态 | 一级评论可匿名，详情/楼中楼受限 |
+| 抖音 | 纯 HTTP，无浏览器；一级评论匿名（`a_bogus` 用占位 `"1"`，失败时用本地 JS 生成签名重试）；**详情**需 `websign` 签名 + 登录态；楼中楼需登录态 | 一级评论可匿名，详情/楼中楼受限 |
 | 小红书 | **Playwright 打开页面，拦截页面自身 XHR JSON**；滚动 14–500 次触发懒加载；`body.inner_text()` 仅用于识别登录墙 | 必须真实登录态；请求签名由页面 JS 生成 |
 
 **表述纠正**：数据主体来自 XHR/JSON；DOM 仅用于登录墙判断与触发加载，不提取评论内容。网页正文提取另走 readability（旧版 trafilatura）。
@@ -264,6 +264,9 @@ goodnews_python/
 > **缺失与 0 的区别（优先级）**：无数据 / 无法判断一律 `score=null`，
 > 按 7.3 处理，**不得记 0**；0 只用于“有材料且已判断，但质量完全不可用”。
 > 7.3 的缺失规则优先于本表 0 档。
+>
+> **多档重叠规则**：同一输入同时满足多档时，取能够支撑的最高档；0 档只用于
+> “内容完全不可用”（无关、伪造、已废止/被撤销），不与“过时、信息少”混用。
 
 **每维具体判定语句**（用于让不同实现给出一致分数）：
 
@@ -271,7 +274,7 @@ goodnews_python/
 |------|---|----|----|----|-----|
 | `source_transparency` | 有署名但伪造或与内容无关 | 只有昵称，无原文链接或时间 | 有作者与时间，但无原始出处链接 | 作者 + 原文链接 + 时间齐全 | 齐全且标注引用出处与机构资质 |
 | `evidence_support` | 有来源但与主张无关或纯属编造 | 仅作者自述 | 1 条间接来源或单一二手转述 | 有原文/数据 + 1 条第三方来源 | ≥2 个不同域名独立来源一致 |
-| `timeliness` | 有明确时间但内容已完全失效（如 10 年前数据用于当期政策） | 引用 5 年以上材料且未说明时效 | 引用 2–5 年材料，或 1–3 年内但未更新 | 6–12 个月内，或旧材料已说明时效 | 近 6 个月内且注明更新时间 |
+| `timeliness` | 有材料但内容完全不可用（引用已废止法规、数据被官方撤销） | 引用 5 年以上材料且未说明时效（如 10 年前数据用于当期政策） | 引用 2–5 年材料，或 1–3 年内但未更新 | 6–12 个月内，或旧材料已说明时效 | 近 6 个月内且注明更新时间 |
 | `completeness` | 有材料但与主题无关 | 缺关键背景，单方说法 | 有背景但遗漏重要一方 | 背景与多方说法基本齐全 | 上下文完整，含反方回应与边界条件 |
 | `stance_emotion` | 不适用 | 不适用 | 不适用 | 不适用 | 不适用 |
 | `propagation_quality` | 不适用 | 不适用 | 不适用 | 不适用 | 不适用 |
@@ -279,8 +282,8 @@ goodnews_python/
 > 这两个维度不输出 `score`，只输出 label 与强度；"不适用"表示不参与锚点评分。
 > 强度字段固定为 `intensity: 0–100` 整数，0 表示没有该特征，100 表示极强。
 >
-> 时间档位边界统一为左闭右开：6 个月、12 个月、2 年、5 年。落在边界值时取较高档
-> （例如正好 12 个月按 75 档处理，正好 6 个月按 100 档处理）。
+> 时间档位边界取高档（含边界）：正好 6 个月按 100 档，正好 12 个月按 75 档，
+> 正好 2 年按 50 档，正好 5 年按 25 档。
 
 > 时间阈值可在配置中调整，但默认值必须固定并可测试；调整需更新本表与样例。
 
@@ -347,13 +350,13 @@ goodnews_python/
 
 | # | 输入 | 关键断言（每项为确定值） |
 |---|------|--------------------------|
-| S1 | 带原文链接、作者、日期的官方通报，另有 2 家**不同域名**媒体转述 | `source_transparency=100`；`evidence_support=100`；`status=supported`（不断言 overall，因 completeness 未给定） |
+| S1 | 带原文链接、作者、日期的官方通报，另有 2 家**不同域名**媒体转述 | `source_transparency=100`；`evidence_support=100`；`status=supported`（本轮不断言 overall） |
 | S2 | 社交截图，只有昵称，无原文链接、无可核验时间 | `source_transparency=25`；`evidence_support=null`；`timeliness=null`；`completeness=null`；`status=unverifiable`；可用权重 0.30 < 0.60 → `overall=null` |
 | S3 | 引用 2019 年数据讨论 2026 年政策 | `timeliness=25`；`warnings` 必含 `outdated_material` |
 | S4 | 有基本背景，但只呈现单方说法、无对方回应 | `completeness=50`；`limitations` 必含 `single_side` |
-| S5 | 纯观点评论“我觉得这个政策不行” | `status=opinion`；不计事实分；`stance_emotion.label=opinion` |
-| S6 | 评论区大量重复短句、账号名相似 | `propagation_quality.label=suspicious`；`evidence_support` 不受影响 |
-| S7 | 官方通报与另一权威来源就同一数据给出不同数值 | `status=conflicting`；`evidence_support=25`（R2 封顶取不高于 25 的锚点）；报告并列两方数值与来源 |
+| S5 | 纯观点评论“我觉得这个政策不行” | `status=opinion`；`overall=null`、`confidence=null`；`stance_emotion.label=opinion` |
+| S6 | 评论区大量重复短句、账号名相似 | `propagation_quality.label=suspicious`；与“同内容但无刷屏评论”的对照输入相比，`evidence_support` 不变 |
+| S7 | 官方通报与另一权威来源就同一数据给出不同数值 | `status=conflicting`；`evidence_support=25`（R2 封顶，取 25 档）；报告并列两方数值与来源 |
 | S8 | 有作者与发布时间、无原文链接的自媒体转述官方文件 | `status=partially_supported`；`source_transparency=50`；`evidence_support=50` |
 | S9 | 2025 年 12 月发布、2026 年 11 月评价的年度统计 | `timeliness=75`（6–12 个月，未过时） |
 | S10 | 单一媒体报道，有作者时间，但无原文链接、无数据、无第三方来源 | `status=insufficient`；`evidence_support=50`；`source_transparency=50` |
@@ -378,9 +381,9 @@ goodnews_python/
 | `propagation_quality.label` | `normal` / `suspicious` / `abnormal` |
 | `fact_status` | 6 值见 7.4 |
 
-新增标签必须同时更新本表与对应快照测试。R3 的“局限性必含未覆盖项”固定使用
-`limitations=["uncovered_claims"]`；R6 固定使用 `reason="no_claims"`；R4 固定使用
-`limitations=["graph_unavailable"]`。
+新增标签必须同时更新本表与对应快照测试。R3 的“局限性必含未覆盖项”要求
+`limitations` **必含** `uncovered_claims`（可与其他值并存）；R6 固定使用
+`reason="no_claims"`；R4 要求 `limitations` **必含** `graph_unavailable`。
 
 ### 7.8 维度对象 schema
 
@@ -389,22 +392,66 @@ type DimensionKey =
   | 'source_transparency' | 'evidence_support' | 'timeliness'
   | 'completeness' | 'stance_emotion' | 'propagation_quality'
 
-type DimensionStatus = 'scored' | 'unverifiable' | 'not_applicable'
+type ScoredDimension = {
+  key: 'source_transparency' | 'evidence_support' | 'timeliness' | 'completeness'
+  score: number | null            // 0–100；null 仅当 status=unverifiable
+  status: 'scored' | 'unverifiable'
+  evidence_ids: string[]
+  note?: string
+}
 
-type DimensionResult = {
-  key: DimensionKey
-  score: number | null        // 0–100，仅计分维度；其余为 null
-  status: DimensionStatus
-  label?: 'neutral' | 'opinion' | 'emotional' | 'incitement'
-        | 'normal' | 'suspicious' | 'abnormal'
-  intensity?: number          // 0–100 整数，仅 stance/propagation
-  evidence_ids: string[]      // 可追溯来源
-  note?: string               // 用户可读说明，不含判断性结论
+type StanceDimension = {
+  key: 'stance_emotion'
+  score: null
+  status: 'not_applicable'
+  label: 'neutral' | 'opinion' | 'emotional' | 'incitement'
+  intensity: number               // 0–100 整数
+  evidence_ids: string[]
+  note?: string
+}
+
+type PropagationDimension = {
+  key: 'propagation_quality'
+  score: null
+  status: 'not_applicable'
+  label: 'normal' | 'suspicious' | 'abnormal'
+  intensity: number               // 0–100 整数
+  evidence_ids: string[]
+  note?: string
+}
+
+type DimensionResult = ScoredDimension | StanceDimension | PropagationDimension
+
+type EvaluationResult = {
+  id: string
+  fact_status: 'supported' | 'partially_supported' | 'insufficient'
+             | 'conflicting' | 'unverifiable' | 'opinion'
+  overall: number | null           // 可用权重 < 0.60 时为 null
+  confidence: number | null        // overall / 100；overall=null 时为 null
+  dimensions: DimensionResult[]
+  claims: Array<{
+    id: string
+    text: string
+    fact_status: 'supported' | 'partially_supported' | 'insufficient'
+               | 'conflicting' | 'unverifiable' | 'opinion'
+    evidence_ids: string[]
+  }>
+  warnings: string[]
+  limitations: string[]
+  reason?: 'no_claims'
+  summary: string                  // 一句话结论
+  created_at: string
 }
 ```
 
-约束：`status=scored` 时 `score` 必须非 null；`status=unverifiable` 时
-`score=null` 且 `evidence_ids=[]`；`status=not_applicable` 仅用于 stance/propagation。
+约束：
+
+- `status=scored` 时 `score` 必须非 null；`status=unverifiable` 时 `score=null`
+  且 `evidence_ids=[]`。
+- `label` 按 key 判别，`stance_emotion` 不得出现 `normal`/`suspicious`/`abnormal`。
+- `intensity` 仅 stance/propagation 有，必须是 0–100 整数。
+- `evidence_ids` 可引用输入材料自身的 `content_id`（用户提供的内容即来源之一），
+  但不得为空数组却给分。
 
 ## 8. 护栏迁移逐条对照
 
@@ -426,7 +473,7 @@ type DimensionResult = {
 | # | 规则 | 测试用例 |
 |---|------|----------|
 | R7 | `evidence_support ≥ 75` 必须 ≥2 个不同域名来源，否则封顶 50（不高于 74 的最大锚点） | `guardrail.evidence_independence` |
-| R8 | 非社媒内容不输出 `propagation_quality`（必须 null），禁止伪造评论区数据 | `guardrail.propagation_social_only` |
+| R8 | 非社媒内容 `propagation_quality` 必须 `status=not_applicable`、`score=null`、不输出 `label`，禁止伪造评论区数据 | `guardrail.propagation_social_only` |
 | R9 | 来源为未解析的 Google News 内部链接 → `source_transparency ≤ 50` 且标注“未解析为源站链接” | `guardrail.unresolved_source_link` |
 | R10 | `stance_emotion` 只允许输出 label 枚举 + 强度，禁止“好/坏/可信/不可信/真实/虚假/骗/洗白”等判断词（禁用词表固定，新增需评审） | `guardrail.stance_descriptive_only` |
 | R11 | 每个计分维度必须提供 `evidence_ids`，否则 `score=null` + `status=unverifiable`；禁止无来源给分 | `guardrail.traceable_scores` |
@@ -612,5 +659,7 @@ agent tools ──┘
   2. 7.3 定义 `confidence = overall/100`，`overall=null` 时 `confidence=null`，兼容别名返回 0 + warning。
 - 第六轮 P2 已处理：S7 封顶语义说明；S8/S10 边界判定句；迁移说明分 `insufficient` / `unverifiable`；7.2 stance/propagation 改“不适用”；completeness 笔误；时间戳；review 份数；评审文件名规范；Phase 2 路由处置表述。
 - 第七轮复核 1 项 P1 已修：`confidence` 断言改为条件化（新侧非 null 时相等；null 时别名返回 0 且必含 `insufficient_for_confidence`）。
-- 第七轮 P2 已处理：manual-check 份数改六；列表换行；`intensity` 定义 0–100；R2 封顶写明即 25；路线 A 措辞改为“假定无需浏览器”；`/capabilities.reason` 定义枚举。- 第八轮复核 1 项 P1 已修：7.2 的 0 档改为“有材料但完全不可用”，并明确 7.3 的 `null` 规则优先、0 档不用于缺失场景；同时给 timeliness 补齐档位、消除边界重叠。
-- 第八轮 P2 已处理：warnings 写法统一“至少包含”；R11 改为 `evidence_ids` 缺失即 null；R10 补禁用词表；R4 绑定 `graph_unavailable`；新增 7.8 维度对象 schema；manual-check 不再写死份数；plan 提交状态与第二/三轮证据链说明。
+- 第七轮 P2 已处理：manual-check 份数改六；列表换行；`intensity` 定义 0–100；R2 封顶写明即 25；路线 A 措辞改为“假定无需浏览器”；`/capabilities.reason` 定义枚举。
+- 第八轮复核 1 项 P1 已修：7.2 的 0 档改为“有材料但完全不可用”，并明确 7.3 的 `null` 规则优先、0 档不用于缺失场景；同时给 timeliness 补齐档位、消除边界重叠。
+- 第八轮 P2 已处理：warnings 写法统一“至少包含”；R11 改为 `evidence_ids` 缺失即 null；R10 补禁用词表；R4 绑定 `graph_unavailable`；新增 7.8 维度对象 schema；manual-check 不再写死份数；plan 提交状态与第二/三轮证据链说明。- 第九轮复核 1 项 P1 已修：timeliness 0 档与 25 档重叠（S3 有二义）；0 档改为“引用废止法规/数据被撤销”，25 档承接“5 年以上材料”，并新增“多档重叠取最高档、0 档不与过时混用”的通用规则。
+- 第九轮 P2 已处理：边界表述改“取高档（含边界）”；7.8 改为按 key 判别联合并补 `EvaluationResult` 顶层 schema；R11 说明 `evidence_ids` 可引用输入内容；R8 明确 `status=not_applicable`；S5 补 `overall=null`；S6 补对照基线；S7 统一“取 25 档”；7.7 改“必含”；S1 理由简化；统计命令补 awk 求和；列表换行；提交表述与抖音签名重试补全。
