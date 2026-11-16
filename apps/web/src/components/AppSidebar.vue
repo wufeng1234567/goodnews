@@ -121,10 +121,12 @@ function onKeydown(event: KeyboardEvent) {
 onMounted(() => {
   void loadSessions()
   window.addEventListener('keydown', onKeydown)
+  window.addEventListener('goodnews:session-updated', loadSessions)
 })
 
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKeydown)
+  window.removeEventListener('goodnews:session-updated', loadSessions)
   stopResize()
 })
 </script>

@@ -31,6 +31,7 @@ async function scrollToBottom() {
 async function handleSend(text: string) {
   await send(text)
   await scrollToBottom()
+  window.dispatchEvent(new CustomEvent('goodnews:session-updated'))
 }
 
 function onSuggestion(text: string) {
