@@ -1,7 +1,7 @@
 # Phase 0 笔记：旧项目审计、映射与决策
 
 时间：2026-11-16（记录时间；提交时间以 git log 为准）
-状态：Phase 0 方案定稿（要素计分 + SQLite/graphology 图谱 + 质量优先依赖 + 后端规划），待复核
+状态：Phase 0 方案定稿并完成定稿复核修复（评价模型 4 P0 + 后端 2 P0 已修），可进入 Phase 1
 
 ## 1. 环境事实
 
@@ -251,29 +251,40 @@ goodnews_python/
 
 ### 7.2 要素清单计分（每个计分维度 4 要素 × 25 分）
 
-每个计分维度固定 4 个可独立判断的要素，满足 1 项得 25 分，分数天然落在
-0 / 25 / 50 / 75 / 100，不存在描述重叠，也不存在兜底与档位冲突。
+每个计分维度固定 4 个可独立判断的要素，满足 1 项得 25 分，分数落在
+0 / 25 / 50 / 75 / 100。要素判定只看材料本身，不依赖图谱；图谱只通过第 8 节
+护栏影响最终值。
+
+**要素判定口径**（统一定义，避免实现分歧）：
+
+- 发布者：文中出现的作者名、昵称、机构名均可，不要求身份已验证；
+- 原文链接：可点击/可复制的原始出处 URL，仅提及媒体名称不算；
+- 发布时间：内容自身标注的时间；转述他人材料时可用被引用材料的明确时间；
+- 引用出处/资质：文中给出的来源说明（“据 XX 报道”“见附件”）或机构资质描述；
+- 第三方：与发布者不同的独立主体（媒体、机构、个人），不含作者自述与同一主体的转载；
+- 有基本背景：交代时间/地点/主体/缘由中至少 2 项；
+- 明确说明只有一方：文中出现“仅一方回应”“对方未回应”等明确表述。
 
 | 维度 | 要素 1（25） | 要素 2（25） | 要素 3（25） | 要素 4（25） |
 |------|-------------|-------------|-------------|-------------|
 | `source_transparency` | 有可识别的发布者（含昵称/机构名） | 有原文链接 | 有发布时间 | 有引用出处或机构资质说明 |
 | `evidence_support` | 有原始材料（原文/数据/原始截图） | 有 ≥1 条第三方来源 | 有 ≥2 个不同域名来源 | 来源与主张一致、无矛盾 |
-| `timeliness` | 有明确发布时间 | 发布时间在 2 年内 | 发布时间在 12 个月内 | 发布时间在 6 个月内 |
+| `timeliness` | 有明确发布时间或明确引用材料时间 | 时间在 2 年内 | 时间在 12 个月内 | 时间在 6 个月内 |
 | `completeness` | 有基本背景 | 呈现至少两方说法，或明确说明只有一方 | 包含反方回应 | 说明边界或适用条件 |
 
-**计分规则**
+**计分规则（null 优先）**
 
-- `score = 满足要素数 × 25`。
-- 满足 0 项且无材料 → `score=null`、`status=unverifiable`。
-- 各维 null 条件：
-  - `source_transparency`：无任何发布者、无链接、无时间；
-  - `evidence_support`：无原始材料且无任何第三方来源；
-  - `timeliness`：无发布时间；
-  - `completeness`：无正文材料。
-- `stance_emotion` / `propagation_quality` 不输出 `score`，只输出
-  `label` + `intensity`（0–100 整数）。
-- 要素判定只看材料本身，**不依赖图谱**；图谱只通过第 8 节护栏影响最终值。
-- 时间要素按“距评价时点”计算，边界取高档（含边界）。
+1. **先判 null**：命中该维 null 条件 → `score=null`、`status=unverifiable`，
+   **不进入要素计分**，即使 0 项满足也不记 0。
+2. 未命中 null → `score = 满足要素数 × 25`；0 项满足 = 0 分（有材料但一项不满足）。
+3. null 条件：
+   - `source_transparency`：无发布者且无链接且无时间；
+   - `evidence_support`：无原始材料且无任何第三方来源；
+   - `timeliness`：无任何时间；
+   - `completeness`：无正文材料。
+4. `stance_emotion` / `propagation_quality` 不输出 `score`，只输出
+   `label` + `intensity`（0–100 整数）。
+5. 时间要素按“距评价时点”计算，边界取高档（含边界）。
 
 **可解释性要求**：报告必须列出每个维度“满足 / 未满足”的要素清单，
 用户能直接看到分数由哪几项构成，而不是只看到一个数字。
@@ -283,14 +294,17 @@ goodnews_python/
 | 作者 + 链接 + 时间 + 出处 | 4 项 | 100 |
 | 作者 + 时间 | 2 项 | 50 |
 | 只有昵称 | 1 项 | 25 |
-| 伪造署名 | —（R11 直接置 0） | 0 |
-| 无任何来源 | — | null |
+| 伪造署名 | 1 项 → R11 覆盖为 0 | 0 |
+| 无任何来源 | null 条件命中 | null |
 
 ### 7.3 缺失处理
 
 - 无数据 → `score: null` + `status: "unverifiable"`，**不记 0**（0 表示“确实很差”，不能与“没有数据”混淆）。
 - 总分只对 `score != null` 的计分维度按权重**归一化**：
   `overall = Σ(score_i × weight_i) / Σ(weight_i)`，仅计入可用维度。
+- **无证据即无总分**：`evidence_support.score = null` 时，`overall` 强制为 `null`、
+  `confidence = null`，不按剩余维度计算。理由：没有证据支撑时，其余维度的高分
+  会制造虚假确定性（对齐旧版 R1“无证据整体降级”）。
 - 可用权重和 < 0.60 → 不输出总分，显示“数据不足，不计算总分”。
 - 总分仅辅助，报告固定标注“总分不代表真伪判断”。
 - **`confidence` 定义**：`confidence = overall / 100`（0–1）；`overall=null` 时
@@ -308,6 +322,12 @@ goodnews_python/
 | `unverifiable` | 没有任何可追溯来源 |
 | `opinion` | 观点、预测、价值判断，不可事实核验 |
 
+> **与维度得分的独立性**：`fact_status` 由“主张与证据的对应关系”决定，与维度
+> 得分独立判定。因此可能出现“evidence_support=100 但 status=insufficient”
+> （材料齐全，但主张超出材料范围），这是预期行为，报告需解释原因。
+> 同理，`source_transparency=25` 只表示“有发布者标识”，不等于“可追溯来源”，
+> 与 `unverifiable` 不冲突。
+>
 > **特殊分支**：未抽取到任何 claims 时输出 `insufficient`，但必须带
 > `reason="no_claims"`，不适用“有材料但不足”的常规定义；报告措辞固定为
 > “未提取到可评价说法”。
@@ -352,11 +372,11 @@ goodnews_python/
 | S1 | 带原文链接、作者、日期的官方通报，另有 2 家**不同域名**媒体转述 | `source_transparency=100`；`evidence_support=100`；`status=supported`（本轮不断言 overall） |
 | S2 | 社交截图，只有昵称，无原文链接、无可核验时间 | `source_transparency=25`；`evidence_support=null`；`timeliness=null`；`completeness=null`；`status=unverifiable`；可用权重 0.30 < 0.60 → `overall=null` |
 | S3 | 引用 2019 年数据讨论 2026 年政策 | `timeliness=25`；`warnings` 必含 `outdated_material` |
-| S4 | 有基本背景，但只呈现单方说法、无对方回应 | `completeness=50`；`limitations` 必含 `single_side` |
+| S4 | 有基本背景，且明确说明只有一方说法、无对方回应 | `completeness=50`（要素 1+2）；`limitations` 必含 `single_side` |
 | S5 | 纯观点评论“我觉得这个政策不行” | `status=opinion`；`overall=null`、`confidence=null`；`stance_emotion.label=opinion` |
 | S6 | 评论区大量重复短句、账号名相似 | `propagation_quality.label=suspicious`；与“同内容但无刷屏评论”的对照输入相比，`evidence_support` 不变 |
 | S7 | 官方通报与另一权威来源就同一数据给出不同数值 | `status=conflicting`；`evidence_support=25`（R2 封顶，取 25 档）；报告并列两方数值与来源 |
-| S8 | 有作者与发布时间、无原文链接的自媒体转述官方文件 | `status=partially_supported`；`source_transparency=50`；`evidence_support=50` |
+| S8 | 有作者与发布时间、无原文链接、未标注引用出处的自媒体转述 | `status=partially_supported`；`source_transparency=50`；`evidence_support=50` |
 | S9 | 2025 年 12 月发布、2026 年 11 月评价的年度统计 | `timeliness=75`（6–12 个月，未过时） |
 | S10 | 单一媒体报道，有作者时间，但无原文链接、无数据、无第三方来源 | `status=insufficient`；`evidence_support=50`；`source_transparency=50` |
 | S11 | 昵称明显伪造权威机构、无链接无时间 | `source_transparency=0`（R11 伪造署名直接置 0，优先于要素计分）；其他维度按实际材料判定 |
@@ -368,9 +388,10 @@ goodnews_python/
 > S8 source 2/4、evidence 2/4；S9 timeliness 3/4；S10 source 2/4、evidence 2/4；
 > S11 source 1/4（R11 后 0）。
 
-> **S8 与 S10 的边界判定**：两者都是单来源，区别在“是否有可核验的核心事实线索”。
-> S8 能指向具体官方文件（部分支持，`partially_supported`）；S10 只有媒体叙述、
-> 无原文链接与数据（`insufficient`）。
+> **S8 与 S10 的边界判定**：两者 source / evidence 都是 2/4（50 分），差异只在
+> `fact_status` 与报告措辞——S8 的转述明确指向具体官方文件，可推断原始来源；
+> S10 只有媒体叙述、无可指认的原始文件。分数相同不代表结论相同，报告必须解释
+> 这一差异，不得只凭分数下结论。
 >
 > **封顶优先于要素计分**：S7 的要素分为 75（4 项满足 3 项），R2 取
 > `min(75, 25) = 25`；报告必须说明这是“冲突导致的封顶”，不是要素本身只有 1 项。
@@ -397,11 +418,13 @@ type DimensionKey =
   | 'source_transparency' | 'evidence_support' | 'timeliness'
   | 'completeness' | 'stance_emotion' | 'propagation_quality'
 
+type ElementState = { id: string; met: boolean }
+
 type ScoredDimension =
-  | { key: 'source_transparency'; score: number | null; status: 'scored' | 'unverifiable'; evidence_ids: string[]; note?: string }
-  | { key: 'evidence_support';    score: number | null; status: 'scored' | 'unverifiable'; evidence_ids: string[]; note?: string }
-  | { key: 'timeliness';          score: number | null; status: 'scored' | 'unverifiable'; evidence_ids: string[]; note?: string }
-  | { key: 'completeness';        score: number | null; status: 'scored' | 'unverifiable'; evidence_ids: string[]; note?: string }
+  | { key: 'source_transparency'; score: number | null; status: 'scored' | 'unverifiable'; elements: ElementState[]; evidence_ids: string[]; note?: string }
+  | { key: 'evidence_support';    score: number | null; status: 'scored' | 'unverifiable'; elements: ElementState[]; evidence_ids: string[]; note?: string }
+  | { key: 'timeliness';          score: number | null; status: 'scored' | 'unverifiable'; elements: ElementState[]; evidence_ids: string[]; note?: string }
+  | { key: 'completeness';        score: number | null; status: 'scored' | 'unverifiable'; elements: ElementState[]; evidence_ids: string[]; note?: string }
 
 type StanceDimension = {
   key: 'stance_emotion'
@@ -429,7 +452,8 @@ type EvaluationResult = {
   id: string
   fact_status: 'supported' | 'partially_supported' | 'insufficient'
              | 'conflicting' | 'unverifiable' | 'opinion'
-  overall: number | null           // 可用权重 < 0.60 时为 null
+  overall: number | null           // 可用权重 < 0.60 时为 null；evidence=null 时强制 null
+  usable_weight: number            // 可用维度权重之和，用于自证归一化
   confidence: number | null        // overall / 100；overall=null 时为 null
   dimensions: DimensionResult[]
   claims: Array<{
@@ -465,7 +489,7 @@ type EvaluationResult = {
 | 旧规则（代码顺序） | 新落点（要素计分模型） | 测试用例 |
 |--------|--------|----------|
 | R1 无证据 + 图谱不足 → 降级，conf ≤0.25（`guardrails.py:54-57`） | 无任何来源 → `evidence_support.score=null`、`status=unverifiable`，不进入总分 | `guardrail.no_evidence` |
-| R2 图谱矛盾 → 不得整体 true，conf ≤0.75（`:60-72`） | 相关 claim `status=conflicting`；`evidence_support.score = min(要素分, 25)`（**不是直接置 25**，0 分与 null 保持原值）；报告并列矛盾双方 | `guardrail.graph_contradiction` |
+| R2 图谱矛盾 → 不得整体 true，conf ≤0.75（`:60-72`） | 相关 claim `status=conflicting`；`evidence_support.score = min(要素分, 25)`（**不是直接置 25**，0 分与 null 保持原值）；报告并列矛盾双方。**仅当矛盾来自图谱时触发**；检索来源之间的矛盾由 `evidence_support` 要素 4 处理，不重复扣分 | `guardrail.graph_contradiction` |
 | R3 未覆盖主张 → 不得整体 true，conf ≤0.60（`:75-78`） | 存在未覆盖 claim → `completeness.score = min(要素分, 50)`；`limitations` 必含 `uncovered_claims` | `guardrail.uncovered_claims` |
 | R4 图谱不足 → conf ≤0.70（`:81-83`） | `graph.available=false` → 报告固定写“图谱不可用，未做图谱校验”，`limitations` 必含 `graph_unavailable`；**不扣分、不加分** | `guardrail.graph_unavailable` |
 | R5 每条主张必须有结论（`:86-100`） | 每条 claim 必须有 `fact_status` + `evidence_ids`；缺失标 `unverifiable` | `guardrail.claim_completeness` |
@@ -479,12 +503,12 @@ type EvaluationResult = {
 | R8 | 来源为未解析的 Google News 内部链接 → `source_transparency.score = min(要素分, 50)` 且标注“未解析为源站链接” | `guardrail.unresolved_source_link` |
 | R9 | `stance_emotion` 只允许输出 label 枚举 + 强度，禁止“好/坏/可信/不可信/真实/虚假/骗/洗白”等判断词（禁用词表固定，新增需评审） | `guardrail.stance_descriptive_only` |
 | R10 | 每个计分维度必须提供 `evidence_ids`，否则 `score=null` + `status=unverifiable`；禁止无来源给分 | `guardrail.traceable_scores` |
-| R11 | 发布者署名被识别为伪造/冒用（如冒充权威机构）→ `source_transparency.score = 0`，优先于要素计分 | `guardrail.forged_publisher` |
+| R11 | 发布者署名被识别为伪造/冒用（如冒充权威机构）→ `source_transparency.score = 0`（覆盖要素计分）；若该维本应为 `null`（无任何材料），保持 `null` | `guardrail.forged_publisher` |
 
 > 原“R7 ≥75 需 ≥2 个不同域名”已删除：该约束已内化为
 > `evidence_support` 的要素 3，避免同一条规则在两处维护。
-> 所有封顶一律写成 `min(要素分, 封顶值)`，禁止“直接置值”，
-> 以保证 0 分与 null 不被抬升。
+> 所有封顶一律写成 `min(要素分, 封顶值)`；R11 是“覆盖为 0”的特例，
+> 但同样受 null 优先约束，不得把 null 抬升为 0。
 
 ## 9. 平台能力矩阵与两条降级路线
 
@@ -559,28 +583,37 @@ LLM 把 claim 映射成 `(subject, predicate, object)`，在图里精确查，�
 
 ```sql
 CREATE TABLE entities (
-  id TEXT PRIMARY KEY, name TEXT NOT NULL, type TEXT, created_at TEXT NOT NULL
+  id          TEXT PRIMARY KEY,
+  name        TEXT NOT NULL UNIQUE,          -- natural key
+  name_key    TEXT NOT NULL UNIQUE,          -- 归一化名，供 object_key 反查
+  type        TEXT,
+  created_at  TEXT NOT NULL
 );
 
 CREATE TABLE entity_aliases (
-  alias_key TEXT PRIMARY KEY,                 -- 归一化后的别名（小写、去空白/标点）
-  entity_id TEXT NOT NULL REFERENCES entities(id) ON DELETE CASCADE
+  alias_key   TEXT PRIMARY KEY,              -- 归一化后的别名（小写、去空白/标点）
+  entity_id   TEXT NOT NULL REFERENCES entities(id) ON DELETE CASCADE
 );
 
 CREATE TABLE relations (
-  id            TEXT PRIMARY KEY,
-  subject_id    TEXT NOT NULL REFERENCES entities(id),
-  predicate     TEXT NOT NULL,                -- 已归一化
-  object_key    TEXT NOT NULL,                -- 归一化后的实体名或字面量
-  object_kind   TEXT NOT NULL CHECK (object_kind IN ('entity','literal')),
-  confidence    REAL NOT NULL DEFAULT 1.0 CHECK (confidence BETWEEN 0 AND 1),
-  verified      INTEGER NOT NULL DEFAULT 0 CHECK (verified IN (0,1)),
-  note          TEXT,
-  source        TEXT,
-  verified_at   TEXT,
-  verified_by   TEXT,
-  created_at    TEXT NOT NULL,
-  UNIQUE(subject_id, predicate, object_key)
+  id                TEXT PRIMARY KEY,
+  subject_id        TEXT NOT NULL REFERENCES entities(id) ON DELETE CASCADE,
+  predicate         TEXT NOT NULL,           -- 已归一化
+  object_key        TEXT NOT NULL,           -- 归一化后的实体名或字面量
+  object_kind       TEXT NOT NULL CHECK (object_kind IN ('entity','literal')),
+  object_entity_id  TEXT REFERENCES entities(id),  -- entity 类型时必填
+  confidence        REAL NOT NULL DEFAULT 1.0 CHECK (confidence BETWEEN 0 AND 1),
+  verified          INTEGER NOT NULL DEFAULT 0 CHECK (verified IN (0,1)),
+  note              TEXT,
+  source            TEXT,
+  verified_at       TEXT,
+  verified_by       TEXT,
+  created_at        TEXT NOT NULL,
+  UNIQUE(subject_id, predicate, object_key, object_kind),
+  CHECK (
+    (object_kind = 'entity'  AND object_entity_id IS NOT NULL) OR
+    (object_kind = 'literal' AND object_entity_id IS NULL)
+  )
 );
 
 CREATE TABLE predicate_meta (
@@ -594,10 +627,18 @@ CREATE INDEX idx_rel_sp ON relations(subject_id, predicate) WHERE verified = 1;
 关键修正（来自独立审查）：
 
 - `object_key` + `object_kind` 单列建模：SQLite 中 `UNIQUE` 含 NULL 不生效，
-  原四点唯一约束会允许重复关系。
+  原四点唯一约束会允许重复关系；`UNIQUE` 加入 `object_kind`，避免实体“中国”
+  与字面量“中国”冲突。
+- `object_entity_id` + `entities.name_key`：graphology 构建边时能把
+  `object_key` 反查回实体 id，避免只存归一化文本导致边构建失败或错连。
+- `entities.name` 与 `name_key` 都加 `UNIQUE`，importer 之外由 schema 兜底。
 - `predicate_meta` 显式建模谓词基数：多值谓词不能判矛盾。
   种子数据里 `谷歌 founded_by 佩奇 + 布林`、`珠峰 located_in 中国 + 尼泊尔`
   就是反例。
+- **未登记谓词默认 `multi`（不判矛盾）**，同时写 `warnings`，避免新谓词被
+  误判为单值而制造假矛盾。
+- importer 断言：每个 `single` 谓词的同一 subject 只有 1 个 object；违反则
+  中止导入并报错，禁止依赖 `relations[0]` 的未定义顺序。
 - 别名用**精确 `alias_key` 表 + 启动时内存 Map**，不建 FTS5 trigram：
   种子里大量 2 字中文实体，trigram 查询会静默返回空；别名总量约 43 条，
   内存 Map 更快也更安全（事实校验宁可 miss 不可误判）。
@@ -607,10 +648,15 @@ CREATE INDEX idx_rel_sp ON relations(subject_id, predicate) WHERE verified = 1;
 
 | single（可判矛盾） | multi（不判矛盾） |
 |---|---|
-| `capital_of`、`ceo_of`、`headquartered_in`、`born_in` | `located_in`、`founded_by`、`part_of`、`member_of`、`launched_by`、`has_nationality` |
+| `capital_of`、`ceo_of`、`headquartered_in`、`born_in`、`has_nationality` | `located_in`、`founded_by`、`part_of`、`member_of`、`launched_by` |
 
-> `ceo_of` 有“现任/历任”歧义，迁移时建议改名为 `current_ceo_of`；
-> `located_in` 不可照抄旧版白名单（旧版把它当单值本身就是 bug）。
+> - `has_nationality` **保持 single**，与旧版 `FUNCTIONAL_PREDICATES` 一致，
+>   避免静默改变 contradicted 判定；双重国籍场景会判为 `conflicted`，
+>   由报告解释，不在此处特殊处理。
+> - `located_in` 由旧版 single 改为 **multi**，这是**有意修正**（地理包含天然多值），
+>   必须在迁移说明与回归用例中记录，不得视为等价迁移。
+> - `ceo_of` 有“现任/历任”歧义，迁移时建议改名为 `current_ceo_of`。
+> - 未登记谓词默认 `multi`，并写 `warnings`。
 
 **判定语义（7 种，互斥）**
 
@@ -637,9 +683,17 @@ CREATE INDEX idx_rel_sp ON relations(subject_id, predicate) WHERE verified = 1;
 - 启动或首次查询时从 SQLite 加载为 `MultiDirectedGraph`（节点 = entity，
   边 = relation，属性含 predicate/confidence/verified/note/source）。
 - 多值谓词天然对应同一对节点的多条边，不会丢结构。
-- 2 跳路径用 `graphology-shortest-path` 的 BFS；默认关闭，启用时限制
-  深度 ≤2、`LIMIT 200`，且**只作报告补充，不构成证据**。
+- 2 跳路径用**两层 `graph.neighbors()` 或带深度上限的 BFS**（可用
+  `graphology-traversal`）；不要用 `graphology-shortest-path` 的 `LIMIT`，
+  它不限制 BFS 遍历范围。默认关闭，启用时深度 ≤2、结果 ≤200 条、
+  必须去环（visited 集合），且**只作报告补充，不构成证据**。
 - 懒加载：首次图谱查询时构建，避免影响启动；5 万关系构建约 100–300ms。
+  **`/health` 永不触发懒加载**，只读“已加载/未加载 + 缓存统计”内存标志。
+
+> **行为变更记录**：旧版空图（`relation_count=0`）会触发 R4 封顶
+> `confidence ≤0.7`；新版空图为 `insufficient`、**不触发 R4**，只有“未启用/
+> 初始化失败”才是 `unavailable`。这是有意修正，迁移时必须补“空图 vs 不可用”
+> 对照测试。
 
 **契约**
 
@@ -647,9 +701,15 @@ CREATE INDEX idx_rel_sp ON relations(subject_id, predicate) WHERE verified = 1;
 type GraphCheckResult = {
   available: boolean
   status: 'supported' | 'contradicted' | 'insufficient' | 'unavailable'
+  reason: 'ok' | 'empty_graph' | 'no_claims' | 'mapping_failed'
+        | 'not_enabled' | 'init_failed'
   relation_count: number
+  checked_claims: number
+  round: number
+  elapsed_ms: number
   matches: Array<{
     claim_id: string
+    status: 'supported' | 'contradicted' | 'no_data'
     subject: string; predicate: string; object: string
     matched_object: string | null
     confidence: number
@@ -660,6 +720,10 @@ type GraphCheckResult = {
   notes: string[]
 }
 ```
+
+- `reason` 必须能区分 3 种 `insufficient`（空图 / 无 claims / 映射失败），
+  否则前端无法给出正确提示。
+- `checked_claims`、`round`、`elapsed_ms` 供兼容别名 `/factcheck` 回填旧结构。
 
 - `supported` **不加分**，只在报告“人工确认关系”卡片展示，并可作为
   `fact_status=supported` 的独立来源之一。
@@ -691,13 +755,17 @@ type GraphCheckResult = {
 > 依赖策略：**质量优先，按四级管理**。轻量化约束的是运行时形态（单进程、
 > 无外部服务、无 Docker、无 JVM），不是“零 npm 包”。
 >
-> - **核心必需**：fastify、zod、better-sqlite3、pino、vitest
-> - **质量增强**：undici、@mozilla/readability、linkedom、exceljs、fast-xml-parser、date-fns
-> - **可选能力**：playwright（仅 XHS）、graphology + graphology-shortest-path（仅图谱）
+> - **核心必需（运行时）**：fastify、zod、better-sqlite3、pino、undici、exceljs
+> - **核心必需（开发）**：typescript、vitest、eslint
+> - **质量增强**：@mozilla/readability、linkedom、fast-xml-parser、@fastify/static、file-type、image-size
+> - **可选能力**：playwright（仅 XHS）、graphology + graphology-traversal（仅图谱）
 > - **禁止**：图数据库/Redis/PG 服务端、Docker、JVM、@piagent 生产依赖
 >
 > 准入清单：维护活跃度、许可证、是否原生模块、已知高危公告、两周内可替换性。
-> lockfile 必须提交，CI 跑 `pnpm audit`。
+> lockfile 必须提交，CI 跑 `pnpm install --frozen-lockfile` 与 `pnpm audit`。
+> **原生模块白名单**：`package.json` 配置
+> `pnpm.onlyBuiltDependencies: ["better-sqlite3"]`（未来引入 playwright/sharp 时追加），
+> 否则 pnpm 10+ 默认阻止 postinstall，安装后无法加载。
 
 | 关注点 | 选择 | 说明 |
 |--------|------|------|
@@ -711,7 +779,7 @@ type GraphCheckResult = {
 | 抓取 | undici + @mozilla/readability + linkedom | 无浏览器 |
 | RSS | fast-xml-parser | |
 | 导出 | exceljs + worker_threads | 流式写入 + 不阻塞主线程 |
-| 图谱 | graphology + graphology-shortest-path | 可选，懒加载 |
+| 图谱 | graphology + graphology-traversal | 可选，懒加载 |
 | 日期 | date-fns | 时效计算 |
 | 前端 | Vue3 + Vite + TS + Pinia + Router | 无 UI 框架 |
 | 测试 | vitest | 前后端统一 |
@@ -729,9 +797,12 @@ type GraphCheckResult = {
 | linkedom | DOM | 否 | 否 | jsdom（更重） |
 | fast-xml-parser | RSS | 否 | 否 | 自写正则（不可靠） |
 | exceljs | xlsx | 否 | 否 | SheetJS CE（许可需评估） |
-| date-fns | 时间计算 | 否 | 否 | 原生 Intl（时区繁琐） |
+| date-fns | 时间计算 | 否 | **是**（原生 Date 足够） | 原生 Intl |
 | graphology | 图查询 | 否 | 可（仅图谱） | 手写 SQL / 递归 CTE |
-| graphology-shortest-path | 2 跳路径 | 否 | 可 | 手写 BFS |
+| graphology-traversal | 2 跳 BFS | 否 | 可 | 手写两层 neighbors |
+| @fastify/static | 生产托管前端 | 否 | 否 | 自行写静态中间件 |
+| file-type | 上传 magic bytes | 否 | 否 | 手写文件头判断 |
+| image-size | 图片尺寸/像素上限 | 否 | 可 | sharp（更重） |
 | pino | 日志 | 否 | 否 | fastify 内置 |
 | playwright | 仅 XHS 兜底 | 是（浏览器） | 是 | 纯算签名（路线 A） |
 
@@ -845,4 +916,31 @@ agent tools ──┘
   2. **图谱改为 SQLite 4 表 + graphology 查询层**（见 9.5）：`predicate_meta` 区分单值/多值谓词；`object_key + object_kind` 修正 NULL 唯一约束问题；别名用精确表 + 内存 Map，不用 FTS5；空图 `insufficient` 与未启用 `unavailable` 分开；导出走 worker 且不调用 graph_check。
   3. **依赖策略改为质量优先四级管理**：核心 / 质量增强 / 可选能力 / 禁止；允许成熟 npm 依赖，但不引入外部服务运行时。
   4. **后端规划落盘**：新增 `docs/backend-plan.md`，明确个人版无认证、无用户管理、无多租户，同时保留 Host/Origin 校验、SSRF、上传校验等安全底线；导出 worker、任务断点、日志脱敏、阶段 DoD 均写入。
-- 待复核：要素计分、9.5 图谱方案、依赖分级、后端规划需再跑一轮子代理复核。
+- 待复核：要素计分、9.5 图谱方案、依赖分级、后端规划需再跑一轮子代理复核。- **定稿复核（两份子代理）**：评价模型 4 P0 + 9 P1；后端规划 2 P0 + 22 P1。已修复：
+  1. 7.2 改为“null 优先”判定顺序，消除 0 分与 null 二义；
+  2. S4 输入补“明确说明只有一方”，S8 输入去掉“可指认官方文件”，断言可推出；
+  3. 7.3 新增“evidence=null → overall=null”，对齐旧版无证据整体降级；
+  4. 7.4 声明 fact_status 与维度得分独立；
+  5. 7.8 增加 `elements` 要素明细与 `usable_weight`；
+  6. 第 8 节 R2 限定“仅图谱矛盾触发”，R11 改为“覆盖为 0、null 保持 null”；
+  7. 9.5 图谱 schema 补 `entities.name_key UNIQUE`、`object_entity_id`、
+     `UNIQUE(..., object_kind)`、CHECK 约束、`object_key` 反查；
+  8. `predicate_meta` 未登记谓词默认 multi；`has_nationality` 保持 single；
+     `located_in` 改为 multi 并记录为有意修正；
+  9. `GraphCheckResult` 补 `reason / checked_claims / round / elapsed_ms` 与逐条 status；
+  10. 2 跳改用带深度上限的 BFS，不再误用 shortest-path 的 LIMIT；
+  11. 空图不再触发 R4 的行为变更写入迁移说明；
+  12. 后端 `busy_timeout` 5000 → 300，新增单写队列、SQLITE_BUSY 异步重试、
+      采集批次 setImmediate 让出、导出 keyset 分页；
+  13. `/health` 明确只读（SELECT 1 + 内存标志），禁止写探测与触发图谱懒加载；
+  14. `HOST` 不提供配置项，非回环拒绝启动；`Origin` 缺失/`null` → 403；
+  15. 目录命名统一为 `services/`，补 ESLint import 方向规则；
+  16. 数据表补 `platform_credentials`、`contents UNIQUE`、`evaluations` 索引列、
+      `exports` 幂等与断点、`comments.parent_platform_id`；
+  17. 路由补 `/search`、`/platforms/:platform/auth`、`/uploads`、
+      `/agent/sessions`、`/agent/runs/:id/events`；
+  18. 依赖分级修正（undici/exceljs 归核心、date-fns 可移除、补 @fastify/static /
+      file-type / image-size、pnpm 构建白名单）；
+  19. Phase 3 指标拆分“本地写入 5 万 ≤60s”与“网络吞吐单独记录”。
+- 剩余待办见 `docs/backend-plan.md` 第 11 节（SSE 协议、图片解码、模型能力 reason 等），
+  均不阻断 Phase 1 骨架。
