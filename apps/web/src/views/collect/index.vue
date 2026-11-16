@@ -24,6 +24,8 @@ const WARNING_TEXT: Record<string, string> = {
   douyin_replies_need_login: '抖音楼中楼需要登录态，本次仅采集一级评论',
   douyin_replies_failed: '部分抖音楼中楼采集失败',
   xiaohongshu_detail_unavailable: '未捕获到小红书笔记详情，标题为占位',
+  xiaohongshu_sub_comments_blocked:
+    '小红书子评论接口触发风控（错误码 300013），本次仅保留已加载的楼中楼，请稍后降低频率重试',
   xiaohongshu_replies_partial: '小红书部分楼中楼未展开（页面未加载完）',
   xiaohongshu_truncated: '已达到评论数量上限',
   xiaohongshu_comments_empty: '未捕获到评论，可能该笔记已关闭评论'

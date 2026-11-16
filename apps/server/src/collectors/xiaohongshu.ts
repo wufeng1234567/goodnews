@@ -6,6 +6,10 @@ import { asArray, asRecord, asString, collectorError } from './base.js'
 const NOTE_PATTERNS = [/\/explore\/([0-9a-zA-Z]+)/, /\/discovery\/item\/([0-9a-zA-Z]+)/]
 const FEED_ENDPOINT = '/api/sns/web/v1/feed'
 const COMMENT_ENDPOINTS = ['/api/sns/web/v2/comment/page', '/api/sns/web/v1/comment/page']
+const SUB_COMMENT_ENDPOINTS = [
+  '/api/sns/web/v2/comment/sub/page',
+  '/api/sns/web/v1/comment/sub/page'
+]
 const LOGIN_MARKERS = ['/login', 'website-login', 'passport', 'captcha', 'verify']
 
 const DEFAULT_UA =
@@ -165,6 +169,69 @@ export function parseXiaohongshuComments(
   return { comments: roots, totalFetched: total, truncated, repliesIncomplete }
 }
 
+export type XiaohongshuSubPage = { rootId: string; payload: unknown }
+
+/**
+ * 展开后的子评论走 /api/sns/web/v2/comment/sub/page，root_comment_id 在请求 URL 上。
+ * 这里按 root id 归并，并记录是否还有更多分页。
+ */
+export function parseXiaohongshuSubComments(pages: XiaohongshuSubPage[]): {
+  replies: Map<string, CollectedComment[]>
+  hasMore: Set<string>
+} {
+  const replies = new Map<string, CollectedComment[]>()
+  const hasMore = new Set<string>()
+
+  for (const page of pages) {
+    if (!page.rootId) continue
+    const data = asRecord(asRecord(page.payload).data)
+    const list = replies.get(page.rootId) ?? []
+    const seen = new Set(list.map((item) => item.platformCommentId))
+
+    for (const entry of asArray(data.comments)) {
+      const reply = parseCommentRecord(asRecord(entry), 1, page.rootId)
+      if (!reply || seen.has(reply.platformCommentId)) continue
+      seen.add(reply.platformCommentId)
+      list.push(reply)
+    }
+
+    replies.set(page.rootId, list)
+    if (data.has_more === true || Number(data.has_more) === 1) hasMore.add(page.rootId)
+  }
+
+  return { replies, hasMore }
+}
+
+function mergeSubComments(
+  roots: CollectedComment[],
+  extra: Map<string, CollectedComment[]>,
+  maxComments: number
+): { merged: number; truncated: boolean } {
+  const byId = new Map(roots.map((root) => [root.platformCommentId, root]))
+  let total = countComments(roots)
+  let merged = 0
+  let truncated = false
+
+  for (const [rootId, replies] of extra) {
+    const root = byId.get(rootId)
+    if (!root) continue
+    const seen = new Set(root.replies.map((reply) => reply.platformCommentId))
+    for (const reply of replies) {
+      if (seen.has(reply.platformCommentId)) continue
+      if (maxComments > 0 && total >= maxComments) {
+        truncated = true
+        break
+      }
+      seen.add(reply.platformCommentId)
+      root.replies.push(reply)
+      merged += 1
+      total += 1
+    }
+  }
+
+  return { merged, truncated }
+}
+
 export type XiaohongshuFetchOptions = {
   url: string
   maxComments: number
@@ -253,6 +320,73 @@ function countComments(comments: CollectedComment[]): number {
 }
 
 /**
+ * 页面初始只渲染部分楼中楼，点击“展开 N 条回复”才会请求子评论分页接口；
+ * 加载完首批后按钮会变成“展开更多回复”，需要继续点击才能翻到后续分页。
+ * 这里只负责点击交互，数据仍然只从接口响应读取。
+ */
+async function clickNextReplyExpander(page: Page): Promise<boolean> {
+  const numbered = page.getByText(/展开\s*\d+\s*条回复/)
+  const more = page.getByText(/展开更多回复|查看更多回复/)
+  const target =
+    (await numbered.count()) > 0
+      ? numbered.first()
+      : (await more.count()) > 0
+        ? more.first()
+        : null
+  if (!target) return false
+
+  await target.scrollIntoViewIfNeeded().catch(() => undefined)
+  const responsePromise = page
+    .waitForResponse((response) => response.url().includes('/comment/sub/page'), {
+      timeout: 5_000
+    })
+    .catch(() => null)
+
+  const clicked = await target
+    .click({ timeout: 3_000 })
+    .then(() => true)
+    .catch(() => false)
+  if (!clicked) return false
+
+  const response = await responsePromise
+  if (!response) {
+    // 匹配到的可能是内部文本节点，再尝试点击父级
+    await target
+      .locator('xpath=..')
+      .click({ timeout: 2_000 })
+      .catch(() => undefined)
+    await page.waitForTimeout(800)
+  } else {
+    await page.waitForTimeout(200)
+  }
+
+  return true
+}
+
+/**
+ * 页面初始只渲染部分楼中楼，点击“展开 N 条回复”才会请求子评论分页接口；
+ * 加载完首批后按钮会变成“展开更多回复”，需要继续点击才能翻到后续分页。
+ * 评论区分页由页面自身的签名请求完成，这里只负责点击交互，数据仍然只从接口响应读取。
+ */
+async function expandAllReplyButtons(
+  page: Page,
+  signal: AbortSignal,
+  budgetMs: number
+): Promise<number> {
+  const started = Date.now()
+  let clicked = 0
+
+  while (!signal.aborted && Date.now() - started < budgetMs && clicked < 80) {
+    if (page.url().includes('website-login/error')) break
+    const ok = await clickNextReplyExpander(page)
+    if (!ok) break
+    clicked += 1
+  }
+
+  return clicked
+}
+
+/**
  * 小红书笔记详情现在由 SSR 注入到 __INITIAL_STATE__.note.noteDetailMap，
  * 不再每次都走 /api/sns/web/v1/feed。这里只读取页面内存中的 JSON 状态，
  * 不做任何 DOM 文本提取。
@@ -308,18 +442,33 @@ export async function fetchXiaohongshuNote(
   const context = await openContext(chromium, options)
   const feedPayloads: unknown[] = []
   const commentPayloads: unknown[] = []
+  const subPages: XiaohongshuSubPage[] = []
 
   const collect = (response: Response) => {
     const url = response.url()
     const isFeed = url.includes(FEED_ENDPOINT)
     const isComment = COMMENT_ENDPOINTS.some((endpoint) => url.includes(endpoint))
-    if (!isFeed && !isComment) return
+    const isSubComment = SUB_COMMENT_ENDPOINTS.some((endpoint) => url.includes(endpoint))
+    if (!isFeed && !isComment && !isSubComment) return
 
     void response
       .json()
       .then((payload: unknown) => {
-        if (isFeed) feedPayloads.push(payload)
-        else commentPayloads.push(payload)
+        if (isFeed) {
+          feedPayloads.push(payload)
+          return
+        }
+        if (isSubComment) {
+          let rootId = ''
+          try {
+            rootId = new URL(url).searchParams.get('root_comment_id') ?? ''
+          } catch {
+            rootId = ''
+          }
+          subPages.push({ rootId, payload })
+          return
+        }
+        commentPayloads.push(payload)
       })
       .catch(() => undefined)
   }
@@ -348,6 +497,13 @@ export async function fetchXiaohongshuNote(
       )
     }
 
+    // 先在评论区顶部展开一次：此时首屏评论还在虚拟列表里，能点到“展开 N 条回复”
+    if (options.includeReplies) {
+      await page.mouse.wheel(0, 600)
+      await page.waitForTimeout(1_000)
+      await expandAllReplyButtons(page, options.signal, 15_000)
+    }
+
     const maxLoops =
       options.maxComments <= 100 ? 14 : Math.min(500, 14 + Math.floor(options.maxComments / 5))
     let loops = 0
@@ -372,11 +528,19 @@ export async function fetchXiaohongshuNote(
 
       await page.mouse.wheel(0, 900)
       await page.waitForTimeout(800)
+
       loops += 1
     }
 
     if (options.signal.aborted) throw collectorError('CANCELLED', '任务已取消')
     await page.waitForTimeout(1_200)
+
+    // 页面初始只渲染部分楼中楼，逐条点击“展开 N 条回复 / 展开更多回复”触发子评论接口
+    if (options.includeReplies) {
+      const budgetMs = options.maxComments >= 5_000 ? 120_000 : 30_000
+      await expandAllReplyButtons(page, options.signal, budgetMs)
+      await page.waitForTimeout(1_000)
+    }
 
     const stateNote = await readNoteFromState(page)
     if (stateNote) feedPayloads.push({ data: { note: stateNote } })
@@ -388,6 +552,19 @@ export async function fetchXiaohongshuNote(
       options.includeReplies
     )
 
+    if (options.includeReplies && subPages.length > 0) {
+      const subParsed = parseXiaohongshuSubComments(subPages)
+      const merged = mergeSubComments(parsed.comments, subParsed.replies, options.maxComments)
+      parsed.totalFetched = countComments(parsed.comments)
+      if (merged.truncated) parsed.truncated = true
+      options.onProgress?.(parsed.totalFetched)
+    }
+
+    const repliesIncomplete =
+      options.includeReplies &&
+      parsed.comments.some((comment) => comment.replyCount > comment.replies.length)
+    const subCommentsBlocked = page.url().includes('website-login/error')
+
     if (!content && parsed.totalFetched === 0) {
       throw collectorError(
         'EMPTY_RESULT',
@@ -397,7 +574,8 @@ export async function fetchXiaohongshuNote(
 
     const warnings: string[] = []
     if (!content) warnings.push('xiaohongshu_detail_unavailable')
-    if (parsed.repliesIncomplete) warnings.push('xiaohongshu_replies_partial')
+    if (subCommentsBlocked) warnings.push('xiaohongshu_sub_comments_blocked')
+    if (parsed.repliesIncomplete || repliesIncomplete) warnings.push('xiaohongshu_replies_partial')
     if (parsed.truncated) warnings.push('xiaohongshu_truncated')
     if (parsed.totalFetched === 0) warnings.push('xiaohongshu_comments_empty')
 

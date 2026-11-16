@@ -9,6 +9,7 @@ import {
   parseXiaohongshuComments,
   parseXiaohongshuContent,
   parseXiaohongshuNoteId,
+  parseXiaohongshuSubComments,
   parseXiaohongshuXsecToken
 } from '../src/collectors/xiaohongshu.js'
 
@@ -119,6 +120,30 @@ describe('xiaohongshu collector', () => {
     expect(result.comments[0]?.likeCount).toBe(12000)
     expect(result.comments[0]?.replies[0]?.parentPlatformCommentId).toBe('c1')
     expect(result.comments[0]?.replies[0]?.depth).toBe(1)
+  })
+
+  it('parses sub-comment pages and groups them by root id', () => {
+    const parsed = parseXiaohongshuSubComments([
+      {
+        rootId: 'c1',
+        payload: {
+          data: {
+            has_more: true,
+            comments: [
+              { id: 's1', content: '子评论 1', like_count: 3 },
+              { id: 's2', content: '子评论 2' }
+            ]
+          }
+        }
+      }
+    ])
+
+    expect(parsed.replies.get('c1')?.map((reply) => reply.platformCommentId)).toEqual([
+      's1',
+      's2'
+    ])
+    expect(parsed.replies.get('c1')?.[0]?.parentPlatformCommentId).toBe('c1')
+    expect(parsed.hasMore.has('c1')).toBe(true)
   })
 
   it('drops replies when includeReplies is false', () => {
