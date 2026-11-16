@@ -2,6 +2,7 @@
 import BlockRenderer from './BlockRenderer.vue'
 import ReasoningBlock from './ReasoningBlock.vue'
 import MarkdownBody from './MarkdownBody.vue'
+import CopyButton from '@/components/CopyButton.vue'
 import type { ChatMessage, UiBlock } from '@/types/agent'
 
 defineProps<{
@@ -59,23 +60,30 @@ const emit = defineEmits<{
         </button>
       </div>
     </div>
+
+    <div v-if="message.text" class="message-actions">
+      <CopyButton :text="message.text" label="复制" />
+    </div>
   </article>
 </template>
 
 <style scoped>
 .message {
+  position: relative;
   width: 100%;
   max-width: 820px;
   margin: 0 auto 18px;
   display: flex;
+  flex-direction: column;
+  align-items: flex-start;
 }
 
 .message--user {
-  justify-content: flex-end;
+  align-items: flex-end;
 }
 
 .message--assistant {
-  justify-content: flex-start;
+  align-items: flex-start;
 }
 
 .message-content {
@@ -94,6 +102,24 @@ const emit = defineEmits<{
   padding: 10px 14px 8px;
   border-radius: 14px;
   background: var(--os-bg-bubble);
+}
+
+.message-actions {
+  display: flex;
+  margin-top: 2px;
+  opacity: 0;
+  transition: opacity 0.2s ease;
+}
+
+.message:hover .message-actions,
+.message:focus-within .message-actions {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .message-actions {
+    opacity: 1;
+  }
 }
 
 .message-text {
