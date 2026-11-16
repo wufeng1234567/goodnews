@@ -11,7 +11,8 @@ codearts_proof/
   README.md
   YYYY-MM-DD/
     phase-00-audit/
-      prompt.md / plan.md / notes.md / manual-check.md
+      prompt.md / ai-log.md / notes.md / manual-check.md
+      screenshots/  # 界面截图（打码后放入）
       review/  # 带日期时间的评审记录
     phase-01-skeleton/
     phase-02-api-data/
@@ -21,6 +22,15 @@ codearts_proof/
   final/
     YYYY-MM-DD_HHMM_final-review.md
 ```
+
+## 每次任务必做（强制）
+
+任何任务（开发、重构、排错、调研、文档）都必须更新本目录，未更新视为任务未完成：
+
+1. 任务开始建 `<YYYY-MM-DD>/<phase-XX-任务名>/`。
+2. 至少写 `prompt.md`、`ai-log.md`、`notes.md`、`manual-check.md`。
+3. 截图放 `screenshots/`，在 `ai-log.md` 登记；必须打码。
+4. `git commit` 前确认记录已更新，且不含密钥 / Cookie / 隐私原文。
 
 ## 阶段索引
 
@@ -32,6 +42,8 @@ codearts_proof/
 | Phase 3 | 采集器与任务      | Bilibili 采集、任务、三格式导出、热点               | 完成             |
 | Phase 4 | Agent 与生成式 UI | tool loop、SSE、block 渲染、聊天/设置/历史/采集页   | 完成             |
 | Phase 5 | 发布与验收        | 生产托管、一键启动、桌面快捷方式、最终记录          | 完成             |
+| Phase 6 | 智能体与三平台采集 | 抖音/小红书采集、断点续采、会话恢复、多步编排       | 完成             |
+| Phase 7 | 统一抓取与全量评论 | 贴链接自动识别、小红书 XHR 采集、一键全量、楼中楼   | 完成（风控如实标注） |
 
 ## 最终验收
 
