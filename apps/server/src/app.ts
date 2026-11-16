@@ -10,6 +10,7 @@ import { ContentRepository } from './infra/db/repositories/content-repository.js
 import { SecretBox } from './services/credentials/crypto.js'
 import { PlatformCredentialService } from './services/credentials/platform-credentials.js'
 import { ModelConfigService } from './services/model-config/service.js'
+import { LlmClient } from './services/llm/client.js'
 import { CommentService } from './services/comments/service.js'
 import { JobRunner } from './services/comments/job-runner.js'
 import { ExportService } from './services/export/service.js'
@@ -52,6 +53,7 @@ export function buildApp(env: Env, deps: AppDeps = {}): FastifyInstance {
     apiKey: env.OPENAI_API_KEY
   })
   const credentialService = new PlatformCredentialService(db, secretBox)
+  const llmClient = new LlmClient(modelConfig)
   const commentService = new CommentService(contentRepo, credentialService)
   const jobRunner = new JobRunner(db, commentService)
   const exportService = new ExportService(db, contentRepo, join(env.DATA_DIR, 'exports'))
@@ -63,7 +65,8 @@ export function buildApp(env: Env, deps: AppDeps = {}): FastifyInstance {
     exports: exportService,
     modelConfig,
     evaluations: evaluationRepo,
-    contents: contentRepo
+    contents: contentRepo,
+    llm: llmClient
   })
 
   const app = Fastify({

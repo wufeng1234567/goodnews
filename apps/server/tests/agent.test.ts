@@ -51,7 +51,7 @@ describe('agent runtime', () => {
     try {
       const events = await collect(runtime, '你好')
       expect(events[0]?.type).toBe('run_started')
-      expect(events.some((event) => event.type === 'ui_block')).toBe(true)
+      expect(events.some((event) => event.type === 'text_delta')).toBe(true)
       expect(events.at(-1)?.type).toBe('run_finished')
     } finally {
       db.close()

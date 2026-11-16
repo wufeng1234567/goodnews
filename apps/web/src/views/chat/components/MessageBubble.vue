@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import BlockRenderer from './BlockRenderer.vue'
+import ReasoningBlock from './ReasoningBlock.vue'
 import type { ChatMessage, UiBlock } from '@/types/agent'
 
 defineProps<{
@@ -15,6 +16,11 @@ const emit = defineEmits<{
 <template>
   <article class="message" :class="`message--${message.role}`">
     <div class="message-content">
+      <ReasoningBlock
+        v-if="message.reasoning"
+        :content="message.reasoning"
+        :secs="message.reasoningSecs"
+      />
       <p v-if="message.text" class="message-text">{{ message.text }}</p>
 
       <details v-if="message.tools.length > 0" class="msg-tools">

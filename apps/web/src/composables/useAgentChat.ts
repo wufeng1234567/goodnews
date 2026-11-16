@@ -23,6 +23,8 @@ export function useAgentChat() {
       id: nextId(),
       role,
       text,
+      reasoning: '',
+      reasoningSecs: null,
       blocks: [],
       tools: [],
       error: null
@@ -38,6 +40,12 @@ export function useAgentChat() {
         break
       case 'status':
         stage.value = { stage: event.stage, message: event.message }
+        break
+      case 'reasoning_delta':
+        target.reasoning += event.text
+        break
+      case 'reasoning_done':
+        target.reasoningSecs = event.secs
         break
       case 'tool_call':
         target.tools.push({ name: event.toolName, args: event.args, ok: null, summary: '' })

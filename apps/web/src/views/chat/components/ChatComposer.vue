@@ -75,7 +75,9 @@ function clearDraft() {
         </div>
 
         <div class="input-bottom-right">
-          <span class="model-name" :title="`当前模型：${props.model}`">{{ props.model }}</span>
+          <span v-if="props.model" class="model-name" :title="`当前模型：${props.model}`">
+            {{ props.model }}
+          </span>
           <button
             v-if="props.running"
             type="button"

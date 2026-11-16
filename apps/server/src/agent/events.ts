@@ -23,6 +23,7 @@ export type UiBlock = {
 
 export type AgentStage =
   | 'understanding'
+  | 'thinking'
   | 'planning'
   | 'calling_tool'
   | 'tool_progress'
@@ -37,6 +38,8 @@ export type AgentEvent =
   | { type: 'status'; stage: AgentStage; message: string }
   | { type: 'tool_call'; toolName: string; args: Record<string, unknown> }
   | { type: 'tool_result'; toolName: string; ok: boolean; summary: string }
+  | { type: 'reasoning_delta'; text: string }
+  | { type: 'reasoning_done'; secs: number }
   | { type: 'text_delta'; text: string }
   | { type: 'ui_block'; block: UiBlock }
   | { type: 'run_finished'; runId: string; status: 'completed' | 'cancelled' | 'failed' }

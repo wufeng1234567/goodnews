@@ -9,7 +9,7 @@ import type { UiBlock } from '@/types/agent'
 const { messages, running, stage, hasMessages, send, stop, reset, loadSession, retry } =
   useAgentChat()
 const scroller = ref<HTMLElement | null>(null)
-const modelName = ref('deepseek-chat')
+const modelName = ref('')
 
 const suggestions = [
   {
@@ -95,7 +95,7 @@ onMounted(async () => {
     const config = await getModelConfig()
     modelName.value = config.model
   } catch {
-    modelName.value = 'deepseek-chat'
+    modelName.value = ''
   }
 })
 

@@ -5,6 +5,7 @@ import type { CommentService } from '../services/comments/service.js'
 import type { HotService } from '../services/hot/service.js'
 import type { ExportService } from '../services/export/service.js'
 import type { ModelConfigService } from '../services/model-config/service.js'
+import type { LlmClient } from '../services/llm/client.js'
 import type { EvaluationRepository } from '../infra/db/repositories/evaluation-repository.js'
 import type { ContentRepository } from '../infra/db/repositories/content-repository.js'
 import { evaluate } from '../services/evaluation/engine.js'
@@ -25,6 +26,7 @@ export type ToolContext = {
   modelConfig: ModelConfigService
   evaluations: EvaluationRepository
   contents: ContentRepository
+  llm?: LlmClient
   signal?: AbortSignal
 }
 

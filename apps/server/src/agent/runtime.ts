@@ -25,6 +25,12 @@ type StepContext = {
 
 const TOOL_TIMEOUT_MS = 60_000
 
+const SYSTEM_PROMPT = `你是 goodnews 的信息质量助手，帮助用户获取内容、采集评论、查看热点、评价信息质量与导出报告。
+回答用简体中文，简洁、具体、可执行。不要编造任何采集或评价结果；缺少链接或关键词时，直接请用户补充。`
+
+const FALLBACK_ANSWER =
+  '我可以帮你：采集评论（发我链接 + “采集评论”）、获取热点（如“热点 人工智能”）、评价内容（发链接或文本 + “评价”）、导出报告、查询历史、修改模型配置。也可以一句话串起来，例如“采集这个链接的评论，然后评价并导出 Markdown”。'
+
 function apiError(code: ErrorCode, message: string, requestId: string): ApiError {
   const meta = ERROR_META[code]
   return {
@@ -143,14 +149,9 @@ export class AgentRuntime {
       const steps = planSteps(input.message)
 
       if (steps.length === 0) {
+        send({ type: 'status', stage: 'thinking', message: '正在深度思考' })
+        await this.answerWithLlm(input.message, send, controller.signal)
         send({ type: 'status', stage: 'organizing', message: '正在整理结果' })
-        const answer =
-          '我可以帮你：采集评论（发我链接 + “采集评论”）、获取热点（如“热点 人工智能”）、评价内容（发链接或文本 + “评价”）、导出报告、查询历史、修改模型配置。也可以一句话串起来，例如“采集这个链接的评论，然后评价并导出 Markdown”。'
-        send({ type: 'text_delta', text: answer })
-        send({
-          type: 'ui_block',
-          block: { type: 'answer', version: 1, payload: { text: answer }, actions: [] }
-        })
         this.finishRun(runId, 'completed', events)
         send({ type: 'run_finished', runId, status: 'completed' })
         return
@@ -246,6 +247,62 @@ export class AgentRuntime {
     } finally {
       this.active.delete(runId)
     }
+  }
+
+  private async answerWithLlm(
+    message: string,
+    send: AgentEventSink,
+    signal: AbortSignal
+  ): Promise<string> {
+    const llm = this.ctx.llm
+    if (!llm?.hasApiKey()) {
+      send({ type: 'text_delta', text: FALLBACK_ANSWER })
+      return FALLBACK_ANSWER
+    }
+
+    const started = Date.now()
+    let text = ''
+    let hasReasoning = false
+
+    try {
+      for await (const chunk of llm.stream(
+        [
+          { role: 'system', content: SYSTEM_PROMPT },
+          { role: 'user', content: message }
+        ],
+        signal
+      )) {
+        if (chunk.reasoning) {
+          hasReasoning = true
+          send({ type: 'reasoning_delta', text: chunk.reasoning })
+        }
+        if (chunk.content) {
+          text += chunk.content
+          send({ type: 'text_delta', text: chunk.content })
+        }
+      }
+    } catch (error) {
+      if (signal.aborted) throw error
+
+      const code = (error as { code?: ErrorCode }).code ?? 'MODEL_ERROR'
+      send({
+        type: 'error',
+        error: apiError(code, error instanceof Error ? error.message : '模型调用失败', 'llm')
+      })
+      if (!text) {
+        send({ type: 'text_delta', text: FALLBACK_ANSWER })
+        text = FALLBACK_ANSWER
+      }
+    } finally {
+      if (hasReasoning) {
+        send({
+          type: 'reasoning_done',
+          secs: Math.max(1, Math.round((Date.now() - started) / 1000))
+        })
+      }
+    }
+
+    return text
   }
 
   private buildArgs(

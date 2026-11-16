@@ -87,3 +87,28 @@ GET /agent/sessions/:id    -> inputText 完整、events=19、status=completed
 - 运行中按进度持久化 cursor，中断后可 resume。
 
 复测：`typecheck / lint / build` 全绿，82 个测试通过。
+## 8. 流式输出与思考/回复分离
+
+- 后端新增 `apps/server/src/services/llm/client.ts`：OpenAI-compatible SSE，
+  同时解析 `delta.reasoning_content`（深度思考）与 `delta.content`（正式回复）。
+- Agent 的对话分支改为 LLM 流式：
+  - `reasoning_delta` 逐段推送思考内容；
+  - `reasoning_done` 在收口时带上耗时（秒）；
+  - `text_delta` 逐段推送正式回复；
+  - 无 API Key 时回退到固定能力说明，保证功能可用。
+- 前端新增 `ReasoningBlock.vue`：
+  - 运行中默认展开，显示“深度思考中…” + 实时推理正文 + “实时”标签；
+  - 结束后自动折叠为“已深度思考 X 秒”，点击可展开/收起；
+  - 用户手动操作后不再自动折叠。
+- 模型名不再硬编码 `deepseek-chat`：统一从 `/models` 配置读取；
+  `OPENAI_MODEL` 调整为 `deepseek-reasoner`，以便返回 `reasoning_content`。
+
+实测一次对话 run：
+
+```text
+reasoning_delta 51 段 / 92 字
+text_delta      162 段 / 288 字
+reasoning_done  secs=2
+```
+
+思考内容与正式回复完全分开推送，前端分别渲染。
