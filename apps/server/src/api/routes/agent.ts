@@ -35,8 +35,9 @@ export async function agentRoutes(
     reply.raw.writeHead(200, SSE_HEADERS)
     const heartbeat = setInterval(() => reply.raw.write(': ping\n\n'), 15_000)
 
-    // 客户端断开（用户点停止/关闭页面）时，真正取消底层任务
-    request.raw.on('close', () => {
+    // 客户端断开（用户点停止/关闭页面）时取消底层任务；
+    // 注意必须监听响应连接，request 的 close 在请求体读完后就会触发。
+    reply.raw.on('close', () => {
       if (!reply.raw.writableEnded) runtime.cancel(runId)
     })
 

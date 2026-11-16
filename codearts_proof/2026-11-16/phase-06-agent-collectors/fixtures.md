@@ -31,3 +31,12 @@ POST /api/v1/comments/fetch
 - Bilibili：完整可用（详情、一级评论、楼中楼、三格式导出）。
 - 抖音：一级评论可用；详情按设计返回 `AUTH_REQUIRED`（缺 secsdk localStorage）。
 - 小红书：按设计返回 `CAPABILITY_UNAVAILABLE`（需页面签名），登录态仍可保存。
+## 补充实测（同一批样本）
+
+- **Bilibili 三格式导出**：md 1399 B / xlsx 8933 B / txt 1350 B，均 `completed` 且可下载。
+- **抖音分页任务**：job `4a0e81b3`，progress 44 → 100，total 100，cursor 100，status `completed`。
+- **Agent 多步（B 站样本）**：`collect_comments → evaluate_content → export_report`，
+  blocks 为 `comment_table / evaluation_card / export_card`，最终状态 `completed`。
+- **取消回归修复**：SSE 路由曾监听 `request.raw` 的 `close`，请求体读完即触发，
+  导致正常运行被标记 `cancelled`；已改为监听 `reply.raw` 的 `close` 并检查
+  `writableEnded`，正常结束不取消、客户端提前断开才取消。
