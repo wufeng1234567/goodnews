@@ -1,7 +1,7 @@
 # Phase 0 笔记：旧项目审计、映射与决策
 
 时间：2026-11-16（记录时间；提交时间以 git log 为准）
-状态：Phase 0 修订稿，第九轮 1 项 P1 已修，待第十轮复核
+状态：Phase 0 修订稿，第十轮 1 项 P1 已修，待第十一轮复核
 
 ## 1. 环境事实
 
@@ -265,8 +265,10 @@ goodnews_python/
 > 按 7.3 处理，**不得记 0**；0 只用于“有材料且已判断，但质量完全不可用”。
 > 7.3 的缺失规则优先于本表 0 档。
 >
-> **多档重叠规则**：同一输入同时满足多档时，取能够支撑的最高档；0 档只用于
-> “内容完全不可用”（无关、伪造、已废止/被撤销），不与“过时、信息少”混用。
+> **判定顺序（消除二义）**：
+> 1. 先判 0 档：内容完全不可用（无关、伪造、已废止/被撤销）→ 直接 0，优先于其他档；
+> 2. 否则按该维信息完整度选**唯一命中**的档；
+> 3. 0 档不用于“信息少、过时、单方”等情形，这些落在 25–100。
 
 **每维具体判定语句**（用于让不同实现给出一致分数）：
 
@@ -274,7 +276,7 @@ goodnews_python/
 |------|---|----|----|----|-----|
 | `source_transparency` | 有署名但伪造或与内容无关 | 只有昵称，无原文链接或时间 | 有作者与时间，但无原始出处链接 | 作者 + 原文链接 + 时间齐全 | 齐全且标注引用出处与机构资质 |
 | `evidence_support` | 有来源但与主张无关或纯属编造 | 仅作者自述 | 1 条间接来源或单一二手转述 | 有原文/数据 + 1 条第三方来源 | ≥2 个不同域名独立来源一致 |
-| `timeliness` | 有材料但内容完全不可用（引用已废止法规、数据被官方撤销） | 引用 5 年以上材料且未说明时效（如 10 年前数据用于当期政策） | 引用 2–5 年材料，或 1–3 年内但未更新 | 6–12 个月内，或旧材料已说明时效 | 近 6 个月内且注明更新时间 |
+| `timeliness` | 内容完全不可用（引用已废止法规、数据被官方撤销） | 距评价时点 ≥ 5 年 | 距评价时点 2 年（含）至 5 年（不含） | 距评价时点 6 个月（含）至 2 年（不含） | 距评价时点 < 6 个月 |
 | `completeness` | 有材料但与主题无关 | 缺关键背景，单方说法 | 有背景但遗漏重要一方 | 背景与多方说法基本齐全 | 上下文完整，含反方回应与边界条件 |
 | `stance_emotion` | 不适用 | 不适用 | 不适用 | 不适用 | 不适用 |
 | `propagation_quality` | 不适用 | 不适用 | 不适用 | 不适用 | 不适用 |
@@ -282,8 +284,8 @@ goodnews_python/
 > 这两个维度不输出 `score`，只输出 label 与强度；"不适用"表示不参与锚点评分。
 > 强度字段固定为 `intensity: 0–100` 整数，0 表示没有该特征，100 表示极强。
 >
-> 时间档位边界取高档（含边界）：正好 6 个月按 100 档，正好 12 个月按 75 档，
-> 正好 2 年按 50 档，正好 5 年按 25 档。
+> **时间维度**使用左闭右开区间：`<6 个月`=100，`[6 个月, 2 年)`=75，
+> `[2 年, 5 年)`=50，`≥5 年`=25。材料是否“说明了时效”不影响分数，只写入 `note`。
 
 > 时间阈值可在配置中调整，但默认值必须固定并可测试；调整需更新本表与样例。
 
@@ -360,8 +362,9 @@ goodnews_python/
 | S8 | 有作者与发布时间、无原文链接的自媒体转述官方文件 | `status=partially_supported`；`source_transparency=50`；`evidence_support=50` |
 | S9 | 2025 年 12 月发布、2026 年 11 月评价的年度统计 | `timeliness=75`（6–12 个月，未过时） |
 | S10 | 单一媒体报道，有作者时间，但无原文链接、无数据、无第三方来源 | `status=insufficient`；`evidence_support=50`；`source_transparency=50` |
+| S11 | 昵称明显伪造权威机构、无链接无时间 | `source_transparency=0`（0 档优先于 25 档）；其他维度按实际材料判定 |
 
-覆盖矩阵：`supported`=S1，`unverifiable`=S2，时效边界=S3/S9，`conflicting`=S7，`partially_supported`=S8，`opinion`=S5，`insufficient`=S10（有材料但不足）与 R6（无 claims 特殊分支，`reason=no_claims`）；`completeness` 边界=S4；`propagation`=S6。
+覆盖矩阵：`supported`=S1，`unverifiable`=S2，时效边界=S3/S9，`conflicting`=S7，`partially_supported`=S8，`opinion`=S5，`insufficient`=S10（有材料但不足）与 R6（无 claims 特殊分支，`reason=no_claims`）；`completeness` 边界=S4；`propagation`=S6；0 档优先级=S11。
 
 > **S8 与 S10 的边界判定**：两者都是单来源，区别在“是否有可核验的核心事实线索”。
 > S8 能指向具体官方文件（部分支持，`partially_supported`）；S10 只有媒体叙述、
@@ -376,7 +379,7 @@ goodnews_python/
 |------|--------|
 | `warnings` | `outdated_material` / `unresolved_source_link` / `legacy_false_without_counter_evidence` / `opinion_content` / `insufficient_for_confidence` |
 | `limitations` | `single_side` / `missing_background` / `truncated_excerpt` / `graph_unavailable` / `uncovered_claims` |
-| `reason` | `no_claims` / `insufficient_evidence`（仅用于 fact_status 的附加说明） |
+| `reason` | `no_claims`（仅此一个，其余原因用 `warnings` 表达） |
 | `stance_emotion.label` | `neutral` / `opinion` / `emotional` / `incitement` |
 | `propagation_quality.label` | `normal` / `suspicious` / `abnormal` |
 | `fact_status` | 6 值见 7.4 |
@@ -392,13 +395,11 @@ type DimensionKey =
   | 'source_transparency' | 'evidence_support' | 'timeliness'
   | 'completeness' | 'stance_emotion' | 'propagation_quality'
 
-type ScoredDimension = {
-  key: 'source_transparency' | 'evidence_support' | 'timeliness' | 'completeness'
-  score: number | null            // 0–100；null 仅当 status=unverifiable
-  status: 'scored' | 'unverifiable'
-  evidence_ids: string[]
-  note?: string
-}
+type ScoredDimension =
+  | { key: 'source_transparency'; score: number | null; status: 'scored' | 'unverifiable'; evidence_ids: string[]; note?: string }
+  | { key: 'evidence_support';    score: number | null; status: 'scored' | 'unverifiable'; evidence_ids: string[]; note?: string }
+  | { key: 'timeliness';          score: number | null; status: 'scored' | 'unverifiable'; evidence_ids: string[]; note?: string }
+  | { key: 'completeness';        score: number | null; status: 'scored' | 'unverifiable'; evidence_ids: string[]; note?: string }
 
 type StanceDimension = {
   key: 'stance_emotion'
@@ -662,4 +663,5 @@ agent tools ──┘
 - 第七轮 P2 已处理：manual-check 份数改六；列表换行；`intensity` 定义 0–100；R2 封顶写明即 25；路线 A 措辞改为“假定无需浏览器”；`/capabilities.reason` 定义枚举。
 - 第八轮复核 1 项 P1 已修：7.2 的 0 档改为“有材料但完全不可用”，并明确 7.3 的 `null` 规则优先、0 档不用于缺失场景；同时给 timeliness 补齐档位、消除边界重叠。
 - 第八轮 P2 已处理：warnings 写法统一“至少包含”；R11 改为 `evidence_ids` 缺失即 null；R10 补禁用词表；R4 绑定 `graph_unavailable`；新增 7.8 维度对象 schema；manual-check 不再写死份数；plan 提交状态与第二/三轮证据链说明。- 第九轮复核 1 项 P1 已修：timeliness 0 档与 25 档重叠（S3 有二义）；0 档改为“引用废止法规/数据被撤销”，25 档承接“5 年以上材料”，并新增“多档重叠取最高档、0 档不与过时混用”的通用规则。
-- 第九轮 P2 已处理：边界表述改“取高档（含边界）”；7.8 改为按 key 判别联合并补 `EvaluationResult` 顶层 schema；R11 说明 `evidence_ids` 可引用输入内容；R8 明确 `status=not_applicable`；S5 补 `overall=null`；S6 补对照基线；S7 统一“取 25 档”；7.7 改“必含”；S1 理由简化；统计命令补 awk 求和；列表换行；提交表述与抖音签名重试补全。
+- 第九轮 P2 已处理：边界表述改“取高档（含边界）”；7.8 改为按 key 判别联合并补 `EvaluationResult` 顶层 schema；R11 说明 `evidence_ids` 可引用输入内容；R8 明确 `status=not_applicable`；S5 补 `overall=null`；S6 补对照基线；S7 统一“取 25 档”；7.7 改“必含”；S1 理由简化；统计命令补 awk 求和；列表换行；提交表述与抖音签名重试补全。- 第十轮复核 1 项 P1 已修：删除“取最高档”规则，改为“0 档优先 → 否则按区间唯一命中”；timeliness 改为互斥左闭右开区间（`<6月`/`[6月,2年)`/`[2年,5年)`/`≥5年`），消除 5 年整二义；新增 S11 覆盖“伪造且信息少”时 0 档优先。
+- 第十轮 P2 已处理：`ScoredDimension` 改为 4 个字面量成员；50 档冗余描述删除；`reason` 只保留 `no_claims`；列表粘连修正。
