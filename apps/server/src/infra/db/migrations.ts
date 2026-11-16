@@ -222,5 +222,84 @@ export const MIGRATIONS: Migration[] = [
     sql: `
 ALTER TABLE agent_runs ADD COLUMN input_text TEXT;
 `
+  },
+  {
+    version: 3,
+    name: 'diagnosis',
+    sql: `
+CREATE TABLE IF NOT EXISTS diagnoses (
+  id                 TEXT PRIMARY KEY,
+  input_text         TEXT NOT NULL,
+  image_urls_json    TEXT NOT NULL DEFAULT '[]',
+  headline           TEXT NOT NULL,
+  tags_json          TEXT NOT NULL DEFAULT '[]',
+  next_steps_json    TEXT NOT NULL DEFAULT '[]',
+  needs_human_review INTEGER NOT NULL DEFAULT 1,
+  card_json          TEXT NOT NULL,
+  created_at         TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_diagnoses_created ON diagnoses(created_at DESC);
+
+CREATE TABLE IF NOT EXISTS diagnosis_entities (
+  id            TEXT PRIMARY KEY,
+  diagnosis_id  TEXT NOT NULL REFERENCES diagnoses(id) ON DELETE CASCADE,
+  name          TEXT NOT NULL,
+  entity_type   TEXT NOT NULL,
+  created_at    TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_diag_entities ON diagnosis_entities(diagnosis_id);
+
+CREATE TABLE IF NOT EXISTS diagnosis_claims (
+  id            TEXT PRIMARY KEY,
+  diagnosis_id  TEXT NOT NULL REFERENCES diagnoses(id) ON DELETE CASCADE,
+  text          TEXT NOT NULL,
+  created_at    TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_diag_claims ON diagnosis_claims(diagnosis_id);
+
+CREATE TABLE IF NOT EXISTS diagnosis_evidence (
+  id            TEXT PRIMARY KEY,
+  diagnosis_id  TEXT NOT NULL REFERENCES diagnoses(id) ON DELETE CASCADE,
+  claim_id      TEXT,
+  source_name   TEXT NOT NULL,
+  url           TEXT NOT NULL,
+  title         TEXT,
+  published_at  TEXT,
+  excerpt       TEXT,
+  relation      TEXT NOT NULL,
+  source_tier   TEXT NOT NULL,
+  retrieved_at  TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_diag_evidence ON diagnosis_evidence(diagnosis_id);
+
+CREATE TABLE IF NOT EXISTS diagnosis_detectors (
+  id            TEXT PRIMARY KEY,
+  diagnosis_id  TEXT NOT NULL REFERENCES diagnoses(id) ON DELETE CASCADE,
+  detector_key  TEXT NOT NULL,
+  status        TEXT NOT NULL,
+  duration_ms   INTEGER NOT NULL DEFAULT 0,
+  message       TEXT,
+  created_at    TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_diag_detectors ON diagnosis_detectors(diagnosis_id);
+
+CREATE TABLE IF NOT EXISTS diagnosis_feedback (
+  id            TEXT PRIMARY KEY,
+  diagnosis_id  TEXT NOT NULL REFERENCES diagnoses(id) ON DELETE CASCADE,
+  tag           TEXT NOT NULL,
+  verdict       TEXT NOT NULL CHECK (verdict IN ('confirmed', 'false_positive')),
+  note          TEXT,
+  created_at    TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_diag_feedback ON diagnosis_feedback(diagnosis_id);
+
+CREATE TABLE IF NOT EXISTS search_cache (
+  cache_key    TEXT PRIMARY KEY,
+  payload_json TEXT NOT NULL,
+  expires_at   TEXT NOT NULL,
+  created_at   TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_search_cache_expires ON search_cache(expires_at);
+`
   }
 ]

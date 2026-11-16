@@ -5,6 +5,7 @@ import { openDatabase, type Db } from './infra/db/connection.js'
 import { runMigrations } from './infra/db/migrate.js'
 import { assertFtsReady } from './infra/db/probe.js'
 import { EvaluationRepository } from './infra/db/repositories/evaluation-repository.js'
+import { DiagnosisRepository } from './infra/db/repositories/diagnosis-repository.js'
 import { SettingsRepository } from './infra/db/repositories/settings-repository.js'
 import { ContentRepository } from './infra/db/repositories/content-repository.js'
 import { SecretBox } from './services/credentials/crypto.js'
@@ -14,6 +15,7 @@ import { ModelConfigService } from './services/model-config/service.js'
 import { LlmClient } from './services/llm/client.js'
 import { CommentService } from './services/comments/service.js'
 import { JobRunner } from './services/comments/job-runner.js'
+import { DiagnosisService } from './services/diagnosis/service.js'
 import { ExportService } from './services/export/service.js'
 import { HotService } from './services/hot/service.js'
 import { registerSecurity } from './plugins/security.js'
@@ -29,6 +31,7 @@ import { exportRoutes } from './api/routes/exports.js'
 import { hotRoutes } from './api/routes/hot.js'
 import { agentRoutes } from './api/routes/agent.js'
 import { platformRoutes } from './api/routes/platforms.js'
+import { diagnosisRoutes } from './api/routes/diagnoses.js'
 import { AgentRuntime } from './agent/runtime.js'
 import type { Env } from './config/env.js'
 
@@ -46,6 +49,7 @@ export function buildApp(env: Env, deps: AppDeps = {}): FastifyInstance {
   const secretBox = deps.secretBox ?? new SecretBox(env.DATA_DIR)
 
   const evaluationRepo = new EvaluationRepository(db)
+  const diagnosisRepo = new DiagnosisRepository(db)
   const settingsRepo = new SettingsRepository(db)
   const contentRepo = new ContentRepository(db)
   const modelConfig = new ModelConfigService(settingsRepo, secretBox, {
@@ -58,6 +62,7 @@ export function buildApp(env: Env, deps: AppDeps = {}): FastifyInstance {
   const platformLoginService =
     deps.platformLogin ?? new PlatformLoginService(credentialService, env.DATA_DIR)
   const llmClient = new LlmClient(modelConfig)
+  const diagnosisService = new DiagnosisService(diagnosisRepo, llmClient)
   const commentService = new CommentService(contentRepo, credentialService, env.DATA_DIR)
   const jobRunner = new JobRunner(db, commentService)
   const exportService = new ExportService(db, contentRepo, join(env.DATA_DIR, 'exports'))
@@ -113,6 +118,7 @@ export function buildApp(env: Env, deps: AppDeps = {}): FastifyInstance {
       await hotRoutes(instance, hotService, db)
       await agentRoutes(instance, agentRuntime, db)
       await platformRoutes(instance, credentialService, platformLoginService)
+      await diagnosisRoutes(instance, diagnosisService, diagnosisRepo)
     },
     { prefix: '/api/v1' }
   )

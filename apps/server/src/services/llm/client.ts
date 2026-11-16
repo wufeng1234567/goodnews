@@ -35,6 +35,15 @@ export class LlmClient {
     return this.config.resolve().model
   }
 
+  /** 非流式调用：收集完整正文，用于结构化抽取与诊断卡文案。 */
+  async complete(messages: LlmMessage[], signal?: AbortSignal): Promise<string> {
+    let text = ''
+    for await (const chunk of this.stream(messages, signal)) {
+      if (chunk.content) text += chunk.content
+    }
+    return text
+  }
+
   async *stream(messages: LlmMessage[], signal?: AbortSignal): AsyncGenerator<LlmChunk> {
     const cfg = this.config.resolve()
     if (!cfg.baseUrl || !cfg.apiKey) {
