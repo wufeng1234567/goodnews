@@ -25,8 +25,9 @@ onMounted(load)
       <div class="history__filters">
         <select v-model="platform" aria-label="平台筛选" @change="load">
           <option value="">全部平台</option>
-          <option value="social">社媒</option>
           <option value="bilibili">Bilibili</option>
+          <option value="douyin">抖音</option>
+          <option value="xiaohongshu">小红书</option>
         </select>
         <input v-model="keyword" placeholder="关键词" aria-label="关键词筛选" @keyup.enter="load" />
         <button type="button" @click="load">筛选</button>

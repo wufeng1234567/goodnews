@@ -143,6 +143,16 @@ describe('agent multi-step planning', () => {
     ])
   })
 
+  it('plans collect for a bare supported link', () => {
+    expect(
+      planSteps('https://www.xiaohongshu.com/explore/abc123?xsec_token=XYZ')
+    ).toEqual(['collect_comments'])
+    expect(planSteps('https://b23.tv/abcd')).toEqual(['collect_comments'])
+    expect(
+      planSteps('看看这个 https://www.douyin.com/jingxuan?modal_id=7706972902813420838')
+    ).toEqual(['collect_comments'])
+  })
+
   it('plans single evaluation for a url', () => {
     expect(planSteps('评价这条内容 https://example.com/a')).toEqual(['evaluate_content'])
   })

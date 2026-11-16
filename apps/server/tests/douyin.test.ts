@@ -6,9 +6,10 @@ import {
   fetchDouyinContent
 } from '../src/collectors/douyin.js'
 import {
+  parseXiaohongshuComments,
+  parseXiaohongshuContent,
   parseXiaohongshuNoteId,
-  parseXiaohongshuXsecToken,
-  fetchXiaohongshuContent
+  parseXiaohongshuXsecToken
 } from '../src/collectors/xiaohongshu.js'
 
 describe('douyin collector', () => {
@@ -59,9 +60,88 @@ describe('xiaohongshu collector', () => {
     expect(parseXiaohongshuXsecToken(url)).toBe('XYZ')
   })
 
-  it('returns CAPABILITY_UNAVAILABLE instead of faking success', async () => {
-    await expect(fetchXiaohongshuContent()).rejects.toMatchObject({
-      code: 'CAPABILITY_UNAVAILABLE'
+  it('extracts note content from a feed payload', () => {
+    const content = parseXiaohongshuContent(
+      [
+        {
+          data: {
+            items: [
+              {
+                note_card: {
+                  note_id: 'note1',
+                  display_title: '测试标题',
+                  desc: '正文',
+                  user: { nickname: '作者甲' },
+                  time: 1_700_000_000_000
+                }
+              }
+            ]
+          }
+        }
+      ],
+      'https://www.xiaohongshu.com/explore/note1?xsec_token=X'
+    )
+
+    expect(content).toMatchObject({
+      platform: 'xiaohongshu',
+      contentId: 'note1',
+      title: '测试标题',
+      author: '作者甲'
     })
+    expect(content?.publishedAt).toBeTruthy()
+  })
+
+  it('builds a comment tree and parses counts', () => {
+    const result = parseXiaohongshuComments(
+      [
+        {
+          data: {
+            comments: [
+              {
+                id: 'c1',
+                content: '一级评论',
+                like_count: '1.2万',
+                sub_comment_count: 1,
+                create_time: 1_700_000_000,
+                sub_comments: [
+                  { id: 'c2', content: '楼中楼', like_count: 3, create_time: 1_700_000_100 }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      10,
+      true
+    )
+
+    expect(result.totalFetched).toBe(2)
+    expect(result.comments[0]?.likeCount).toBe(12000)
+    expect(result.comments[0]?.replies[0]?.parentPlatformCommentId).toBe('c1')
+    expect(result.comments[0]?.replies[0]?.depth).toBe(1)
+  })
+
+  it('drops replies when includeReplies is false', () => {
+    const result = parseXiaohongshuComments(
+      [
+        {
+          data: {
+            comments: [
+              {
+                id: 'c1',
+                content: '一级评论',
+                sub_comment_count: 5,
+                sub_comments: [{ id: 'c2', content: '楼中楼' }]
+              }
+            ]
+          }
+        }
+      ],
+      10,
+      false
+    )
+
+    expect(result.totalFetched).toBe(1)
+    expect(result.comments[0]?.replies).toHaveLength(0)
   })
 })

@@ -95,7 +95,7 @@ const modelSchema = z.object({
 export const TOOLS: ToolDefinition[] = [
   {
     name: 'collect_comments',
-    description: '采集单条内容的评论与楼中楼',
+    description: '粘贴 Bilibili / 抖音 / 小红书链接，自动识别平台并采集评论与楼中楼',
     schema: collectSchema,
     async execute(args, ctx) {
       const input = collectSchema.parse(args)
@@ -111,9 +111,16 @@ export const TOOLS: ToolDefinition[] = [
           likes: comment.likeCount,
           replies: comment.replyCount
         }))
+        const platformLabel =
+          result.content.platform === 'bilibili'
+            ? 'Bilibili'
+            : result.content.platform === 'douyin'
+              ? '抖音'
+              : '小红书'
+        const warningText = result.warnings.length > 0 ? `；提示：${result.warnings.join('、')}` : ''
         return {
           ok: true,
-          summary: `已采集 ${result.totalFetched} 条评论（${result.content.platform}）`,
+          summary: `已采集 ${platformLabel}「${result.content.title}」共 ${result.totalFetched} 条评论${warningText}`,
           blocks: [
             {
               type: 'comment_table',

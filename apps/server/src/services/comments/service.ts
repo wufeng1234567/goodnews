@@ -1,9 +1,20 @@
+import { join } from 'node:path'
 import type { CollectResult } from '../../collectors/types.js'
 import type { CollectedContent } from '../../collectors/types.js'
 import { collectorError } from '../../collectors/base.js'
-import { detectPlatform, fetchBilibiliComments, fetchContent } from '../../collectors/index.js'
-import { extractAwemeId, fetchDouyinComments, resolveDouyinUrl } from '../../collectors/douyin.js'
-import { fetchXiaohongshuContent } from '../../collectors/xiaohongshu.js'
+import {
+  detectPlatform,
+  fetchBilibiliComments,
+  fetchContent,
+  normalizeSourceUrl
+} from '../../collectors/index.js'
+import {
+  extractAwemeId,
+  fetchDouyinComments,
+  fetchDouyinShareTitle,
+  resolveDouyinUrl
+} from '../../collectors/douyin.js'
+import { fetchXiaohongshuNote } from '../../collectors/xiaohongshu.js'
 import type { ContentRepository } from '../../infra/db/repositories/content-repository.js'
 import type { PlatformCredentialService } from '../credentials/platform-credentials.js'
 
@@ -19,10 +30,13 @@ export type FetchPreviewResult = CollectResult & {
   nextCursor: string | null
 }
 
+const FETCH_TIMEOUT_MS = 180_000
+
 export class CommentService {
   constructor(
     private readonly repo: ContentRepository,
-    private readonly credentials?: PlatformCredentialService
+    private readonly credentials?: PlatformCredentialService,
+    private readonly dataDir?: string
   ) {}
 
   async fetchPreview(
@@ -30,13 +44,15 @@ export class CommentService {
     externalSignal?: AbortSignal,
     onProgress?: (fetched: number, nextCursor: string | null) => void
   ): Promise<FetchPreviewResult> {
-    const platform = detectPlatform(input.url)
-    const timeoutSignal = AbortSignal.timeout(120_000)
+    const timeoutSignal = AbortSignal.timeout(FETCH_TIMEOUT_MS)
     const signal = externalSignal ? AbortSignal.any([externalSignal, timeoutSignal]) : timeoutSignal
+
+    const url = await normalizeSourceUrl(input.url, signal)
+    const platform = detectPlatform(url)
 
     if (platform === 'bilibili') {
       const cookie = this.credentials?.resolveCookie('bilibili') ?? undefined
-      const content = await fetchContent(input.url, signal, cookie)
+      const content = await fetchContent(url, signal, cookie)
       const aid = (content as { aid?: number }).aid
       if (!aid) throw collectorError('EMPTY_RESULT', '未获取到视频 aid')
 
@@ -63,8 +79,8 @@ export class CommentService {
     }
 
     if (platform === 'douyin') {
-      const resolved = await resolveDouyinUrl(input.url, signal)
-      const awemeId = extractAwemeId(resolved)
+      const resolved = await resolveDouyinUrl(url, signal)
+      const awemeId = extractAwemeId(resolved) ?? extractAwemeId(url)
       if (!awemeId) {
         throw collectorError(
           'INVALID_ARGUMENT',
@@ -85,12 +101,13 @@ export class CommentService {
           : {})
       })
 
+      const share = await fetchDouyinShareTitle(awemeId, signal, cookie).catch(() => null)
       const content: CollectedContent = {
         platform: 'douyin',
         contentId: awemeId,
         url: `https://www.douyin.com/video/${awemeId}`,
-        title: `抖音视频 ${awemeId}`,
-        author: null,
+        title: share?.title ?? `抖音视频 ${awemeId}`,
+        author: share?.author ?? null,
         publishedAt: null,
         raw: {}
       }
@@ -102,16 +119,35 @@ export class CommentService {
         content,
         comments: fetched.comments,
         totalFetched: fetched.totalFetched,
-        warnings: [...fetched.warnings, 'douyin_detail_unavailable'],
+        warnings: [...fetched.warnings, ...(share ? [] : ['douyin_detail_unavailable'])],
         localContentId: stored.id,
         nextCursor: fetched.nextCursor
       }
     }
 
-    if (platform === 'xiaohongshu') {
-      await fetchXiaohongshuContent()
-    }
+    const cookie = this.credentials?.resolveCookie('xiaohongshu') ?? undefined
+    const fetched = await fetchXiaohongshuNote({
+      url,
+      maxComments: input.maxComments,
+      includeReplies: input.includeReplies,
+      signal,
+      ...(cookie ? { cookie } : {}),
+      ...(this.dataDir
+        ? { profileDir: join(this.dataDir, 'browser-profiles', 'xiaohongshu') }
+        : {}),
+      ...(onProgress ? { onProgress: (count: number) => onProgress(count, null) } : {})
+    })
 
-    throw collectorError('INVALID_ARGUMENT', '暂不支持的平台')
+    const stored = this.repo.upsertContent(fetched.content)
+    this.repo.insertComments(stored.id, fetched.comments)
+
+    return {
+      content: fetched.content,
+      comments: fetched.comments,
+      totalFetched: fetched.totalFetched,
+      warnings: fetched.warnings,
+      localContentId: stored.id,
+      nextCursor: null
+    }
   }
 }

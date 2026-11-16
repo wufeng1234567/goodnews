@@ -1,5 +1,6 @@
 import type { FastifyInstance } from 'fastify'
 import type { CapabilitiesResponse } from '@goodnews/contracts'
+import { platformCapabilityList } from '../../collectors/capabilities.js'
 
 export type CapabilityDeps = {
   hasApiKey: () => boolean
@@ -12,11 +13,11 @@ export async function capabilitiesRoutes(
   app.get('/capabilities', async (): Promise<CapabilitiesResponse> => {
     const hasApiKey = deps.hasApiKey()
     return {
-      platforms: [
-        { id: 'bilibili', available: true, reason: 'ok' },
-        { id: 'douyin', available: false, reason: 'platform_unavailable' },
-        { id: 'xiaohongshu', available: false, reason: 'not_installed' }
-      ],
+      platforms: platformCapabilityList().map((item) => ({
+        id: item.id,
+        available: item.available,
+        reason: item.reason
+      })),
       models: [
         { id: 'text', available: hasApiKey, reason: hasApiKey ? 'ok' : 'not_configured' },
         { id: 'vision', available: false, reason: 'not_configured' }

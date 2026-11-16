@@ -58,7 +58,7 @@ export function buildApp(env: Env, deps: AppDeps = {}): FastifyInstance {
   const platformLoginService =
     deps.platformLogin ?? new PlatformLoginService(credentialService, env.DATA_DIR)
   const llmClient = new LlmClient(modelConfig)
-  const commentService = new CommentService(contentRepo, credentialService)
+  const commentService = new CommentService(contentRepo, credentialService, env.DATA_DIR)
   const jobRunner = new JobRunner(db, commentService)
   const exportService = new ExportService(db, contentRepo, join(env.DATA_DIR, 'exports'))
   const hotService = new HotService(db)

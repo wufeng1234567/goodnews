@@ -382,6 +382,62 @@ export async function fetchDouyinComments(
   return { comments, totalFetched: fetched, warnings, nextCursor: cursor }
 }
 
+function findAwemeDesc(
+  value: unknown,
+  depth = 0
+): { title: string; author: string | null } | null {
+  if (!value || typeof value !== 'object' || depth > 12) return null
+  const record = value as Record<string, unknown>
+  const desc = typeof record.desc === 'string' ? record.desc.trim() : ''
+  const author = asRecord(record.author)
+  const nickname = asString(author.nickname) || null
+  if (desc && (record.aweme_id || record.awemeId || nickname)) {
+    return { title: desc, author: nickname }
+  }
+  for (const child of Object.values(record)) {
+    const found = findAwemeDesc(child, depth + 1)
+    if (found) return found
+  }
+  return null
+}
+
+export async function fetchDouyinShareTitle(
+  awemeId: string,
+  signal: AbortSignal,
+  cookie?: string
+): Promise<{ title: string; author: string | null } | null> {
+  try {
+    const response = await fetch(`https://www.douyin.com/video/${awemeId}`, {
+      headers: {
+        'user-agent': UA,
+        accept: 'text/html',
+        ...(cookie ? { cookie } : {})
+      },
+      signal
+    })
+    if (!response.ok) return null
+    const html = await response.text()
+
+    const renderData = html.match(/id="RENDER_DATA"[^>]*>([^<]+)</i)?.[1]
+    if (renderData) {
+      try {
+        const payload = JSON.parse(decodeURIComponent(renderData)) as unknown
+        const found = findAwemeDesc(payload)
+        if (found) return found
+      } catch {
+        // 继续尝试 title
+      }
+    }
+
+    const rawTitle = html.match(/<title[^>]*>([^<]+)<\/title>/i)?.[1]?.trim()
+    if (!rawTitle) return null
+    const title = rawTitle.replace(/\s*[-–—]\s*抖音.*$/i, '').trim()
+    return title ? { title, author: null } : null
+  } catch {
+    return null
+  }
+}
+
 export async function fetchDouyinContent(cookie?: string): Promise<CollectedContent> {
   if (!hasSession(cookie)) {
     throw collectorError(

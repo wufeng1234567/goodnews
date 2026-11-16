@@ -4,20 +4,34 @@ import { useCollect } from './composables/useCollect'
 
 const { url, maxComments, includeReplies, loading, error, result, exportTip, collect, exportAs } =
   useCollect()
+
+const WARNING_TEXT: Record<string, string> = {
+  douyin_detail_unavailable: '抖音详情接口未启用，标题为分享页尽力获取结果',
+  douyin_replies_need_login: '抖音楼中楼需要登录态，本次仅采集一级评论',
+  douyin_replies_failed: '部分抖音楼中楼采集失败',
+  xiaohongshu_detail_unavailable: '未捕获到小红书笔记详情，标题为占位',
+  xiaohongshu_replies_partial: '小红书部分楼中楼未展开（页面未加载完）',
+  xiaohongshu_truncated: '已达到评论数量上限',
+  xiaohongshu_comments_empty: '未捕获到评论，可能该笔记已关闭评论'
+}
+
+function warningText(key: string): string {
+  return WARNING_TEXT[key] ?? key
+}
 </script>
 
 <template>
   <section class="collect">
     <p class="collect__intro">
-      输入内容链接，采集评论与楼中楼。仅使用平台公开接口，失败会给出具体原因。
+      粘贴 Bilibili / 抖音 / 小红书链接即可，平台会自动识别并抓取内容与评论；也支持直接粘贴分享文案。
     </p>
 
     <form class="collect__form" @submit.prevent="collect">
       <label class="collect__field">
-        <span>内容链接</span>
+        <span>内容链接 / 分享文案</span>
         <input
           v-model="url"
-          placeholder="https://www.bilibili.com/video/BV..."
+          placeholder="https://www.bilibili.com/video/BV... 或完整分享文案"
           aria-label="内容链接"
         />
       </label>
@@ -38,7 +52,8 @@ const { url, maxComments, includeReplies, loading, error, result, exportTip, col
     </form>
 
     <p class="collect__hint">
-      Bilibili 可直接使用；抖音需签名与登录态、小红书需登录态与页面上下文，当前会明确提示不可用。
+      Bilibili 可直接使用；抖音一级评论可用、楼中楼需要登录态；小红书需要先登录并使用带
+      xsec_token 的完整链接。失败会给出具体错误码，不会伪造结果。
     </p>
 
     <p v-if="error" class="collect__error">{{ error }}</p>
@@ -46,7 +61,7 @@ const { url, maxComments, includeReplies, loading, error, result, exportTip, col
     <EmptyState
       v-if="!result && !loading"
       title="还没有采集结果"
-      description="粘贴一个 Bilibili 视频链接，设置评论数量后开始采集。"
+      description="粘贴 Bilibili、抖音或小红书链接，设置评论数量后开始采集。"
     />
 
     <div v-if="result" class="collect__result">
@@ -65,6 +80,10 @@ const { url, maxComments, includeReplies, loading, error, result, exportTip, col
           <button type="button" @click="exportAs('txt')">导出 TXT</button>
         </div>
       </header>
+
+      <ul v-if="result.warnings.length > 0" class="collect__warnings">
+        <li v-for="warning in result.warnings" :key="warning">{{ warningText(warning) }}</li>
+      </ul>
 
       <p v-if="exportTip" class="collect__hint">{{ exportTip }}</p>
 
@@ -177,6 +196,17 @@ const { url, maxComments, includeReplies, loading, error, result, exportTip, col
   margin: var(--space-3) 0 0;
   color: var(--color-danger);
   font-size: var(--font-sm);
+}
+
+.collect__warnings {
+  margin: var(--space-2) 0;
+  padding-left: 18px;
+  color: var(--color-text-tertiary);
+  font-size: var(--font-xs);
+}
+
+.collect__warnings li + li {
+  margin-top: 2px;
 }
 
 .collect__result {

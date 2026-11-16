@@ -128,7 +128,7 @@ describe('api routes', () => {
     expect(response.statusCode).toBe(403)
   })
 
-  it('surfaces CAPABILITY_UNAVAILABLE for xiaohongshu instead of INTERNAL', async () => {
+  it('requires login for xiaohongshu instead of faking success', async () => {
     const response = await app.inject({
       method: 'POST',
       url: '/api/v1/comments/fetch',
@@ -140,7 +140,7 @@ describe('api routes', () => {
       }
     })
 
-    expect(response.statusCode).toBe(409)
-    expect(response.json().code).toBe('CAPABILITY_UNAVAILABLE')
+    expect(response.statusCode).toBe(401)
+    expect(response.json().code).toBe('AUTH_REQUIRED')
   })
 })

@@ -5,6 +5,7 @@ import { ERROR_META } from '@goodnews/contracts'
 import type { Db } from '../infra/db/connection.js'
 import { TOOL_MAP, type ToolContext, type ToolName } from './tools.js'
 import type { AgentEvent, AgentEventSink } from './events.js'
+import { detectPlatformByUrl, extractFirstUrl } from '../collectors/url.js'
 
 export type RunInput = {
   sessionId?: string
@@ -24,12 +25,14 @@ type StepContext = {
 }
 
 const TOOL_TIMEOUT_MS = 60_000
+const COLLECT_TIMEOUT_MS = 180_000
 
 const SYSTEM_PROMPT = `你是 goodnews 的信息质量助手，帮助用户获取内容、采集评论、查看热点、评价信息质量与导出报告。
+用户直接粘贴 Bilibili / 抖音 / 小红书链接时，默认理解为要采集该内容的评论。
 回答用简体中文，简洁、具体、可执行。不要编造任何采集或评价结果；缺少链接或关键词时，直接请用户补充。`
 
 const FALLBACK_ANSWER =
-  '我可以帮你：采集评论（发我链接 + “采集评论”）、获取热点（如“热点 人工智能”）、评价内容（发链接或文本 + “评价”）、导出报告、查询历史、修改模型配置。也可以一句话串起来，例如“采集这个链接的评论，然后评价并导出 Markdown”。'
+  '直接发我 Bilibili / 抖音 / 小红书链接即可自动识别平台并采集评论，也可以加一句“采集评论，然后评价并导出 Markdown”。另外支持：热点新闻、评价内容、查询历史、修改模型配置。'
 
 function apiError(code: ErrorCode, message: string, requestId: string): ApiError {
   const meta = ERROR_META[code]
@@ -57,8 +60,7 @@ function serializeEvents(events: AgentEvent[]): string {
 }
 
 function detectUrl(message: string): string | null {
-  const match = message.match(/https?:\/\/[^\s"'<>]+/)
-  return match?.[0] ?? null
+  return extractFirstUrl(message)
 }
 
 function extractKeyword(message: string): string {
@@ -77,21 +79,28 @@ function extractCount(message: string): number {
 
 /**
  * 多步规划：采集 → 评价 → 导出。
- * 只有明确出现 URL 且同时提到“采集/评论”与“评价/导出”时才串成多步，
- * 其余情况保持单步，避免误触发。
+ * 只要出现本服务支持的平台链接，默认先采集（与手动采集页行为一致）；
+ * 再根据“评价/导出”意图继续追加步骤，其余情况保持单步。
  */
 export function planSteps(message: string): ToolName[] {
   const url = detectUrl(message)
+  const supportedUrl = Boolean(url && detectPlatformByUrl(url))
   const wantsCollect = /评论|采集|抓取/.test(message)
   const wantsEvaluate = /评价|核查|评估/.test(message)
   const wantsExport = /导出|下载/.test(message)
+
+  if (supportedUrl) {
+    const steps: ToolName[] = ['collect_comments']
+    if (wantsEvaluate) steps.push('evaluate_content')
+    if (wantsExport) steps.push('export_report')
+    return steps
+  }
 
   if (url && wantsCollect) {
     const steps: ToolName[] = ['collect_comments']
     if (wantsEvaluate) steps.push('evaluate_content')
     if (wantsExport) steps.push('export_report')
-    if (steps.length > 1) return steps
-    return ['collect_comments']
+    return steps
   }
 
   if (url && wantsEvaluate) {
@@ -178,7 +187,7 @@ export class AgentRuntime {
 
         const outcome = await this.withTimeout(
           tool.execute(args, { ...this.ctx, signal: controller.signal }),
-          TOOL_TIMEOUT_MS,
+          step === 'collect_comments' ? COLLECT_TIMEOUT_MS : TOOL_TIMEOUT_MS,
           controller.signal,
           step
         )

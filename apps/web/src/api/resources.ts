@@ -93,6 +93,7 @@ export type CollectResponse = {
   totalFetched: number
   localContentId: string
   warnings: string[]
+  nextCursor?: string | null
 }
 
 export function collectComments(input: {
