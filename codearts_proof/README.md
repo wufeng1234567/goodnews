@@ -32,7 +32,7 @@ codearts_proof/
 
 | 阶段 | 名称 | 范围 | 状态 |
 |------|------|------|------|
-| Phase 0 | 审计与方案 | 旧代码审计、映射表、评价模型、能力矩阵 | 第十二轮 1 项 P1 已修，待第十三轮复核 |
+| Phase 0 | 审计与方案 | 旧代码审计、映射表、要素计分、图谱替代、后端规划 | 方案定稿，待复核 |
 | Phase 1 | 工程骨架 | workspace、TS strict、lint/test/build 基线 | 未开始 |
 | Phase 2 | API 与数据层（含评价引擎） | SQLite + migration + FTS5、契约、评价 pipeline、路由 | 未开始 |
 | Phase 3 | 采集器与后台任务 | 三平台采集、任务、导出 | 未开始 |
@@ -54,7 +54,8 @@ codearts_proof/
 - migration 可正反向执行；启动时强制断言 FTS5 版本与 trigram，不满足 `FTS_UNAVAILABLE` fail fast。
 - 契约 zod schema 与前端类型同源。
 - 旧 19 条路由处置明确：`factcheck`→`evaluations`（保留兼容别名）、`search`/`social` 保留、`graph`→`capabilities` 标注不可用；新增 `history`/`models`/`capabilities`。
-- 评价引擎产出 6 维 + 6 值，通过 S1–S11 与 R1–R11 测试。
+- 评价引擎按**要素清单计分**（每维 4 要素 × 25 分），通过 S1–S11 与 R1–R11 测试。
+- 图谱走 SQLite 4 表 + graphology；`predicate_meta` 区分单值/多值；空图与不可用分开；导入断言 41 实体 / 30 关系。
 - `/api/v1/factcheck` 兼容别名可用，`contract.factcheck_alias_mapping` 通过。
 
 ### Phase 3
@@ -64,9 +65,10 @@ codearts_proof/
 - 三格式导出含来源链接与采集时间。
 - 性能指标（可度量，测试环境固定为：本机 Windows、同城网络、B 站单个 5 万评论视频、SQLite 本地盘）：
   - 5 万条评论：单次采集 ≤ 60s 完成，写入按 500 条/事务分批；
-  - 25 万条评论导出：导出期间 `/health` 每 2s 有响应，p99 < 200ms；
+  - 25 万条评论导出：**worker_threads + 独立只读连接**，导出期间 `/health` 每 2s 有响应，p99 < 200ms；
   - 事件循环阻塞：`monitorEventLoopDelay` p99 < 100ms；
-  - 导出中断后可从断点续传，不重复写入。
+  - 导出中断后可从断点续传，不重复写入；
+  - 导出路径**不调用** graph_check，只读已落库结果。
   - 环境不同时记录实测值，达标结论按同机基线比较，不跨机器比较。
 
 ### Phase 4
