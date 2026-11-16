@@ -391,9 +391,12 @@ async function expandAllReplyButtons(
  * 不再每次都走 /api/sns/web/v1/feed。这里只读取页面内存中的 JSON 状态，
  * 不做任何 DOM 文本提取。
  */
-async function readNoteFromState(page: Page): Promise<Record<string, unknown> | null> {
+async function readNoteFromState(
+  page: Page,
+  noteId: string | null
+): Promise<Record<string, unknown> | null> {
   return page
-    .evaluate(() => {
+    .evaluate((targetId) => {
       type NoteLike = {
         note_id?: string
         display_title?: string
@@ -414,13 +417,18 @@ async function readNoteFromState(page: Page): Promise<Record<string, unknown> | 
       const map = scope.__INITIAL_STATE__?.note?.noteDetailMap
       if (!map) return null
 
-      for (const entry of Object.values(map)) {
+      // noteDetailMap 里可能同时存在空 key 或推荐笔记，优先按当前笔记 id 取
+      const preferred = targetId ? map[targetId] : undefined
+      const entries = preferred ? [preferred, ...Object.values(map)] : Object.values(map)
+
+      for (const entry of entries) {
         const raw = entry?.note
         if (!raw) continue
         const note = raw.__v_isRef ? (raw._rawValue ?? raw._value) : raw
         if (!note) continue
+        if (!note.note_id && !note.display_title && !note.desc) continue
         return {
-          note_id: note.note_id ?? null,
+          note_id: note.note_id ?? targetId ?? null,
           display_title: note.display_title ?? null,
           title: note.title ?? null,
           desc: note.desc ?? null,
@@ -429,7 +437,7 @@ async function readNoteFromState(page: Page): Promise<Record<string, unknown> | 
         }
       }
       return null
-    })
+    }, noteId)
     .catch(() => null)
 }
 
@@ -510,7 +518,11 @@ export async function fetchXiaohongshuNote(
     let lastCount = -1
     let idleRounds = 0
 
-    while (!options.signal.aborted && loops < maxLoops) {
+    while (
+      !options.signal.aborted &&
+      loops < maxLoops &&
+      !page.url().includes('website-login/error')
+    ) {
       const parsed = parseXiaohongshuComments(
         commentPayloads,
         options.maxComments,
@@ -524,10 +536,10 @@ export async function fetchXiaohongshuNote(
         idleRounds = 0
         lastCount = parsed.totalFetched
       }
-      if (idleRounds >= 4) break
+      if (idleRounds >= 8) break
 
-      await page.mouse.wheel(0, 900)
-      await page.waitForTimeout(800)
+      await page.mouse.wheel(0, 700 + Math.floor(Math.random() * 400))
+      await page.waitForTimeout(1_200 + Math.floor(Math.random() * 1_000))
 
       loops += 1
     }
@@ -542,7 +554,7 @@ export async function fetchXiaohongshuNote(
       await page.waitForTimeout(1_000)
     }
 
-    const stateNote = await readNoteFromState(page)
+    const stateNote = await readNoteFromState(page, parseXiaohongshuNoteId(options.url))
     if (stateNote) feedPayloads.push({ data: { note: stateNote } })
 
     const content = parseXiaohongshuContent(feedPayloads, options.url)

@@ -71,3 +71,9 @@ run_finished completed
 - 抖音详情（标题、作者）仍需 `x-secsdk-web-signature`，当前保留占位 + warning。
 - 小红书超长回复链（数百条）受风控与虚拟列表限制，可能只加载部分，按 warning 如实提示。
 - 截图需用户补充到 `screenshots/` 并打码。
+## 7. 追加：详情读取与有头模式验证（2026-11-16 21:50）
+
+- `readNoteFromState` 改为按当前 noteId 精确读取 `noteDetailMap[noteId]`，跳过空 key 与推荐笔记。
+- 使用 `XHS_HEADLESS=0` 有头模式实测同一条笔记：仍返回 `xiaohongshu_detail_unavailable`、`xiaohongshu_sub_comments_blocked`，楼中楼仍只有首条。
+- 结论：当前账号/IP 仍处于 300013 风控窗口，代码侧无法绕过；默认恢复无头模式，避免每次采集弹窗。
+- 用户反馈的 4 条一级评论已正常采集；13 条回复属于子评论接口，需风控解除后才能展开。
