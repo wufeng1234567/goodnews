@@ -146,3 +146,48 @@ export function fetchHot(input: { keyword: string; limit: number }): Promise<{
 }> {
   return apiFetch('/hot', { method: 'POST', body: JSON.stringify(input) })
 }
+export type AgentSessionRun = {
+  id: string
+  status: string
+  inputText: string
+  events: unknown
+  startedAt: string
+  finishedAt: string | null
+}
+
+export function getAgentSession(
+  id: string
+): Promise<{ sessionId: string; runs: AgentSessionRun[] }> {
+  return apiFetch(`/agent/sessions/${id}`)
+}
+
+export type PlatformName = 'bilibili' | 'douyin' | 'xiaohongshu'
+
+export type PlatformCredentialView = {
+  platform: PlatformName
+  hasCookie: boolean
+  cookieMasked: string | null
+  hasXsecToken: boolean
+  expiresAt: string | null
+  updatedAt: string | null
+}
+
+export function listPlatformCredentials(): Promise<{ items: PlatformCredentialView[] }> {
+  return apiFetch('/platforms')
+}
+
+export function savePlatformCredential(
+  platform: PlatformName,
+  input: { cookie: string; xsecToken?: string }
+): Promise<PlatformCredentialView> {
+  return apiFetch(`/platforms/${platform}/auth`, {
+    method: 'PUT',
+    body: JSON.stringify(input)
+  })
+}
+
+export function removePlatformCredential(
+  platform: PlatformName
+): Promise<{ platform: string; removed: boolean }> {
+  return apiFetch(`/platforms/${platform}/auth`, { method: 'DELETE' })
+}

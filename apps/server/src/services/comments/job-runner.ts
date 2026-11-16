@@ -42,9 +42,9 @@ export class JobRunner {
     this.db
       .prepare(
         `INSERT INTO jobs (id, type, status, progress, cursor_json, total, created_at, updated_at)
-         VALUES (?, 'comments', 'queued', 0, '{}', 0, ?, ?)`
+         VALUES (?, 'comments', 'queued', 0, ?, 0, ?, ?)`
       )
-      .run(id, now, now)
+      .run(id, JSON.stringify(input), now, now)
 
     queueMicrotask(() => {
       void this.run(id, input)
@@ -77,6 +77,32 @@ export class JobRunner {
     if (row.status === 'completed' || row.status === 'failed') return false
 
     this.update(id, { status: 'cancelled', error: '用户取消' })
+    return true
+  }
+
+  resume(id: string): boolean {
+    const job = this.get(id)
+    if (!job) return false
+
+    const stored = job.cursor as {
+      url?: string
+      maxComments?: number
+      includeReplies?: boolean
+      cursor?: string | null
+    }
+    if (!stored.url || typeof stored.cursor !== 'string' || stored.cursor.length === 0) {
+      return false
+    }
+
+    this.update(id, { status: 'queued', error: null })
+    queueMicrotask(() => {
+      void this.run(id, {
+        url: stored.url as string,
+        maxComments: stored.maxComments ?? 20,
+        includeReplies: stored.includeReplies ?? true,
+        cursor: stored.cursor as string
+      })
+    })
     return true
   }
 
@@ -122,7 +148,11 @@ export class JobRunner {
         status: 'completed',
         progress: 100,
         total: result.totalFetched,
-        cursor: { contentId: result.localContentId },
+        cursor: {
+          ...input,
+          cursor: result.nextCursor,
+          contentId: result.localContentId
+        },
         error: null
       })
     } catch (error) {

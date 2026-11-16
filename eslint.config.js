@@ -4,7 +4,16 @@ import vue from 'eslint-plugin-vue'
 
 export default [
   {
-    ignores: ['**/node_modules/**', '**/dist/**', '**/coverage/**', '**/*.d.ts', 'data/**']
+    ignores: [
+      '**/node_modules/**',
+      '**/dist/**',
+      '**/coverage/**',
+      '**/*.d.ts',
+      'data/**',
+      'apps/server/vendor/**',
+      'logs/**',
+      'codearts_proof/**'
+    ]
   },
   js.configs.recommended,
   ...tseslint.configs.recommended,

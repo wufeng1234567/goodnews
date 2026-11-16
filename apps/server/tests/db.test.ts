@@ -24,7 +24,7 @@ describe('database layer', () => {
   it('runs migrations once and is idempotent', () => {
     const first = runMigrations(db)
     const second = runMigrations(db)
-    expect(first).toEqual([1])
+    expect(first).toEqual([1, 2])
     expect(second).toEqual([])
   })
 

@@ -17,6 +17,12 @@ export type AgentRunOptions = {
   sessionId: string
 }
 
+type StepContext = {
+  contentId?: string
+  url?: string
+  title?: string
+}
+
 const TOOL_TIMEOUT_MS = 60_000
 
 function apiError(code: ErrorCode, message: string, requestId: string): ApiError {
@@ -35,18 +41,6 @@ function detectUrl(message: string): string | null {
   return match?.[0] ?? null
 }
 
-function routeIntent(message: string): ToolName | 'chat' {
-  const hasUrl = detectUrl(message) !== null
-  if (hasUrl && /评价|核查|评估|质量/.test(message)) return 'evaluate_content'
-  if (/评论|采集|抓取/.test(message)) return 'collect_comments'
-  if (/热点|新闻|搜索|资讯/.test(message)) return 'fetch_hot'
-  if (/导出|下载/.test(message)) return 'export_report'
-  if (/历史|记录|回放/.test(message)) return 'history_query'
-  if (/模型|设置|配置/.test(message)) return 'model_config'
-  if (hasUrl) return 'evaluate_content'
-  return 'chat'
-}
-
 function extractKeyword(message: string): string {
   const cleaned = message
     .replace(/帮我|请|一下|看看|查查|热点|新闻|搜索|资讯|关于|的/g, ' ')
@@ -59,6 +53,40 @@ function extractCount(message: string): number {
   const match = message.match(/(\d+)\s*条/)
   if (!match?.[1]) return 20
   return Math.min(Math.max(Number(match[1]), 1), 5_000)
+}
+
+/**
+ * 多步规划：采集 → 评价 → 导出。
+ * 只有明确出现 URL 且同时提到“采集/评论”与“评价/导出”时才串成多步，
+ * 其余情况保持单步，避免误触发。
+ */
+export function planSteps(message: string): ToolName[] {
+  const url = detectUrl(message)
+  const wantsCollect = /评论|采集|抓取/.test(message)
+  const wantsEvaluate = /评价|核查|评估|质量/.test(message)
+  const wantsExport = /导出|下载/.test(message)
+
+  if (url && wantsCollect) {
+    const steps: ToolName[] = ['collect_comments']
+    if (wantsEvaluate) steps.push('evaluate_content')
+    if (wantsExport) steps.push('export_report')
+    if (steps.length > 1) return steps
+    return ['collect_comments']
+  }
+
+  if (url && wantsEvaluate) {
+    const steps: ToolName[] = ['evaluate_content']
+    if (wantsExport) steps.push('export_report')
+    return steps
+  }
+
+  if (wantsCollect) return ['collect_comments']
+  if (wantsEvaluate) return ['evaluate_content']
+  if (/热点|新闻|搜索|资讯/.test(message)) return ['fetch_hot']
+  if (wantsExport) return ['export_report']
+  if (/历史|记录|回放/.test(message)) return ['history_query']
+  if (/模型|设置|配置/.test(message)) return ['model_config']
+  return []
 }
 
 export class AgentRuntime {
@@ -92,72 +120,89 @@ export class AgentRuntime {
       emit(event)
     }
 
-    this.startRun(runId, sessionId)
+    this.startRun(runId, sessionId, input.message)
 
     send({ type: 'run_started', runId, sessionId })
     send({ type: 'status', stage: 'understanding', message: '正在理解问题' })
 
     try {
-      const intent = routeIntent(input.message)
-      if (intent === 'chat') {
+      const steps = planSteps(input.message)
+
+      if (steps.length === 0) {
         send({ type: 'status', stage: 'organizing', message: '正在整理结果' })
         const answer =
-          '我可以帮你：采集评论（发我 B 站链接 + “采集评论”）、获取热点（如“热点 人工智能”）、评价内容（发链接或文本 + “评价”）、导出报告、查询历史、修改模型配置。'
+          '我可以帮你：采集评论（发我链接 + “采集评论”）、获取热点（如“热点 人工智能”）、评价内容（发链接或文本 + “评价”）、导出报告、查询历史、修改模型配置。也可以一句话串起来，例如“采集这个链接的评论，然后评价并导出 Markdown”。'
         send({ type: 'text_delta', text: answer })
         send({
           type: 'ui_block',
-          block: {
-            type: 'answer',
-            version: 1,
-            payload: { text: answer },
-            actions: []
-          }
+          block: { type: 'answer', version: 1, payload: { text: answer }, actions: [] }
         })
         this.finishRun(runId, 'completed', events)
         send({ type: 'run_finished', runId, status: 'completed' })
         return
       }
 
-      send({ type: 'status', stage: 'planning', message: `计划调用 ${intent}` })
-      const tool = TOOL_MAP.get(intent)
-      if (!tool) {
-        throw new Error(`工具未注册：${intent}`)
-      }
-
-      const args = this.buildArgs(intent, input)
-      send({ type: 'tool_call', toolName: intent, args })
-      send({ type: 'status', stage: 'calling_tool', message: `正在调用 ${intent}` })
-
-      const outcome = await this.withTimeout(
-        tool.execute(args, this.ctx),
-        TOOL_TIMEOUT_MS,
-        controller.signal,
-        intent
-      )
-
       send({
-        type: 'tool_result',
-        toolName: intent,
-        ok: outcome.ok,
-        summary: outcome.summary
+        type: 'status',
+        stage: 'planning',
+        message: steps.length > 1 ? `计划执行 ${steps.length} 个步骤` : `计划调用 ${steps[0]}`
       })
 
-      for (const block of outcome.blocks) {
-        send({ type: 'ui_block', block })
+      const context: StepContext = { ...(input.contentId ? { contentId: input.contentId } : {}) }
+      let failed = false
+
+      for (const step of steps) {
+        if (controller.signal.aborted) break
+
+        const tool = TOOL_MAP.get(step)
+        if (!tool) throw new Error(`工具未注册：${step}`)
+
+        const args = this.buildArgs(step, input, context)
+        send({ type: 'tool_call', toolName: step, args })
+        send({ type: 'status', stage: 'calling_tool', message: `正在调用 ${step}` })
+
+        const outcome = await this.withTimeout(
+          tool.execute(args, this.ctx),
+          TOOL_TIMEOUT_MS,
+          controller.signal,
+          step
+        )
+
+        send({ type: 'tool_result', toolName: step, ok: outcome.ok, summary: outcome.summary })
+        for (const block of outcome.blocks) send({ type: 'ui_block', block })
+        send({ type: 'text_delta', text: outcome.summary })
+
+        if (step === 'collect_comments' && outcome.ok) {
+          const table = outcome.blocks.find((block) => block.type === 'comment_table')
+          if (table) {
+            context.contentId = String(table.payload.contentId ?? '')
+            context.url = String(table.payload.url ?? '')
+            context.title = String(table.payload.title ?? '')
+          }
+        }
+
+        if (step === 'evaluate_content' && outcome.ok) {
+          const card = outcome.blocks.find((block) => block.type === 'evaluation_card')
+          const evaluation = card?.payload.evaluation as { contentId?: string } | undefined
+          if (evaluation?.contentId) context.contentId = evaluation.contentId
+        }
+
+        if (!outcome.ok) {
+          failed = true
+          if (outcome.error) send({ type: 'error', error: outcome.error })
+          break
+        }
       }
 
-      send({ type: 'status', stage: 'reporting', message: '正在生成报告' })
-      send({ type: 'text_delta', text: outcome.summary })
-
-      if (!outcome.ok && outcome.error) {
-        send({ type: 'error', error: outcome.error })
-        this.finishRun(runId, 'failed', events)
-        send({ type: 'run_finished', runId, status: 'failed' })
+      if (controller.signal.aborted) {
+        this.finishRun(runId, 'cancelled', events)
+        send({ type: 'run_finished', runId, status: 'cancelled' })
         return
       }
 
-      this.finishRun(runId, 'completed', events)
-      send({ type: 'run_finished', runId, status: 'completed' })
+      send({ type: 'status', stage: 'reporting', message: '正在生成报告' })
+      this.finishRun(runId, failed ? 'failed' : 'completed', events)
+      send({ type: 'run_finished', runId, status: failed ? 'failed' : 'completed' })
     } catch (error) {
       if (controller.signal.aborted) {
         this.finishRun(runId, 'cancelled', events)
@@ -187,8 +232,12 @@ export class AgentRuntime {
     }
   }
 
-  private buildArgs(intent: ToolName, input: RunInput): Record<string, unknown> {
-    const url = detectUrl(input.message)
+  private buildArgs(
+    intent: ToolName,
+    input: RunInput,
+    context: StepContext
+  ): Record<string, unknown> {
+    const url = context.url ?? detectUrl(input.message)
 
     switch (intent) {
       case 'collect_comments':
@@ -200,18 +249,26 @@ export class AgentRuntime {
       case 'fetch_hot':
         return { keyword: extractKeyword(input.message), limit: 10 }
       case 'evaluate_content': {
-        const text = input.message.replace(url ?? '', '').trim() || (url ?? '')
+        const text =
+          context.title?.trim() || input.message.replace(url ?? '', '').trim() || url || ''
         return {
           content: {
             type: url ? 'url' : 'text',
             text: text || '（无正文，仅依据链接）',
-            ...(url ? { url, sourceUrls: [url] } : {})
+            ...(url ? { url, sourceUrls: [url] } : {}),
+            ...(context.title ? { title: context.title } : {}),
+            ...(context.contentId ? { id: context.contentId } : {})
           },
           claims: []
         }
       }
       case 'export_report':
-        return { format: 'md', ...(input.contentId ? { contentId: input.contentId } : {}) }
+        return {
+          format: 'md',
+          ...((context.contentId ?? input.contentId)
+            ? { contentId: context.contentId ?? input.contentId }
+            : {})
+        }
       case 'history_query':
         return { limit: 10 }
       case 'model_config':
@@ -256,14 +313,14 @@ export class AgentRuntime {
     return id
   }
 
-  private startRun(runId: string, sessionId: string): void {
+  private startRun(runId: string, sessionId: string, inputText: string): void {
     const now = new Date().toISOString()
     this.db
       .prepare(
-        `INSERT INTO agent_runs (id, session_id, status, steps_json, tool_calls_json, started_at)
-         VALUES (?, ?, 'running', '[]', '[]', ?)`
+        `INSERT INTO agent_runs (id, session_id, status, steps_json, tool_calls_json, input_text, started_at)
+         VALUES (?, ?, 'running', '[]', '[]', ?, ?)`
       )
-      .run(runId, sessionId, now)
+      .run(runId, sessionId, inputText.slice(0, 4_000), now)
   }
 
   private finishRun(
@@ -274,5 +331,11 @@ export class AgentRuntime {
     this.db
       .prepare('UPDATE agent_runs SET status = ?, steps_json = ?, finished_at = ? WHERE id = ?')
       .run(status, JSON.stringify(events).slice(0, 500_000), new Date().toISOString(), runId)
+
+    this.db
+      .prepare(
+        'UPDATE agent_sessions SET updated_at = ? WHERE id = (SELECT session_id FROM agent_runs WHERE id = ?)'
+      )
+      .run(new Date().toISOString(), runId)
   }
 }

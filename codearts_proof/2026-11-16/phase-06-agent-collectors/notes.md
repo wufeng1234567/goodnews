@@ -1,0 +1,75 @@
+# Phase 6 笔记：智能体补全与三平台采集
+
+时间：2026-11-16
+
+## 1. 平台能力矩阵（如实）
+
+| 平台 | 详情 | 一级评论 | 楼中楼 | 登录态 | 限制 |
+|------|------|----------|--------|--------|------|
+| Bilibili | 可用 | 可用 | 可用 | Cookie 可选 | 深翻页需 Cookie，可能触发 412 |
+| 抖音 | **不可用（AUTH_REQUIRED）** | **可用（匿名）** | **可用（需 sessionid）** | Cookie 加密存储 | 详情需 secsdk localStorage 密钥，Cookie 不含 |
+| 小红书 | **不可用（CAPABILITY_UNAVAILABLE）** | 不可用 | 不可用 | Cookie + xsec_token 加密存储 | Web API 需页面生成的 x-s/x-t 签名 |
+
+> 不伪造成功：抖音详情、小红书全链路均返回明确错误码与原因。
+
+## 2. 后端实现
+
+```text
+apps/server/src/
+  collectors/douyin.ts        # ttwid、一级评论分页、楼中楼、解析
+  collectors/xiaohongshu.ts   # URL/xsec_token 解析 + 明确降级
+  services/comments/service.ts# 三平台分发、内容占位与 warnings
+  services/comments/job-runner.ts # cursor 持久化 + resume
+  agent/runtime.ts            # 多步规划、会话 input_text、事件持久化
+  api/routes/agent.ts         # /agent/sessions/:id 返回 inputText + events
+  api/routes/comments.ts      # /comments/jobs/:id/resume
+  vendor/douyin_js/           # 抖音 secsdk 签名资源（只读参考，已 gitignore 于 lint）
+```
+
+## 3. 关键决策
+
+| 决策 | 理由 |
+|------|------|
+| 抖音一级评论用匿名 ttwid + `a_bogus=1` | 旧版验证可行；不需要登录 |
+| 抖音详情不伪造 | 纯 Cookie 缺 secsdk localStorage，无法签名 |
+| 小红书明确不可用 | 旧版依赖 Playwright 页面上下文，纯 HTTP 无签名实现 |
+| 抖音内容标题使用 `抖音视频 {aweme_id}` + warning | 详情不可得时不伪造标题，同时保证列表可识别 |
+| 任务 cursor 存 input + nextCursor | 支持断点继续；评论 UNIQUE 去重避免重复 |
+| 多步规划用确定性规则 | 无 LLM 也可用；只有明确 URL + 多意图才串步骤 |
+| 会话恢复靠 `input_text` + `steps_json` | 不改消息表即可回放；migration 002 加列 |
+
+## 4. 前端实现
+
+| 位置 | 内容 |
+|------|------|
+| `views/settings/components/PlatformAuthCard.vue` | 三平台 Cookie/xsec_token 导入、掩码、清除 |
+| `views/settings/composables/usePlatformCreds.ts` | 登录态加载/保存/删除 |
+| `composables/useAgentChat.ts` | `loadSession`、`retry` |
+| `views/chat/components/MessageBubble.vue` | 错误消息下方“重试” |
+| `views/chat/index.vue` | 监听 `goodnews:switch-session`，恢复消息流 |
+
+## 5. 自检与实测
+
+```text
+pnpm typecheck   EXIT=0
+pnpm lint        EXIT=0
+pnpm test        14 文件 / 80 用例通过
+pnpm build       EXIT=0
+
+真实多步（B 站 BV13ysJ63Eio）：
+tools   collect_comments -> evaluate_content -> export_report
+blocks  comment_table, evaluation_card, export_card
+errors  none
+
+会话恢复：
+GET /agent/sessions        -> 2 条
+GET /agent/sessions/:id    -> inputText 完整、events=19、status=completed
+```
+
+## 6. 已知限制
+
+- 抖音详情与楼中楼需要用户导入包含 `sessionid` 的 Cookie；详情还缺 secsdk localStorage（当前不支持导入）。
+- 小红书未启用采集，仅保存登录态。
+- 多步规划是规则实现，复杂自然语言仍需后续接入 LLM 规划。
+- 导出仍为主线程分批；25 万条压测未做。
+- vendor 混淆 JS 已加入 eslint/prettier 忽略，避免被格式化破坏。

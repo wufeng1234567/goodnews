@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onMounted, reactive } from 'vue'
 import { useModelConfig } from './composables/useModelConfig'
+import PlatformAuthCard from './components/PlatformAuthCard.vue'
 import type { ModelConfigPublic } from '@/api/resources'
 
 const { config, loading, saving, testing, error, savedTip, testResult, load, save, test } =
@@ -141,6 +142,8 @@ onMounted(async () => {
         <p>文本：{{ testResult.text ? '可用' : '不可用' }} · 工具：未探测 · 视觉：未探测</p>
       </div>
     </form>
+
+    <PlatformAuthCard />
 
     <p class="settings__note">
       支持 OpenAI / OpenAI-compatible / DeepSeek。Responses、Anthropic、Gemini、System One

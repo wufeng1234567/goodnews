@@ -215,5 +215,12 @@ export const MIGRATIONS: Migration[] = [
     version: 1,
     name: 'init',
     sql: INIT_SQL
+  },
+  {
+    version: 2,
+    name: 'agent_run_input',
+    sql: `
+ALTER TABLE agent_runs ADD COLUMN input_text TEXT;
+`
   }
 ]

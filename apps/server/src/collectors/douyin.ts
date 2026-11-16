@@ -1,5 +1,13 @@
-import type { CollectedContent } from './types.js'
-import { collectorError } from './base.js'
+import { fetch } from 'undici'
+import type { CollectedComment, CollectedContent } from './types.js'
+import { asArray, asRecord, asString, collectorError, unixToIso } from './base.js'
+
+const UA =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
+const API = 'https://www.douyin.com'
+const COMMENT_ENDPOINT = '/aweme/v1/web/comment/list/'
+const REPLY_ENDPOINT = '/aweme/v1/web/comment/list/reply/'
+const TTWID_REGISTER_URL = 'https://www.douyin.com/ttwid/union/register/'
 
 const SHARE_URL = /https?:\/\/(?:v\.douyin\.com|www\.douyin\.com)\/[^\s]+/i
 
@@ -13,9 +21,346 @@ export function extractAwemeId(url: string): string | null {
   return match?.[1] ?? null
 }
 
-export async function fetchDouyinContent(): Promise<CollectedContent> {
+export async function resolveDouyinUrl(url: string, signal: AbortSignal): Promise<string> {
+  if (!/v\.douyin\.com/i.test(url)) return url
+  try {
+    const response = await fetch(url, {
+      redirect: 'follow',
+      headers: { 'user-agent': UA },
+      signal
+    })
+    return response.url || url
+  } catch {
+    return url
+  }
+}
+
+function cookieMap(cookie: string | undefined): Map<string, string> {
+  const map = new Map<string, string>()
+  for (const part of (cookie ?? '').split(';')) {
+    const index = part.indexOf('=')
+    if (index <= 0) continue
+    map.set(part.slice(0, index).trim(), part.slice(index + 1).trim())
+  }
+  return map
+}
+
+function mergeCookie(cookie: string | undefined, extra: string): string {
+  const map = cookieMap(cookie)
+  const [key, value] = extra.split('=')
+  if (key && value && !map.has(key)) map.set(key, value)
+  return Array.from(map.entries())
+    .map(([k, v]) => `${k}=${v}`)
+    .join('; ')
+}
+
+function hasSession(cookie: string | undefined): boolean {
+  return cookieMap(cookie).has('sessionid')
+}
+
+export async function ensureTtwid(
+  cookie: string | undefined,
+  signal: AbortSignal
+): Promise<string> {
+  const existing = cookieMap(cookie).get('ttwid')
+  if (existing) return existing
+
+  const response = await fetch(TTWID_REGISTER_URL, {
+    method: 'POST',
+    headers: { 'user-agent': UA, 'content-type': 'application/json' },
+    body: JSON.stringify({
+      region: 'cn',
+      aid: 6383,
+      needFid: false,
+      service: 'www.douyin.com',
+      union: true
+    }),
+    signal
+  })
+
+  if (!response.ok) {
+    throw collectorError('NETWORK_TIMEOUT', `抖音 ttwid 注册失败：HTTP ${response.status}`)
+  }
+
+  const cookies = response.headers.getSetCookie?.() ?? []
+  for (const item of cookies) {
+    const match = item.match(/ttwid=([^;]+)/)
+    if (match?.[1]) return match[1]
+  }
+
+  throw collectorError('PLATFORM_BLOCKED', '抖音未返回 ttwid，可能被风控，请稍后重试')
+}
+
+function baseParams(cookie: string | undefined): Record<string, string> {
+  const map = cookieMap(cookie)
+  const msToken = Array.from(
+    { length: 120 },
+    () =>
+      'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789='[
+        Math.floor(Math.random() * 63)
+      ]
+  ).join('')
+
+  return {
+    device_platform: 'webapp',
+    aid: '6383',
+    channel: 'channel_pc_web',
+    pc_client_type: '1',
+    version_code: '190500',
+    version_name: '19.5.0',
+    cookie_enabled: 'true',
+    screen_width: map.get('dy_swidth') ?? '2560',
+    screen_height: map.get('dy_sheight') ?? '1440',
+    browser_language: 'zh-CN',
+    browser_platform: 'Win32',
+    browser_name: 'Chrome',
+    browser_version: '120.0.0.0',
+    browser_online: 'true',
+    engine_name: 'Blink',
+    engine_version: '120.0.0.0',
+    os_name: 'Windows',
+    os_version: '10',
+    cpu_core_num: map.get('device_web_cpu_core') ?? '16',
+    device_memory: map.get('device_web_memory_size') ?? '8',
+    platform: 'PC',
+    downlink: '10',
+    effective_type: '4g',
+    round_trip_time: '50',
+    webid: '',
+    verifyFp: map.get('s_v_web_id') ?? '',
+    fp: map.get('s_v_web_id') ?? '',
+    msToken,
+    uifid: map.get('UIFID') ?? ''
+  }
+}
+
+async function getJson(
+  path: string,
+  params: Record<string, string>,
+  referer: string,
+  cookie: string | undefined,
+  signal: AbortSignal
+): Promise<Record<string, unknown>> {
+  const url = `${API}${path}?${new URLSearchParams(params).toString()}`
+  const headers: Record<string, string> = {
+    'user-agent': UA,
+    referer,
+    accept: 'application/json, text/plain, */*',
+    'accept-language': 'zh-CN,zh;q=0.9,en;q=0.8',
+    'sec-fetch-site': 'same-origin',
+    'sec-fetch-mode': 'cors',
+    'sec-fetch-dest': 'empty'
+  }
+  if (cookie) headers.cookie = cookie
+
+  const response = await fetch(url, { headers, signal })
+  if (response.status === 429) {
+    throw collectorError('RATE_LIMITED', '抖音请求过于频繁，请稍后重试')
+  }
+  if (response.status === 403) {
+    throw collectorError('PLATFORM_BLOCKED', '抖音风控拦截（403），请稍后重试或更新登录态')
+  }
+  if (!response.ok) {
+    throw collectorError('NETWORK_TIMEOUT', `抖音接口返回 HTTP ${response.status}`)
+  }
+
+  const text = await response.text()
+  if (!text) {
+    throw collectorError('EMPTY_RESULT', '抖音评论接口返回空响应体；ttwid 可能失效或被风控')
+  }
+
+  const payload = asRecord(JSON.parse(text) as unknown)
+  const statusCode = payload.status_code
+  if (statusCode !== undefined && statusCode !== 0 && statusCode !== null) {
+    throw collectorError(
+      'PLATFORM_BLOCKED',
+      `抖音接口返回 ${String(statusCode)}：${asString(payload.status_msg, '未知错误')}`
+    )
+  }
+  return payload
+}
+
+function parseCount(value: unknown): number {
+  if (typeof value === 'number' && Number.isFinite(value)) return value
+  if (typeof value !== 'string') return 0
+  const text = value.trim()
+  if (!text) return 0
+  if (text.endsWith('万')) return Math.round(Number.parseFloat(text) * 10_000)
+  if (text.endsWith('亿')) return Math.round(Number.parseFloat(text) * 100_000_000)
+  const parsed = Number(text)
+  return Number.isFinite(parsed) ? parsed : 0
+}
+
+export function parseDouyinComment(raw: unknown, parentId: string | null = null): CollectedComment {
+  const comment = asRecord(raw)
+  const rawId = comment.cid
+  return {
+    platformCommentId: rawId === undefined || rawId === null ? '' : String(rawId),
+    parentPlatformCommentId: parentId,
+    text: asString(comment.text),
+    likeCount: parseCount(comment.digg_count),
+    replyCount: parseCount(comment.reply_comment_total),
+    publishedAt: unixToIso(comment.create_time),
+    depth: parentId ? 2 : 1,
+    replies: []
+  }
+}
+
+export type DouyinCommentsResult = {
+  comments: CollectedComment[]
+  totalFetched: number
+  warnings: string[]
+  nextCursor: string | null
+}
+
+export type DouyinCommentsOptions = {
+  awemeId: string
+  maxComments: number
+  includeReplies: boolean
+  cookie?: string
+  signal: AbortSignal
+  cursor?: string
+  onProgress?: (fetched: number, nextCursor: string | null) => void
+}
+
+async function fetchReplies(
+  awemeId: string,
+  rootId: string,
+  limit: number,
+  cookie: string,
+  signal: AbortSignal
+): Promise<CollectedComment[]> {
+  const out: CollectedComment[] = []
+  const seen = new Set<string>()
+  let cursor = '0'
+
+  while (out.length < limit) {
+    const params = {
+      ...baseParams(cookie),
+      item_id: awemeId,
+      comment_id: rootId,
+      cursor,
+      count: '50',
+      item_type: '0',
+      a_bogus: '1'
+    }
+    const payload = await getJson(
+      REPLY_ENDPOINT,
+      params,
+      `https://www.douyin.com/video/${awemeId}`,
+      cookie,
+      signal
+    )
+    const rawComments = asArray(payload.comments)
+    if (rawComments.length === 0) break
+
+    for (const raw of rawComments) {
+      if (out.length >= limit) break
+      const reply = parseDouyinComment(raw, rootId)
+      if (reply.platformCommentId && !seen.has(reply.platformCommentId)) {
+        seen.add(reply.platformCommentId)
+        out.push(reply)
+      }
+    }
+
+    if (!payload.has_more) break
+    const next = String(payload.cursor ?? '')
+    if (!next || next === cursor) break
+    cursor = next
+    await new Promise((resolve) => setTimeout(resolve, 200))
+  }
+
+  return out
+}
+
+export async function fetchDouyinComments(
+  options: DouyinCommentsOptions
+): Promise<DouyinCommentsResult> {
+  const ttwid = await ensureTtwid(options.cookie, options.signal)
+  const cookie = mergeCookie(options.cookie, `ttwid=${ttwid}`)
+  const withSession = hasSession(options.cookie)
+
+  const comments: CollectedComment[] = []
+  const warnings: string[] = []
+  const seen = new Set<string>()
+  let cursor = options.cursor ?? '0'
+  let fetched = 0
+
+  while (fetched < options.maxComments) {
+    const params = {
+      ...baseParams(cookie),
+      aweme_id: options.awemeId,
+      cursor,
+      count: '50',
+      item_type: '0',
+      a_bogus: '1'
+    }
+    const payload = await getJson(
+      COMMENT_ENDPOINT,
+      params,
+      `https://www.douyin.com/video/${options.awemeId}`,
+      cookie,
+      options.signal
+    )
+
+    const rawComments = asArray(payload.comments)
+    if (rawComments.length === 0) {
+      if (parseCount(payload.total) > 0) {
+        throw collectorError('PLATFORM_BLOCKED', '抖音返回 0 条评论但平台声明有评论，可能触发风控')
+      }
+      break
+    }
+
+    for (const raw of rawComments) {
+      if (fetched >= options.maxComments) break
+      const comment = parseDouyinComment(raw)
+      if (!comment.platformCommentId || seen.has(comment.platformCommentId)) continue
+      seen.add(comment.platformCommentId)
+
+      if (options.includeReplies && comment.replyCount > 0) {
+        if (withSession) {
+          const remaining = options.maxComments - fetched - 1
+          if (remaining > 0) {
+            comment.replies = await fetchReplies(
+              options.awemeId,
+              comment.platformCommentId,
+              remaining,
+              cookie,
+              options.signal
+            )
+          }
+        } else if (!warnings.includes('douyin_replies_need_login')) {
+          warnings.push('douyin_replies_need_login')
+        }
+      }
+
+      comments.push(comment)
+      fetched += 1 + comment.replies.length
+    }
+
+    options.onProgress?.(fetched, String(payload.cursor ?? '') || null)
+
+    const hasMore = Boolean(payload.has_more)
+    const next = String(payload.cursor ?? '')
+    if (!hasMore || !next || next === cursor) {
+      return { comments, totalFetched: fetched, warnings, nextCursor: null }
+    }
+    cursor = next
+    await new Promise((resolve) => setTimeout(resolve, 250))
+  }
+
+  return { comments, totalFetched: fetched, warnings, nextCursor: cursor }
+}
+
+export async function fetchDouyinContent(cookie?: string): Promise<CollectedContent> {
+  if (!hasSession(cookie)) {
+    throw collectorError(
+      'AUTH_REQUIRED',
+      '抖音详情需要登录态（含 secsdk 密钥）；当前仅支持 Cookie，无法生成 x-secsdk-web-signature'
+    )
+  }
   throw collectorError(
-    'CAPABILITY_UNAVAILABLE',
-    '抖音详情与评论接口需要 websign 签名与登录态，当前版本尚未接入；可先使用 Bilibili，或等待 Phase 3 spike 结果'
+    'AUTH_REQUIRED',
+    '抖音详情需要浏览器登录态中的 secsdk localStorage 密钥，Cookie 导入不包含该密钥；当前仅支持一级评论与楼中楼采集'
   )
 }

@@ -51,6 +51,15 @@ export async function commentRoutes(app: FastifyInstance, deps: CommentRouteDeps
     return { id, status: 'cancelled' }
   })
 
+  app.post('/comments/jobs/:id/resume', async (request) => {
+    const { id } = request.params as { id: string }
+    const resumed = deps.jobs.resume(id)
+    if (!resumed) {
+      throw Object.assign(new Error('任务不存在或没有可继续的断点'), { statusCode: 404 })
+    }
+    return { id, status: 'queued' }
+  })
+
   app.get('/comments', async (request) => {
     const { contentId, limit } = request.query as { contentId?: string; limit?: string }
     if (!contentId) throw Object.assign(new Error('缺少 contentId'), { statusCode: 400 })

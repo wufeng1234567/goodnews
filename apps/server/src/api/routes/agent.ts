@@ -82,9 +82,27 @@ export async function agentRoutes(
     const { id } = request.params as { id: string }
     const runs = db
       .prepare(
-        'SELECT id, status, started_at, finished_at FROM agent_runs WHERE session_id = ? ORDER BY started_at ASC'
+        'SELECT id, status, input_text, steps_json, started_at, finished_at FROM agent_runs WHERE session_id = ? ORDER BY started_at ASC'
       )
-      .all(id)
-    return { sessionId: id, runs }
+      .all(id) as Array<{
+      id: string
+      status: string
+      input_text: string | null
+      steps_json: string
+      started_at: string
+      finished_at: string | null
+    }>
+
+    return {
+      sessionId: id,
+      runs: runs.map((run) => ({
+        id: run.id,
+        status: run.status,
+        inputText: run.input_text ?? '',
+        events: JSON.parse(run.steps_json) as unknown,
+        startedAt: run.started_at,
+        finishedAt: run.finished_at
+      }))
+    }
   })
 }

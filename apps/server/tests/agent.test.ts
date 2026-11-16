@@ -9,7 +9,7 @@ import { ModelConfigService } from '../src/services/model-config/service.js'
 import { CommentService } from '../src/services/comments/service.js'
 import { ExportService } from '../src/services/export/service.js'
 import { HotService } from '../src/services/hot/service.js'
-import { AgentRuntime } from '../src/agent/runtime.js'
+import { AgentRuntime, planSteps } from '../src/agent/runtime.js'
 import type { AgentEvent } from '../src/agent/events.js'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -98,5 +98,28 @@ describe('agent runtime', () => {
       db.close()
       rmSync(dir, { recursive: true, force: true })
     }
+  })
+})
+
+describe('agent multi-step planning', () => {
+  it('plans collect -> evaluate -> export', () => {
+    expect(
+      planSteps('采集 https://www.bilibili.com/video/BV1xx 的评论，然后评价并导出 Markdown')
+    ).toEqual(['collect_comments', 'evaluate_content', 'export_report'])
+  })
+
+  it('plans collect + export', () => {
+    expect(planSteps('采集这个链接的评论并导出 https://www.bilibili.com/video/BV1xx')).toEqual([
+      'collect_comments',
+      'export_report'
+    ])
+  })
+
+  it('plans single evaluation for a url', () => {
+    expect(planSteps('评价这条内容 https://example.com/a')).toEqual(['evaluate_content'])
+  })
+
+  it('returns empty plan for small talk', () => {
+    expect(planSteps('你好')).toEqual([])
   })
 })

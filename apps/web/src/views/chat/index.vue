@@ -6,7 +6,8 @@ import { useAgentChat } from '@/composables/useAgentChat'
 import { createExport, downloadUrl, getExport, getModelConfig } from '@/api/resources'
 import type { UiBlock } from '@/types/agent'
 
-const { messages, running, stage, hasMessages, send, stop, reset } = useAgentChat()
+const { messages, running, stage, hasMessages, send, stop, reset, loadSession, retry } =
+  useAgentChat()
 const scroller = ref<HTMLElement | null>(null)
 const modelName = ref('deepseek-chat')
 
@@ -75,8 +76,20 @@ async function handleAction(actionId: string, block: UiBlock) {
   }
 }
 
+async function onSwitchSession(event: Event): Promise<void> {
+  const detail = (event as CustomEvent<{ id?: string }>).detail
+  if (!detail?.id) return
+  try {
+    await loadSession(detail.id)
+    await scrollToBottom()
+  } catch {
+    // 会话加载失败时保留当前视图
+  }
+}
+
 onMounted(async () => {
   window.addEventListener('goodnews:new-chat', onNewChat)
+  window.addEventListener('goodnews:switch-session', onSwitchSession)
   try {
     const config = await getModelConfig()
     modelName.value = config.model
@@ -87,6 +100,7 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   window.removeEventListener('goodnews:new-chat', onNewChat)
+  window.removeEventListener('goodnews:switch-session', onSwitchSession)
 })
 </script>
 
@@ -127,6 +141,7 @@ onBeforeUnmount(() => {
           :key="message.id"
           :message="message"
           @action="handleAction"
+          @retry="retry(message.id)"
         />
 
         <div v-if="stage" class="run-status">

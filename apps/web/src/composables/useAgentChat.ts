@@ -1,5 +1,6 @@
 import { computed, ref } from 'vue'
 import { streamAgentRun } from '@/api/agent'
+import { getAgentSession } from '@/api/resources'
 import type { AgentEvent, AgentStage, ChatMessage, ToolTrace } from '@/types/agent'
 
 let counter = 0
@@ -113,6 +114,47 @@ export function useAgentChat() {
     if (target) target.tools.push(trace)
   }
 
+  async function loadSession(sessionId: string): Promise<void> {
+    const detail = await getAgentSession(sessionId)
+    messages.value = []
+
+    for (const run of detail.runs) {
+      if (run.inputText) append('user', run.inputText)
+      const assistant = append('assistant')
+      const events = Array.isArray(run.events) ? (run.events as AgentEvent[]) : []
+      for (const event of events) {
+        if (event.type === 'run_started' || event.type === 'run_finished') continue
+        applyEvent(assistant, event)
+      }
+
+      if (run.status === 'failed' && !assistant.error) {
+        assistant.error = {
+          code: 'INTERNAL',
+          message: '上次运行失败',
+          retryable: true,
+          suggestion: '可以点击重试',
+          requestId: run.id
+        }
+      }
+    }
+  }
+
+  async function retry(messageId: string): Promise<void> {
+    const index = messages.value.findIndex((message) => message.id === messageId)
+    if (index <= 0) return
+
+    let userText = ''
+    for (let i = index - 1; i >= 0; i -= 1) {
+      const message = messages.value[i]
+      if (message?.role === 'user') {
+        userText = message.text
+        break
+      }
+    }
+    if (!userText) return
+    await send(userText)
+  }
+
   return {
     messages,
     running,
@@ -121,6 +163,8 @@ export function useAgentChat() {
     send,
     stop,
     reset,
+    loadSession,
+    retry,
     addToolTrace
   }
 }

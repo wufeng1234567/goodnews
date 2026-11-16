@@ -8,6 +8,7 @@ defineProps<{
 
 const emit = defineEmits<{
   (event: 'action', actionId: string, block: UiBlock): void
+  (event: 'retry'): void
 }>()
 </script>
 
@@ -40,6 +41,14 @@ const emit = defineEmits<{
         <strong>{{ message.error.code }}</strong>
         <span>{{ message.error.message }}</span>
         <em>{{ message.error.suggestion }}</em>
+        <button
+          v-if="message.role === 'assistant'"
+          type="button"
+          class="msg-retry"
+          @click="emit('retry')"
+        >
+          重试
+        </button>
       </div>
     </div>
   </article>
