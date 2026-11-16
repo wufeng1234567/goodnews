@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import BlockRenderer from './BlockRenderer.vue'
 import ReasoningBlock from './ReasoningBlock.vue'
+import MarkdownBody from './MarkdownBody.vue'
 import type { ChatMessage, UiBlock } from '@/types/agent'
 
 defineProps<{
@@ -21,7 +22,8 @@ const emit = defineEmits<{
         :content="message.reasoning"
         :secs="message.reasoningSecs"
       />
-      <p v-if="message.text" class="message-text">{{ message.text }}</p>
+      <MarkdownBody v-if="message.role === 'assistant' && message.text" :content="message.text" />
+      <p v-else-if="message.text" class="message-text">{{ message.text }}</p>
 
       <details v-if="message.tools.length > 0" class="msg-tools">
         <summary>工具调用 {{ message.tools.length }} 次</summary>
