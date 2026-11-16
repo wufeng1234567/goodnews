@@ -2,8 +2,22 @@
 import EmptyState from '@/components/EmptyState.vue'
 import { useCollect } from './composables/useCollect'
 
-const { url, maxComments, includeReplies, loading, error, result, exportTip, collect, exportAs } =
-  useCollect()
+const {
+  url,
+  maxComments,
+  includeReplies,
+  loading,
+  error,
+  result,
+  exportTip,
+  job,
+  jobRunning,
+  tableRows,
+  collect,
+  collectAll,
+  stopJob,
+  exportAs
+} = useCollect()
 
 const WARNING_TEXT: Record<string, string> = {
   douyin_detail_unavailable: '抖音详情接口未启用，标题为分享页尽力获取结果',
@@ -38,23 +52,50 @@ function warningText(key: string): string {
 
       <label class="collect__field collect__field--short">
         <span>评论数量</span>
-        <input v-model.number="maxComments" type="number" min="1" max="5000" />
+        <input
+          v-model.number="maxComments"
+          type="number"
+          min="1"
+          max="50000"
+          :disabled="jobRunning"
+        />
       </label>
 
       <label class="collect__check">
-        <input v-model="includeReplies" type="checkbox" />
+        <input v-model="includeReplies" type="checkbox" :disabled="jobRunning" />
         <span>包含楼中楼</span>
       </label>
 
-      <button type="submit" class="collect__submit" :disabled="loading">
-        {{ loading ? '采集中…' : '开始采集' }}
+      <button type="submit" class="collect__submit" :disabled="loading || jobRunning">
+        {{ loading && !jobRunning ? '采集中…' : '开始采集' }}
+      </button>
+
+      <button
+        type="button"
+        class="collect__submit collect__submit--ghost"
+        :disabled="loading || jobRunning"
+        @click="collectAll"
+      >
+        {{ jobRunning ? '全量采集中…' : '获取全部评论' }}
       </button>
     </form>
 
     <p class="collect__hint">
       Bilibili 可直接使用；抖音一级评论可用、楼中楼需要登录态；小红书需要先登录并使用带
-      xsec_token 的完整链接。失败会给出具体错误码，不会伪造结果。
+      xsec_token 的完整链接。「获取全部评论」会在后台持续采集，直到平台没有更多评论或你点停止。
     </p>
+
+    <div v-if="job" class="collect__job">
+      <span v-if="jobRunning">
+        后台采集中：已采集 {{ job.total }} 条（进度 {{ job.progress }}%）
+      </span>
+      <span v-else-if="job.status === 'completed'">全量采集完成：共 {{ job.total }} 条</span>
+      <span v-else-if="job.status === 'cancelled'">已停止采集，已采集的数据仍保存在本地</span>
+      <span v-else-if="job.status === 'failed'">{{ job.error ?? '采集失败' }}</span>
+      <button v-if="jobRunning" type="button" class="collect__job-stop" @click="stopJob">
+        停止采集
+      </button>
+    </div>
 
     <p v-if="error" class="collect__error">{{ error }}</p>
 
@@ -97,10 +138,15 @@ function warningText(key: string): string {
             </tr>
           </thead>
           <tbody>
-            <tr v-for="comment in result.comments" :key="comment.platformCommentId">
+            <tr v-for="comment in tableRows" :key="comment.platformCommentId">
               <td>{{ comment.likeCount }}</td>
               <td>{{ comment.replyCount }}</td>
-              <td class="collect__text">{{ comment.text }}</td>
+              <td
+                class="collect__text"
+                :class="{ 'is-reply': comment.parentPlatformCommentId !== null }"
+              >
+                {{ comment.text }}
+              </td>
             </tr>
           </tbody>
         </table>
@@ -137,7 +183,7 @@ function warningText(key: string): string {
 
 .collect__form {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 140px auto auto;
+  grid-template-columns: minmax(0, 1fr) 140px auto auto auto;
   gap: var(--space-3);
   align-items: end;
   padding: var(--space-4);
@@ -184,6 +230,35 @@ function warningText(key: string): string {
 
 .collect__submit:disabled {
   opacity: 0.6;
+}
+
+.collect__submit--ghost {
+  background: transparent;
+  border: 1px solid var(--color-border);
+  color: var(--color-text-secondary);
+}
+
+.collect__job {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+  margin-top: var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  color: var(--color-text-secondary);
+  font-size: var(--font-sm);
+}
+
+.collect__job-stop {
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-danger);
+  padding: 4px 10px;
+  font-size: var(--font-xs);
 }
 
 .collect__hint {
@@ -277,6 +352,11 @@ function warningText(key: string): string {
 
 .collect__text {
   white-space: pre-wrap;
+}
+
+.collect__text.is-reply {
+  padding-left: 24px;
+  color: var(--color-text-secondary);
 }
 
 @media (max-width: 760px) {

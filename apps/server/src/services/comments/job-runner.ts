@@ -148,15 +148,14 @@ export class JobRunner {
         input,
         controller.signal,
         (fetched, nextCursor) => {
+          const reference = Math.min(Math.max(input.maxComments, 1), 2_000)
           this.update(id, {
-            progress: Math.min(
-              90,
-              Math.max(5, Math.round((fetched / Math.max(input.maxComments, 1)) * 90))
-            ),
+            progress: Math.min(95, Math.max(5, Math.round((fetched / reference) * 90))),
             total: fetched,
             cursor: { ...input, cursor: nextCursor }
           })
-        }
+        },
+        { timeoutMs: 0 }
       )
       this.update(id, {
         status: 'completed',
@@ -165,7 +164,16 @@ export class JobRunner {
         cursor: {
           ...input,
           cursor: result.nextCursor,
-          contentId: result.localContentId
+          contentId: result.localContentId,
+          content: {
+            platform: result.content.platform,
+            contentId: result.content.contentId,
+            url: result.content.url,
+            title: result.content.title,
+            author: result.content.author,
+            publishedAt: result.content.publishedAt
+          },
+          warnings: result.warnings
         },
         error: null
       })

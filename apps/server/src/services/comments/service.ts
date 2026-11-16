@@ -1,6 +1,6 @@
 import { join } from 'node:path'
 import type { CollectResult } from '../../collectors/types.js'
-import type { CollectedContent } from '../../collectors/types.js'
+import type { CollectedComment, CollectedContent } from '../../collectors/types.js'
 import { collectorError } from '../../collectors/base.js'
 import {
   detectPlatform,
@@ -32,6 +32,10 @@ export type FetchPreviewResult = CollectResult & {
 
 const FETCH_TIMEOUT_MS = 180_000
 
+function countTree(comments: CollectedComment[]): number {
+  return comments.reduce((sum, comment) => sum + 1 + comment.replies.length, 0)
+}
+
 export class CommentService {
   constructor(
     private readonly repo: ContentRepository,
@@ -42,10 +46,16 @@ export class CommentService {
   async fetchPreview(
     input: FetchPreviewInput,
     externalSignal?: AbortSignal,
-    onProgress?: (fetched: number, nextCursor: string | null) => void
+    onProgress?: (fetched: number, nextCursor: string | null) => void,
+    options: { timeoutMs?: number } = {}
   ): Promise<FetchPreviewResult> {
-    const timeoutSignal = AbortSignal.timeout(FETCH_TIMEOUT_MS)
-    const signal = externalSignal ? AbortSignal.any([externalSignal, timeoutSignal]) : timeoutSignal
+    const timeoutMs = options.timeoutMs ?? FETCH_TIMEOUT_MS
+    const timeoutSignal = timeoutMs > 0 ? AbortSignal.timeout(timeoutMs) : null
+    const signal = externalSignal
+      ? timeoutSignal
+        ? AbortSignal.any([externalSignal, timeoutSignal])
+        : externalSignal
+      : (timeoutSignal ?? new AbortController().signal)
 
     const url = await normalizeSourceUrl(input.url, signal)
     const platform = detectPlatform(url)
@@ -71,7 +81,7 @@ export class CommentService {
       return {
         content,
         comments: fetched.comments,
-        totalFetched: fetched.totalFetched,
+        totalFetched: countTree(fetched.comments),
         warnings: fetched.warnings,
         localContentId: stored.id,
         nextCursor: null
@@ -118,7 +128,7 @@ export class CommentService {
       return {
         content,
         comments: fetched.comments,
-        totalFetched: fetched.totalFetched,
+        totalFetched: countTree(fetched.comments),
         warnings: [...fetched.warnings, ...(share ? [] : ['douyin_detail_unavailable'])],
         localContentId: stored.id,
         nextCursor: fetched.nextCursor
