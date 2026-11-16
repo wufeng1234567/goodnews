@@ -35,13 +35,13 @@ grep -c "[^[:space:]]" frontend/src/views/SocialView.vue
 
 1. `codearts_proof\2026-11-16\phase-00-audit\plan.md`
 2. `codearts_proof\2026-11-16\phase-00-audit\notes.md`
-3. `codearts_proof\2026-11-16\phase-00-audit\review\` 下五份记录
+3. `codearts_proof\2026-11-16\phase-00-audit\review\` 下六份记录
 
 重点确认以下四处是否符合预期：
 
 ### 3.1 小红书方案（notes 9.2）
 
-- 路线 A：纯算签名，无浏览器（优先，**未验证，Phase 3 spike gate**；连续 3 次成功前不承诺）
+- 路线 A：纯算签名（假定无需浏览器，**未验证，Phase 3 spike gate**；连续 3 次成功前不承诺）
 - 路线 B：可选 Playwright，默认不装（兜底）
 - 未启用时返回 `CAPABILITY_UNAVAILABLE`，不伪造成功
 - 双入口一致性验收改为“按能力可用”

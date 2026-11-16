@@ -1,7 +1,7 @@
 # Phase 0 笔记：旧项目审计、映射与决策
 
 时间：2026-11-16（记录时间；提交时间以 git log 为准）
-状态：Phase 0 修订稿，第六轮 2 项 P1 已修，待第七轮复核
+状态：Phase 0 修订稿，第七轮 1 项 P1 已修，待第八轮复核
 
 ## 1. 环境事实
 
@@ -273,6 +273,7 @@ goodnews_python/
 | `propagation_quality` | 不适用 | 不适用 | 不适用 | 不适用 | 不适用 |
 
 > 这两个维度不输出 `score`，只输出 label 与强度；"不适用"表示不参与锚点评分。
+> 强度字段固定为 `intensity: 0–100` 整数，0 表示没有该特征，100 表示极强。
 
 > 时间阈值可在配置中调整，但默认值必须固定并可测试；调整需更新本表与样例。
 
@@ -322,8 +323,8 @@ goodnews_python/
 
 **有损兼容说明**：`insufficient` / `unverifiable` / `opinion` 都映射为旧值
 `insufficient_evidence`，反推无法恢复原值。因此契约测试命名为
-`contract.factcheck_alias_mapping`（不是 roundtrip），只断言下表的前向映射与
-`confidence`、`evaluation.id` 一致，不断言有损项可逆。
+`contract.factcheck_alias_mapping`（不是 roundtrip），只断言下表的前向映射、
+`evaluation.id` 相同，以及 `confidence` 的条件一致性（见下），不断言有损项可逆。
 
 | 新 fact_status | 旧 verdict |
 |----------------|------------|
@@ -333,7 +334,7 @@ goodnews_python/
 | `insufficient` / `unverifiable` | `insufficient_evidence` |
 | `opinion` | `insufficient_evidence` + `warnings: ["opinion_content"]` |
 
-测试要求：同一输入分别请求 `/evaluations` 与 `/factcheck`，断言 `verdict` 符合上表、`confidence` 一致、`evaluation.id` 相同。
+测试要求：同一输入分别请求 `/evaluations` 与 `/factcheck`，断言 `verdict` 符合上表、`evaluation.id` 相同；`confidence` 按条件断言——新侧非 null 时两者相等，新侧为 null 时别名返回 `0` 且 `warnings` 必含 `insufficient_for_confidence`。
 
 ### 7.6 评价样例（Phase 2 测试基准）
 
@@ -382,7 +383,7 @@ goodnews_python/
 | 旧规则（代码顺序） | 新落点 | 测试用例 |
 |--------|--------|----------|
 | R1 无证据 + 图谱不足 → 降级，conf ≤0.25（`guardrails.py:54-57`） | `evidence_support` 无任何来源时必须 `null`，不得给分；总分不计该维 | `guardrail.no_evidence` |
-| R2 图谱矛盾 → 不得整体 true，conf ≤0.75（`:60-72`） | 相关 claim `status=conflicting`；`evidence_support ≤ 25`（取不高于封顶的锚点）；报告列出矛盾来源 | `guardrail.graph_contradiction` |
+| R2 图谱矛盾 → 不得整体 true，conf ≤0.75（`:60-72`） | 相关 claim `status=conflicting`；`evidence_support` 封顶 25（封顶值即 25，不按比例换算）；报告列出矛盾来源 | `guardrail.graph_contradiction` |
 | R3 未覆盖主张 → 不得整体 true，conf ≤0.60（`:75-78`） | 存在未覆盖 claim → `completeness ≤ 50`，`limitations` 必含 `uncovered_claims` | `guardrail.uncovered_claims` |
 | R4 图谱不足 → conf ≤0.70（`:81-83`） | `graph.available=false` → 报告固定写“图谱不可用，未做图谱校验”；**不扣分、不加分** | `guardrail.graph_unavailable` |
 | R5 每条主张必须有结论（`:86-100`） | 每条 claim 必须有 `status` + `evidence_ids`；缺失标 `unverifiable` | `guardrail.claim_completeness` |
@@ -428,7 +429,7 @@ goodnews_python/
 **对验收的影响（必须写进验收标准）**
 
 - 双入口一致性验收按“当前可用能力”执行；XHS 未启用时不参与一致性验收。
-- 能力矩阵在 `/api/v1/capabilities` 暴露 `available: boolean` + `reason`。
+- 能力矩阵在 `/api/v1/capabilities` 暴露 `available: boolean` + `reason`，`reason` 取值固定为 `ok` / `not_installed` / `not_logged_in` / `platform_unavailable`；调用失败时返回错误码 `CAPABILITY_UNAVAILABLE`。
 - README、启动脚本、设置页、manual-check 均标注“XHS 为可选能力”。
 
 ### 9.3 Google News 链接解码（P1 修复）
@@ -573,7 +574,10 @@ agent tools ──┘
   1. plan / README 状态统一为“第五轮已修，待第六轮”，并消除 plan 内部矛盾；
   2. S10 `source_transparency` 由 75 改为 50（无原文链接对应 50 档）；
   3. `el-*` 数量由“13 处”更正为 42 处 / 12 种 / 10 个文件。
-- 第五轮 P2 已处理：S4 输入补“有基本背景”；false→insufficient 移出映射表改为迁移修正；R7 封顶改为 50；7.4 补 no_claims 特殊分支；新增 7.7 枚举表；tests 路径更正为 `backend/tests/`；时间戳改为记录时间并指向 git log。- 第六轮复核 2 项 P1 已修：
+- 第五轮 P2 已处理：S4 输入补“有基本背景”；false→insufficient 移出映射表改为迁移修正；R7 封顶改为 50；7.4 补 no_claims 特殊分支；新增 7.7 枚举表；tests 路径更正为 `backend/tests/`；时间戳改为记录时间并指向 git log。
+- 第六轮复核 2 项 P1 已修：
   1. 7.7 limitations 增 `uncovered_claims`、`warnings` 增 `insufficient_for_confidence`、新增 `reason` 枚举，R3/R6 值域闭合；
   2. 7.3 定义 `confidence = overall/100`，`overall=null` 时 `confidence=null`，兼容别名返回 0 + warning。
 - 第六轮 P2 已处理：S7 封顶语义说明；S8/S10 边界判定句；迁移说明分 `insufficient` / `unverifiable`；7.2 stance/propagation 改“不适用”；completeness 笔误；时间戳；review 份数；评审文件名规范；Phase 2 路由处置表述。
+- 第七轮复核 1 项 P1 已修：`confidence` 断言改为条件化（新侧非 null 时相等；null 时别名返回 0 且必含 `insufficient_for_confidence`）。
+- 第七轮 P2 已处理：manual-check 份数改六；列表换行；`intensity` 定义 0–100；R2 封顶写明即 25；路线 A 措辞改为“假定无需浏览器”；`/capabilities.reason` 定义枚举。
