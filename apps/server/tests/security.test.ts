@@ -1,28 +1,42 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import type { FastifyInstance } from 'fastify'
+import { openDatabase, type Db } from '../src/infra/db/connection.js'
+import { SecretBox } from '../src/services/credentials/crypto.js'
 import { buildApp } from '../src/app.js'
 import type { Env } from '../src/config/env.js'
 
-const env: Env = { NODE_ENV: 'test', PORT: 3000, LOG_LEVEL: 'silent', DATA_DIR: 'data' }
+let app: FastifyInstance
+let db: Db
+let dataDir: string
 
-let app: FastifyInstance | undefined
-
-afterEach(async () => {
-  if (app) {
-    await app.close()
-    app = undefined
+beforeEach(() => {
+  dataDir = mkdtempSync(join(tmpdir(), 'goodnews-security-'))
+  db = openDatabase(':memory:')
+  const env: Env = {
+    NODE_ENV: 'test',
+    PORT: 3000,
+    LOG_LEVEL: 'silent',
+    DATA_DIR: dataDir,
+    LLM_PROVIDER: 'openai-compatible',
+    OPENAI_BASE_URL: '',
+    OPENAI_API_KEY: '',
+    OPENAI_MODEL: 'deepseek-flash'
   }
+  app = buildApp(env, { db, secretBox: new SecretBox(dataDir) })
 })
 
-function createApp(): FastifyInstance {
-  app = buildApp(env)
-  return app
-}
+afterEach(async () => {
+  await app.close()
+  db.close()
+  rmSync(dataDir, { recursive: true, force: true })
+})
 
 describe('security plugin', () => {
   it('rejects requests with a non-loopback host', async () => {
-    const instance = createApp()
-    const response = await instance.inject({
+    const response = await app.inject({
       method: 'GET',
       url: '/api/v1/health',
       headers: { host: 'evil.example.com' }
@@ -33,8 +47,7 @@ describe('security plugin', () => {
   })
 
   it('allows GET without origin from loopback host', async () => {
-    const instance = createApp()
-    const response = await instance.inject({
+    const response = await app.inject({
       method: 'GET',
       url: '/api/v1/health',
       headers: { host: 'localhost:3000' }
@@ -44,8 +57,7 @@ describe('security plugin', () => {
   })
 
   it('allows IPv6 loopback host', async () => {
-    const instance = createApp()
-    const response = await instance.inject({
+    const response = await app.inject({
       method: 'GET',
       url: '/api/v1/health',
       headers: { host: '[::1]:3000' }
@@ -55,8 +67,7 @@ describe('security plugin', () => {
   })
 
   it('accepts hostnames case-insensitively', async () => {
-    const instance = createApp()
-    const response = await instance.inject({
+    const response = await app.inject({
       method: 'GET',
       url: '/api/v1/health',
       headers: { host: 'LOCALHOST:3000' }
@@ -66,8 +77,7 @@ describe('security plugin', () => {
   })
 
   it('rejects host headers that smuggle userinfo', async () => {
-    const instance = createApp()
-    const response = await instance.inject({
+    const response = await app.inject({
       method: 'GET',
       url: '/api/v1/health',
       headers: { host: '127.0.0.1:3000@evil.example.com' }
@@ -77,8 +87,7 @@ describe('security plugin', () => {
   })
 
   it('rejects write requests without origin', async () => {
-    const instance = createApp()
-    const response = await instance.inject({
+    const response = await app.inject({
       method: 'POST',
       url: '/api/v1/unknown',
       headers: { host: '127.0.0.1:3000' },
@@ -89,8 +98,7 @@ describe('security plugin', () => {
   })
 
   it('rejects write requests with origin null', async () => {
-    const instance = createApp()
-    const response = await instance.inject({
+    const response = await app.inject({
       method: 'POST',
       url: '/api/v1/unknown',
       headers: { host: '127.0.0.1:3000', origin: 'null' },
@@ -101,8 +109,7 @@ describe('security plugin', () => {
   })
 
   it('allows write requests from loopback origin on another port', async () => {
-    const instance = createApp()
-    const response = await instance.inject({
+    const response = await app.inject({
       method: 'POST',
       url: '/api/v1/unknown',
       headers: { host: '127.0.0.1:3000', origin: 'http://127.0.0.1:5173' },
@@ -113,8 +120,7 @@ describe('security plugin', () => {
   })
 
   it('rejects write requests with a cross-site origin', async () => {
-    const instance = createApp()
-    const response = await instance.inject({
+    const response = await app.inject({
       method: 'POST',
       url: '/api/v1/unknown',
       headers: { host: '127.0.0.1:3000', origin: 'https://evil.example.com' },
@@ -125,8 +131,7 @@ describe('security plugin', () => {
   })
 
   it('rejects origin that only looks like loopback', async () => {
-    const instance = createApp()
-    const response = await instance.inject({
+    const response = await app.inject({
       method: 'POST',
       url: '/api/v1/unknown',
       headers: { host: '127.0.0.1:3000', origin: 'https://127.0.0.1.evil.example.com' },
@@ -137,8 +142,7 @@ describe('security plugin', () => {
   })
 
   it('rejects cross-site sec-fetch-site header', async () => {
-    const instance = createApp()
-    const response = await instance.inject({
+    const response = await app.inject({
       method: 'POST',
       url: '/api/v1/unknown',
       headers: {

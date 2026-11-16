@@ -1,3 +1,5 @@
 export * from './errors.js'
 export * from './health.js'
 export * from './capabilities.js'
+export * from './evaluation.js'
+export * from './models.js'

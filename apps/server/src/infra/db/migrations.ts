@@ -1,0 +1,219 @@
+export type Migration = {
+  version: number
+  name: string
+  sql: string
+}
+
+const INIT_SQL = `
+CREATE TABLE IF NOT EXISTS evaluations (
+  id            TEXT PRIMARY KEY,
+  platform      TEXT,
+  content_id    TEXT,
+  source_url    TEXT,
+  title         TEXT,
+  fact_status   TEXT NOT NULL,
+  overall       INTEGER,
+  confidence    REAL,
+  summary       TEXT NOT NULL,
+  snapshot_json TEXT NOT NULL,
+  created_at    TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_eval_platform_created ON evaluations(platform, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_eval_created ON evaluations(created_at DESC);
+
+CREATE TABLE IF NOT EXISTS evaluation_dimensions (
+  evaluation_id TEXT NOT NULL REFERENCES evaluations(id) ON DELETE CASCADE,
+  dimension_key TEXT NOT NULL,
+  score         INTEGER,
+  status        TEXT NOT NULL,
+  label         TEXT,
+  intensity     INTEGER,
+  elements_json TEXT NOT NULL DEFAULT '[]',
+  note          TEXT,
+  PRIMARY KEY (evaluation_id, dimension_key)
+);
+
+CREATE TABLE IF NOT EXISTS claims (
+  id            TEXT PRIMARY KEY,
+  evaluation_id TEXT NOT NULL REFERENCES evaluations(id) ON DELETE CASCADE,
+  text          TEXT NOT NULL,
+  fact_status   TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_claims_eval ON claims(evaluation_id);
+
+CREATE TABLE IF NOT EXISTS evidence (
+  id            TEXT PRIMARY KEY,
+  evaluation_id TEXT NOT NULL REFERENCES evaluations(id) ON DELETE CASCADE,
+  claim_id      TEXT,
+  url           TEXT NOT NULL,
+  title         TEXT,
+  snippet       TEXT,
+  source_domain TEXT,
+  retrieved_at  TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_evidence_eval ON evidence(evaluation_id);
+
+CREATE TABLE IF NOT EXISTS contents (
+  id           TEXT PRIMARY KEY,
+  platform     TEXT NOT NULL,
+  content_id   TEXT NOT NULL,
+  url          TEXT NOT NULL,
+  title        TEXT,
+  author       TEXT,
+  published_at TEXT,
+  collected_at TEXT NOT NULL,
+  raw_json     TEXT NOT NULL DEFAULT '{}',
+  UNIQUE(platform, content_id)
+);
+CREATE INDEX IF NOT EXISTS idx_contents_collected ON contents(collected_at DESC);
+
+CREATE TABLE IF NOT EXISTS comments (
+  id                  TEXT PRIMARY KEY,
+  content_id          TEXT NOT NULL REFERENCES contents(id) ON DELETE CASCADE,
+  platform_comment_id TEXT NOT NULL,
+  parent_platform_id  TEXT,
+  text                TEXT NOT NULL,
+  like_count          INTEGER NOT NULL DEFAULT 0,
+  reply_count         INTEGER NOT NULL DEFAULT 0,
+  published_at        TEXT,
+  depth               INTEGER NOT NULL DEFAULT 1,
+  collected_at        TEXT NOT NULL,
+  UNIQUE(content_id, platform_comment_id)
+);
+CREATE INDEX IF NOT EXISTS idx_comments_content ON comments(content_id, depth, published_at);
+
+CREATE TABLE IF NOT EXISTS hot_items (
+  id           TEXT PRIMARY KEY,
+  keyword      TEXT NOT NULL,
+  title        TEXT NOT NULL,
+  summary      TEXT,
+  source       TEXT,
+  url          TEXT NOT NULL,
+  published_at TEXT,
+  provider     TEXT NOT NULL,
+  fetched_at   TEXT NOT NULL,
+  UNIQUE(provider, url)
+);
+CREATE INDEX IF NOT EXISTS idx_hot_keyword ON hot_items(keyword, fetched_at DESC);
+
+CREATE TABLE IF NOT EXISTS exports (
+  id              TEXT PRIMARY KEY,
+  target_type     TEXT NOT NULL,
+  target_id       TEXT NOT NULL,
+  format          TEXT NOT NULL CHECK (format IN ('xlsx', 'md', 'txt')),
+  file_path       TEXT,
+  status          TEXT NOT NULL CHECK (status IN ('queued', 'running', 'completed', 'failed', 'cancelled', 'interrupted')),
+  progress        INTEGER NOT NULL DEFAULT 0,
+  cursor_json     TEXT NOT NULL DEFAULT '{}',
+  idempotency_key TEXT,
+  error           TEXT,
+  created_at      TEXT NOT NULL,
+  updated_at      TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_exports_created ON exports(created_at DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_exports_idem ON exports(idempotency_key) WHERE idempotency_key IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS jobs (
+  id              TEXT PRIMARY KEY,
+  type            TEXT NOT NULL,
+  status          TEXT NOT NULL CHECK (status IN ('queued', 'running', 'completed', 'failed', 'cancelled', 'interrupted')),
+  progress        INTEGER NOT NULL DEFAULT 0,
+  cursor_json     TEXT NOT NULL DEFAULT '{}',
+  total           INTEGER NOT NULL DEFAULT 0,
+  error           TEXT,
+  idempotency_key TEXT,
+  created_at      TEXT NOT NULL,
+  updated_at      TEXT NOT NULL,
+  finished_at     TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status, created_at DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_jobs_idem ON jobs(idempotency_key) WHERE idempotency_key IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS settings (
+  key        TEXT PRIMARY KEY,
+  value_json TEXT NOT NULL,
+  encrypted  INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS platform_credentials (
+  platform             TEXT PRIMARY KEY,
+  cookie_encrypted     TEXT,
+  xsec_token_encrypted TEXT,
+  expires_at           TEXT,
+  updated_at           TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS agent_sessions (
+  id         TEXT PRIMARY KEY,
+  title      TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS agent_runs (
+  id             TEXT PRIMARY KEY,
+  session_id     TEXT REFERENCES agent_sessions(id) ON DELETE SET NULL,
+  status         TEXT NOT NULL,
+  steps_json     TEXT NOT NULL DEFAULT '[]',
+  tool_calls_json TEXT NOT NULL DEFAULT '[]',
+  error_json     TEXT,
+  started_at     TEXT NOT NULL,
+  finished_at    TEXT
+);
+
+CREATE TABLE IF NOT EXISTS entities (
+  id         TEXT PRIMARY KEY,
+  name       TEXT NOT NULL UNIQUE,
+  name_key   TEXT NOT NULL UNIQUE,
+  type       TEXT,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS entity_aliases (
+  alias_key TEXT PRIMARY KEY,
+  entity_id TEXT NOT NULL REFERENCES entities(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS relations (
+  id               TEXT PRIMARY KEY,
+  subject_id       TEXT NOT NULL REFERENCES entities(id) ON DELETE CASCADE,
+  predicate        TEXT NOT NULL,
+  object_key       TEXT NOT NULL,
+  object_kind      TEXT NOT NULL CHECK (object_kind IN ('entity', 'literal')),
+  object_entity_id TEXT REFERENCES entities(id),
+  confidence       REAL NOT NULL DEFAULT 1.0 CHECK (confidence BETWEEN 0 AND 1),
+  verified         INTEGER NOT NULL DEFAULT 0 CHECK (verified IN (0, 1)),
+  note             TEXT,
+  source           TEXT,
+  verified_at      TEXT,
+  verified_by      TEXT,
+  created_at       TEXT NOT NULL,
+  UNIQUE(subject_id, predicate, object_key, object_kind),
+  CHECK (
+    (object_kind = 'entity' AND object_entity_id IS NOT NULL) OR
+    (object_kind = 'literal' AND object_entity_id IS NULL)
+  )
+);
+CREATE INDEX IF NOT EXISTS idx_rel_sp ON relations(subject_id, predicate) WHERE verified = 1;
+
+CREATE TABLE IF NOT EXISTS predicate_meta (
+  predicate   TEXT PRIMARY KEY,
+  cardinality TEXT NOT NULL CHECK (cardinality IN ('single', 'multi'))
+);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS contents_fts USING fts5(
+  title, text, tokenize='trigram'
+);
+CREATE VIRTUAL TABLE IF NOT EXISTS comments_fts USING fts5(
+  text, tokenize='trigram'
+);
+`
+
+export const MIGRATIONS: Migration[] = [
+  {
+    version: 1,
+    name: 'init',
+    sql: INIT_SQL
+  }
+]
