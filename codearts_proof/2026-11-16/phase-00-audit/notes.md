@@ -25,17 +25,24 @@
 |------|------|------|--------|
 | 后端业务代码 | `backend/app/**/*.py` | **7,316** | **6,356** |
 | 后端全量 Python | `backend/**/*.py`，排除 `.venv/`、`__pycache__/`、`.pytest_cache/`、`*.egg-info` | **8,355** | **7,239** |
-| 前端组件 | `frontend/src/components/*.vue`，18 个文件 | **3,216** | — |
+| 前端组件 | `frontend/src/components/*.vue`，18 个文件 | **3,216** | **2,812** |
 | 前端页面 | `SocialView.vue` | **908** | **810** |
-| 前端页面 | `HomeView.vue` / `ExploreView.vue` | 413 / 276 | — |
+| 前端页面 | `HomeView.vue` / `ExploreView.vue` | 413 / 276 | 366 / 246 |
 
 统计命令：
 
 ```bash
 find backend/app -name '*.py' -print0 | xargs -0 wc -l           # 总行
 find backend/app -name '*.py' -print0 | xargs -0 grep -c '[^[:space:]]'  # 非空行
+wc -l frontend/src/views/SocialView.vue                          # 前端总行
+grep -c '[^[:space:]]' frontend/src/views/SocialView.vue         # 前端非空行
 ```
 
+> **口径差异说明**：`wc -l` 统计换行符，PowerShell `Measure-Object -Line` /
+> `Get-Content` 数组计数按行元素计。13 个文件末尾无换行时，PowerShell 会比
+> `wc -l` 多 13 行（`backend/app` 7,316 → 7,329）。两者不是矛盾，是换行符计数
+> 方式不同。本文档统一采用 `wc -l` 口径，并同时给出非空行。
+>
 > 更正说明：初版误写“约 5018 行”，口径不明且数值错误，已废弃。
 
 ## 3. 旧项目真实结构
@@ -242,6 +249,8 @@ goodnews_python/
 
 ### 7.2 分数锚点（0–100）
 
+通用含义：
+
 | 分数 | 含义 |
 |------|------|
 | 0 | 完全缺失或无法判断 |
@@ -249,6 +258,19 @@ goodnews_python/
 | 50 | 一般：有部分信息但不完整 |
 | 75 | 较好：信息清楚，有可核验线索 |
 | 100 | 充分：完整、可追溯、多源一致 |
+
+**每维具体判定语句**（用于让不同实现给出一致分数）：
+
+| 维度 | 0 | 25 | 50 | 75 | 100 |
+|------|---|----|----|----|-----|
+| `source_transparency` | 无作者、无链接、无时间 | 只有昵称，无原文链接 | 有作者与时间，但无原始出处链接 | 作者 + 原文链接 + 时间齐全 | 齐全且标注引用出处与机构资质 |
+| `evidence_support` | 无任何来源 | 仅作者自述 | 1 条间接来源或单一二手转述 | 有原文/数据 + 1 条第三方来源 | ≥2 个不同域名独立来源一致 |
+| `timeliness` | 无时间且内容明显过时 | 时间缺失或引用 ≥5 年前材料 | 1–3 年内材料，无明显过期 | 6–12 个月内，或旧材料已说明时效 | 近 6 个月内且注明更新时间 |
+| `completeness` | 只有一句断言 | 缺关键背景，单方说法 | 有背景但遗漏重要一方 | 背景与多方说法基本齐全 | 上下完整体，含反方回应与边界条件 |
+| `stance_emotion` | 不输出分数，仅 label | — | — | — | — |
+| `propagation_quality` | 不输出分数，仅判断标签 | — | — | — | — |
+
+> 时间阈值可在配置中调整，但默认值必须固定并可测试；调整需更新本表与样例。
 
 ### 7.3 缺失处理
 
@@ -283,27 +305,48 @@ goodnews_python/
 
 `/api/v1/factcheck` 兼容别名返回：旧字段结构（`verdict`/`confidence`/`claims`/`evidence`/`reasoning`）+ 新字段 `evaluation` 附加，`verdict` 由 `fact_status` 反推。文档与 UI 均标注“兼容接口，建议使用 `/api/v1/evaluations`”。
 
+反推规则（必须有契约测试 `contract.factcheck_alias_roundtrip`）：
+
+| 新 fact_status | 旧 verdict |
+|----------------|------------|
+| `supported` | `true` |
+| `partially_supported` | `partially_true` |
+| `conflicting` | `false` |
+| `insufficient` / `unverifiable` | `insufficient_evidence` |
+| `opinion` | `insufficient_evidence` + `warnings: ["opinion_content"]` |
+
+测试要求：同一输入分别请求 `/evaluations` 与 `/factcheck`，断言 `verdict` 符合上表、`confidence` 一致、`evaluation.id` 相同。
+
 ### 7.6 评价样例（Phase 2 测试基准）
 
-| # | 输入 | 期望 |
-|---|------|------|
-| S1 | 带原文链接、作者、日期的官方通报，另有 2 家媒体转述 | source 85–100；evidence ≥75；status=supported |
-| S2 | 社交平台截图，无链接无作者 | source ≤25；status=unverifiable；总分不计算或很低 |
-| S3 | 引用 2019 年数据讨论 2026 年政策 | timeliness ≤25；报告提示“使用过时信息” |
-| S4 | 只呈现单方说法、无对方回应 | completeness ≤50；局限性必含“单方说法” |
-| S5 | 纯观点评论“我觉得这个政策不行” | status=opinion；不计事实分；stance=观点表达 |
-| S6 | 评论区大量重复短句、账号名相似 | propagation_quality 标“疑似异常传播”；不影响事实分 |
+| # | 输入 | 期望（唯一断言） |
+|---|------|------------------|
+| S1 | 带原文链接、作者、日期的官方通报，另有 2 家媒体转述 | `source_transparency=100`（作者+链接+时间齐全）；`evidence_support=100`（≥2 独立域名）；`status=supported`；`overall=100` |
+| S2 | 社交平台截图，无链接无作者 | `source_transparency=25`；`evidence_support=null`；`status=unverifiable`；可用权重 0.65（source 0.30 + completeness 0.20 + timeliness 0.15）≥0.60 → **输出 overall=25 并标注“仅基于有限信息”** |
+| S3 | 引用 2019 年数据讨论 2026 年政策 | `timeliness=25`；`warnings` 含 `outdated_material`；总分不得因该维被“平均掩盖” |
+| S4 | 只呈现单方说法、无对方回应 | `completeness=50`；`limitations` 必含 `single_side` |
+| S5 | 纯观点评论“我觉得这个政策不行” | `status=opinion`；不计事实分；`stance_emotion.label=opinion` |
+| S6 | 评论区大量重复短句、账号名相似 | `propagation_quality.label=suspicious`；`evidence_support` 不受影响 |
+| S7 | 官方通报与另一权威来源就同一数据给出不同数值 | `status=conflicting`；`evidence_support≤40`；报告必须并列两方数值与来源 |
+| S8 | 单一自媒体转述官方文件，无可核验原文 | `status=partially_supported`；`source_transparency=50`；`evidence_support=50` |
+| S9 | 2025 年 12 月发布、2026 年 11 月评价，内容为年度统计 | `timeliness=75`（6–12 个月，未过时） |
+
+覆盖矩阵：`supported`=S1，`unverifiable`=S2，时效边界=S3/S9，`conflicting`=S7，`partially_supported`=S8，`opinion`=S5，`insufficient` 由 R1 用例覆盖；`completeness` 边界=S4；`propagation`=S6。
 
 ## 8. 护栏迁移逐条对照
 
-| 旧规则 | 新落点 | 测试用例 |
+> 编号说明：旧代码实际有 6 条规则。本表按执行顺序编为 R1–R6；原稿把“无 claims
+> 提前返回”写作 R0，现统一改为 R6，避免与新增规则 R7–R11 之间出现空号。R0
+> 不再使用。
+
+| 旧规则（代码顺序） | 新落点 | 测试用例 |
 |--------|--------|----------|
-| R0 无 claims → insufficient，conf ≤0.20 | 无 claims → 不计算总分，`status=insufficient`，报告写“未提取到可评价说法” | `guardrail.no_claims` |
-| R1 无证据 + 图谱不足 → 降级，conf ≤0.25 | `evidence_support` 无任何来源时必须 `null`，不得给分；总分不计该维 | `guardrail.no_evidence` |
-| R2 图谱矛盾 → 不得整体 true，conf ≤0.75 | 相关 claim `status=conflicting`；`evidence_support ≤ 40`；报告列出矛盾来源 | `guardrail.graph_contradiction` |
-| R3 未覆盖主张 → 不得整体 true，conf ≤0.60 | 存在未覆盖 claim → `completeness ≤ 50`，局限性必含未覆盖项 | `guardrail.uncovered_claims` |
-| R4 图谱不足 → conf ≤0.70 | `graph.available=false` → 报告固定写“图谱不可用，未做图谱校验”；**不扣分、不加分** | `guardrail.graph_unavailable` |
-| R5 每条主张必须有结论 | 每条 claim 必须有 `status` + `evidence_ids`；缺失标 `unverifiable` | `guardrail.claim_completeness` |
+| R1 无证据 + 图谱不足 → 降级，conf ≤0.25（`guardrails.py:54-57`） | `evidence_support` 无任何来源时必须 `null`，不得给分；总分不计该维 | `guardrail.no_evidence` |
+| R2 图谱矛盾 → 不得整体 true，conf ≤0.75（`:60-72`） | 相关 claim `status=conflicting`；`evidence_support ≤ 40`；报告列出矛盾来源 | `guardrail.graph_contradiction` |
+| R3 未覆盖主张 → 不得整体 true，conf ≤0.60（`:75-78`） | 存在未覆盖 claim → `completeness ≤ 50`，局限性必含未覆盖项 | `guardrail.uncovered_claims` |
+| R4 图谱不足 → conf ≤0.70（`:81-83`） | `graph.available=false` → 报告固定写“图谱不可用，未做图谱校验”；**不扣分、不加分** | `guardrail.graph_unavailable` |
+| R5 每条主张必须有结论（`:86-100`） | 每条 claim 必须有 `status` + `evidence_ids`；缺失标 `unverifiable` | `guardrail.claim_completeness` |
+| R6 无 claims → insufficient，conf ≤0.20（`:28-32`，提前返回） | 无 claims → 不计算总分，`status=insufficient`，报告写“未提取到可评价说法” | `guardrail.no_claims` |
 
 **新增规则：**
 
@@ -329,10 +372,12 @@ goodnews_python/
 
 按优先级两条路线，Phase 3 先 spike 再定：
 
-**路线 A（优先，无浏览器）**
-- 评估纯算签名实现（`Spider_XHS` 同类算法：`x-s` / `x-t` / `x-s-common`）。
-- 条件：真实登录 Cookie + 有效 `xsec_token` 能稳定拿到评论 JSON。
-- 通过 → 默认能力，不装浏览器。
+**路线 A（优先，无浏览器；未验证，Phase 3 spike gate）**
+- 状态：**假设，未跑通**。不得作为默认承诺。
+- `Spike gate`：Phase 3 第一步，用真实登录 Cookie + 有效 `xsec_token` 走纯 HTTP，连续 3 次成功取得一级评论与楼中楼 JSON，且字段与旧版一致。
+- 通过 → 成为默认能力，能力矩阵标 `requiresOptionalBrowser=false`。
+- 失败 → 不承诺纯算签名，直接启用路线 B，能力矩阵标 `requiresOptionalBrowser=true`。
+- **spike 通过前，README / UI / 验收文档均不得宣称“小红书无需浏览器”。**
 
 **路线 B（兜底，可选 Playwright）**
 - `playwright` 放 `optionalDependencies`，默认不安装。
@@ -348,17 +393,25 @@ goodnews_python/
 
 ### 9.3 Google News 链接解码（P1 修复）
 
-- 首选：Phase 3 spike 验证 npm `google-news-url-decoder`（若不可用则自实现 batchexecute 解码，与旧版同法）。
+- 状态：**未验证，需 Phase 3 spike**。旧版依赖 `googlenewsdecoder`，Node 侧尚无等价实现。
+- 首选：Phase 3 spike 验证 npm `google-news-url-decoder` 的可用性、维护状态与许可证；不可用则自实现 batchexecute 解码（与旧版同法）。
 - 失败兜底：保留原始跳转 URL，`source_link_resolved=false`，前端提示“未解析为源站链接”，并按 R9 影响来源透明度。
-- 测试：解析成功 / 解析失败 / 超时三条路径。
+- 测试设计（三条，Phase 3 实现）：
+  1. **成功**：已知可解析的 Google News RSS 链接 → 输出源站域名，且非 `news.google.com`。
+  2. **失败**：构造非法/过期链接 → 不抛 500，返回原 URL + `resolved=false`，提示文案命中。
+  3. **超时**：mock 3s 超时 → 整体热点接口仍返回其余条目，该条目标记未解析。
 
 ### 9.4 FTS5 中文检索（P1 修复）
 
-- 启动时断言 `SELECT sqlite_version() ≥ 3.34`（trigram 要求），不满足则 fail fast。
+- 状态：**方案层可行，运行层未实测**。
+- Phase 1 末尾（依赖安装后）必须实测并记录：
+  1. `SELECT sqlite_version()` 输出实际版本，写入 `notes` 与 `/health`；
+  2. 实际执行 `CREATE VIRTUAL TABLE _fts_probe USING fts5(x, tokenize='trigram')`，确认不报错；
+  3. 若版本 < 3.34 或 trigram 不可用 → **启动 fail fast**，错误码 `FTS_UNAVAILABLE`，README 给出升级/替换说明（备选：`node:sqlite` 或外部分词 + unicode61）。
 - 建索引：`CREATE VIRTUAL TABLE ... USING fts5(..., tokenize='trigram')`。
-- trigram 最短查询 3 字符；**< 3 字符自动回退** `LIKE '%q%'`（走普通索引/扫描，限制结果数）。
+- trigram 最短查询 3 字符；**< 3 字符自动回退** `LIKE '%q%'`（限制结果数，避免全表扫描放大）。
 - 中文不额外分词，直接 3-gram 切分；英文与数字同样按 3-gram。
-- 测试 5 条：2 字词（兜底）、3 字词、长句、数字、中英混合、无结果。
+- 测试 6 类：2 字词（触发兜底）、3 字词、长句、纯数字、中英混合、无结果。
 
 ## 10. 技术选型与依赖清单
 
@@ -451,8 +504,18 @@ agent tools ──┘
 
 ## 15. Phase 0 自检
 
-- 文档完整：README / prompt / plan / notes / manual-check / review×2。
-- 统计口径统一，数字可复算。
+- 文档完整：README / prompt / plan / notes / manual-check / review。
+- 统计口径统一：每项给总行 + 非空行 + 统计命令 + PowerShell 差异说明。
 - 无密钥、无 Cookie、无评论原文。
 - 未修改 `goodnews_python` 任何文件。
 - 映射表覆盖需求第 8 节全部条目，并补齐 LLM / SSRF / 配置三项。
+- 第三轮复核 8 项 P1 已修：
+  1. XHS 路线 A 标注 spike gate，未通过前不作承诺；
+  2. Google News 解码标注未验证 + 三条测试设计；
+  3. FTS5 要求 Phase 1 实测版本 + 启动 fail fast；
+  4. 补每维判定语句，S2 改为唯一断言；
+  5. 样例补 S7–S9，覆盖 conflicting / partially_supported / 时效边界；
+  6. 统计表补非空列与口径说明；
+  7. 性能 DoD 改为可度量指标；
+  8. 状态文档统一为“待第四轮子代理复核”。
+- P2 已处理：R0→R6 重编号并说明；FTS5 测试统一为 6 类；S1 锚点具体化；兼容别名加契约测试。
