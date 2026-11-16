@@ -46,6 +46,17 @@ export type HistoryItem = {
   createdAt: string
 }
 
+export type AgentSession = {
+  id: string
+  title: string
+  created_at: string
+  updated_at: string
+}
+
+export function listAgentSessions(): Promise<{ items: AgentSession[] }> {
+  return apiFetch<{ items: AgentSession[] }>('/agent/sessions')
+}
+
 export function listHistory(params: {
   platform?: string
   q?: string

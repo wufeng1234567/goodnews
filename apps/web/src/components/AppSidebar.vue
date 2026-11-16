@@ -2,38 +2,34 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import OsIcon from './OsIcon.vue'
-import { listHistory, type HistoryItem } from '@/api/resources'
+import { listAgentSessions, type AgentSession } from '@/api/resources'
 
 const props = defineProps<{ collapsed: boolean }>()
 const emit = defineEmits<{ (event: 'toggle'): void; (event: 'navigate'): void }>()
 
 const route = useRoute()
 const router = useRouter()
-const recent = ref<HistoryItem[]>([])
+const sessions = ref<AgentSession[]>([])
 const searchOpen = ref(false)
 const keyword = ref('')
 
 const navItems = [
-  { name: 'chat', path: '/', label: '对话', icon: 'chat' },
   { name: 'collect', path: '/collect', label: '手动采集', icon: 'inbox' },
-  { name: 'history', path: '/history', label: '历史评价', icon: 'history' },
-  { name: 'settings', path: '/settings', label: '模型设置', icon: 'settings' }
+  { name: 'history', path: '/history', label: '历史评价', icon: 'history' }
 ]
 
 const filtered = computed(() => {
   const q = keyword.value.trim().toLowerCase()
-  if (!q) return recent.value
-  return recent.value.filter((item) =>
-    `${item.title ?? ''}${item.sourceUrl ?? ''}`.toLowerCase().includes(q)
-  )
+  if (!q) return sessions.value
+  return sessions.value.filter((item) => item.title.toLowerCase().includes(q))
 })
 
-async function loadRecent() {
+async function loadSessions() {
   try {
-    const result = await listHistory({ limit: 8 })
-    recent.value = result.items
+    const result = await listAgentSessions()
+    sessions.value = result.items
   } catch {
-    recent.value = []
+    sessions.value = []
   }
 }
 
@@ -45,6 +41,12 @@ function newChat() {
 
 function go(path: string) {
   void router.push(path)
+  emit('navigate')
+}
+
+function openSession(id: string) {
+  void router.push('/')
+  window.dispatchEvent(new CustomEvent('goodnews:switch-session', { detail: { id } }))
   emit('navigate')
 }
 
@@ -66,7 +68,7 @@ function onKeydown(event: KeyboardEvent) {
 }
 
 onMounted(() => {
-  void loadRecent()
+  void loadSessions()
   window.addEventListener('keydown', onKeydown)
 })
 
@@ -79,7 +81,7 @@ onBeforeUnmount(() => {
   <aside class="os-sidebar" :class="{ 'is-collapsed': props.collapsed }">
     <div class="sb-head">
       <template v-if="!props.collapsed">
-        <button class="sb-brand" type="button" title="回到对话" @click="newChat">
+        <button class="sb-brand" type="button" title="回到智能对话" @click="newChat">
           <img class="sb-logo" src="/goodnews.ico" alt="goodnews" />
           <span class="sb-name">goodnews</span>
         </button>
@@ -135,12 +137,12 @@ onBeforeUnmount(() => {
 
       <section v-if="!props.collapsed" class="sb-conv">
         <div class="sb-conv__head">
-          <span class="sb-conv__title">最近评价</span>
+          <span class="sb-conv__title">智能对话</span>
           <button
             type="button"
             class="sb-conv__icon"
             :class="{ 'is-on': searchOpen }"
-            aria-label="搜索历史"
+            aria-label="搜索对话"
             @click="searchOpen = !searchOpen"
           >
             <OsIcon name="search" :size="15" />
@@ -148,7 +150,7 @@ onBeforeUnmount(() => {
         </div>
 
         <div v-if="searchOpen" class="sb-conv__search">
-          <input v-model="keyword" class="sb-search-input" placeholder="搜索标题或链接" />
+          <input v-model="keyword" class="sb-search-input" placeholder="搜索对话标题" />
         </div>
 
         <div class="sb-conv__list">
@@ -157,17 +159,18 @@ onBeforeUnmount(() => {
             :key="item.id"
             type="button"
             class="sb-conv__item"
-            :title="item.title ?? item.sourceUrl ?? ''"
-            @click="go('/history')"
+            :class="{ 'is-active': route.name === 'chat' }"
+            :title="item.title"
+            @click="openSession(item.id)"
           >
-            <span class="sb-conv__name">{{ item.title ?? item.sourceUrl ?? '未命名记录' }}</span>
-            <span class="sb-conv__meta">{{ formatTime(item.createdAt) }}</span>
+            <span class="sb-conv__name">{{ item.title }}</span>
+            <span class="sb-conv__meta">{{ formatTime(item.updated_at) }}</span>
           </button>
 
-          <p v-if="filtered.length === 0" class="sb-conv__empty">还没有评价记录，发一条链接试试</p>
+          <p v-if="filtered.length === 0" class="sb-conv__empty">
+            还没有对话，点上方“新建对话”开始
+          </p>
         </div>
-
-        <button type="button" class="sb-conv__more" @click="go('/history')">查看全部历史</button>
       </section>
     </div>
 
@@ -176,11 +179,11 @@ onBeforeUnmount(() => {
         type="button"
         class="sb-item"
         :class="{ 'is-active': route.name === 'settings' }"
-        :title="props.collapsed ? '模型设置' : ''"
+        :title="props.collapsed ? '设置' : ''"
         @click="go('/settings')"
       >
         <span class="sb-ico"><OsIcon name="settings" :size="18" /></span>
-        <span v-if="!props.collapsed" class="sb-label">模型设置</span>
+        <span v-if="!props.collapsed" class="sb-label">设置</span>
       </button>
       <p v-if="!props.collapsed" class="sb-status">
         <i class="sb-status__dot" />
@@ -504,6 +507,10 @@ onBeforeUnmount(() => {
   color: var(--os-text);
 }
 
+.sb-conv__item.is-active {
+  background: var(--os-bg-active);
+}
+
 .sb-conv__name {
   font-size: 13px;
   line-height: 1.4;
@@ -523,22 +530,6 @@ onBeforeUnmount(() => {
   font-size: 12px;
   line-height: 1.6;
   color: var(--os-text-4);
-}
-
-.sb-conv__more {
-  margin: 4px 2px 0;
-  padding: 6px 9px;
-  border: none;
-  border-radius: var(--os-radius-sm);
-  background: transparent;
-  color: var(--os-text-3);
-  font-size: 12px;
-  text-align: left;
-}
-
-.sb-conv__more:hover {
-  background: var(--os-bg-hover);
-  color: var(--os-text);
 }
 
 .sb-foot {

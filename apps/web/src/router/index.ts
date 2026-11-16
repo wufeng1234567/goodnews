@@ -7,7 +7,7 @@ export const router = createRouter({
       path: '/',
       name: 'chat',
       component: () => import('@/views/chat/index.vue'),
-      meta: { title: '对话', hint: '采集 · 评价 · 导出' }
+      meta: { title: '智能对话', hint: '采集 · 评价 · 导出' }
     },
     {
       path: '/collect',
@@ -25,7 +25,7 @@ export const router = createRouter({
       path: '/settings',
       name: 'settings',
       component: () => import('@/views/settings/index.vue'),
-      meta: { title: '模型设置', hint: 'Key 只保存在本机' }
+      meta: { title: '设置', hint: '模型与连接' }
     }
   ]
 })

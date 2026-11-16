@@ -3,7 +3,6 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import AppSidebar from '@/components/AppSidebar.vue'
 import OsIcon from '@/components/OsIcon.vue'
-import { getModelConfig } from '@/api/resources'
 
 const route = useRoute()
 const COLLAPSE_KEY = 'gn_sidebar_collapsed'
@@ -11,7 +10,6 @@ const COLLAPSE_KEY = 'gn_sidebar_collapsed'
 const collapsed = ref(localStorage.getItem(COLLAPSE_KEY) === '1')
 const mobileOpen = ref(false)
 const isMobile = ref(false)
-const modelName = ref('deepseek-chat')
 
 let media: MediaQueryList | null = null
 
@@ -29,16 +27,10 @@ function syncMobile(event: MediaQueryListEvent | MediaQueryList) {
   if (!event.matches) mobileOpen.value = false
 }
 
-onMounted(async () => {
+onMounted(() => {
   media = window.matchMedia('(max-width: 900px)')
   syncMobile(media)
   media.addEventListener('change', syncMobile)
-  try {
-    const config = await getModelConfig()
-    modelName.value = config.model
-  } catch {
-    modelName.value = 'deepseek-chat'
-  }
 })
 
 onBeforeUnmount(() => {
@@ -68,13 +60,6 @@ onBeforeUnmount(() => {
           </button>
           <h1 class="os-topbar__title">{{ title }}</h1>
           <span v-if="hint" class="os-topbar__hint">{{ hint }}</span>
-        </div>
-
-        <div class="os-topbar__right">
-          <span class="os-model" :title="`当前模型：${modelName}`">
-            <i class="os-model__dot" />
-            {{ modelName }}
-          </span>
         </div>
       </header>
 
@@ -152,36 +137,6 @@ onBeforeUnmount(() => {
 .os-topbar__hint::before {
   content: '·';
   margin-right: 6px;
-}
-
-.os-topbar__right {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex: none;
-}
-
-.os-model {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 28px;
-  padding: 0 10px;
-  border-radius: var(--os-radius-sm);
-  background: var(--dsw-static-neutral-bluish-75);
-  color: var(--os-text-3);
-  font-size: 12px;
-  max-width: 220px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.os-model__dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--os-success);
 }
 
 .os-icon-btn {
