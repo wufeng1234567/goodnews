@@ -16,8 +16,11 @@ build/
 *.db
 *.db-wal
 *.db-shm
+*-journal
+*.db.bak
 *.sqlite
 *.sqlite3
+*.sqlite.bak
 data/
 uploads/
 exports/
@@ -26,6 +29,7 @@ logs/
 
 # browser / platform credentials
 .browser-profiles/
+data/browser-profiles/
 storage-state*.json
 
 # tool cache
