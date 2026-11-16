@@ -10,6 +10,12 @@ export const router = createRouter({
       meta: { title: '智能对话', hint: '采集 · 评价 · 导出' }
     },
     {
+      path: '/diagnose',
+      name: 'diagnose',
+      component: () => import('@/views/diagnose/index.vue'),
+      meta: { title: '可信度诊断', hint: '问题标签 · 证据链 · 待核实' }
+    },
+    {
       path: '/collect',
       name: 'collect',
       component: () => import('@/views/collect/index.vue'),

@@ -282,3 +282,98 @@ export function getPlatformLogin(loginId: string): Promise<PlatformLoginView> {
 export function cancelPlatformLogin(loginId: string): Promise<PlatformLoginView> {
   return apiFetch(`/platforms/login/${loginId}/cancel`, { method: 'POST', body: '{}' })
 }
+export type DiagnosisTag =
+  | 'context_omission'
+  | 'stale_content'
+  | 'ai_generated'
+  | 'misleading_image'
+  | 'unverified'
+  | 'no_issue_found'
+
+export type DiagnosisEntity = {
+  id: string
+  name: string
+  type: string
+}
+
+export type DiagnosisClaim = {
+  id: string
+  text: string
+}
+
+export type DiagnosisEvidence = {
+  id: string
+  claimId: string | null
+  sourceName: string
+  url: string
+  title: string
+  publishedAt: string | null
+  excerpt: string
+  relation: 'supports' | 'refutes' | 'context' | 'unknown'
+  sourceTier: 'official' | 'media' | 'academic' | 'other'
+}
+
+export type DiagnosisDetector = {
+  key: string
+  status: 'ok' | 'degraded' | 'failed' | 'skipped'
+  durationMs: number
+  message: string | null
+}
+
+export type DiagnosisSearchLink = {
+  label: string
+  url: string
+}
+
+export type DiagnosisCard = {
+  id: string
+  inputText: string
+  imageUrls: string[]
+  headline: string
+  tags: DiagnosisTag[]
+  entities: DiagnosisEntity[]
+  claims: DiagnosisClaim[]
+  evidence: DiagnosisEvidence[]
+  nextSteps: string[]
+  searchLinks: DiagnosisSearchLink[]
+  detectors: DiagnosisDetector[]
+  needsHumanReview: boolean
+  createdAt: string
+}
+
+export const DIAGNOSIS_TAG_LABELS: Record<DiagnosisTag, string> = {
+  context_omission: '春秋笔法',
+  stale_content: '过时消息',
+  ai_generated: 'AI 生成',
+  misleading_image: '配图误导',
+  unverified: '未找到一手来源',
+  no_issue_found: '未见明显问题'
+}
+
+export function createDiagnosis(input: {
+  text: string
+  imageUrls?: string[]
+}): Promise<DiagnosisCard> {
+  return apiFetch<DiagnosisCard>('/diagnoses', {
+    method: 'POST',
+    body: JSON.stringify(input)
+  })
+}
+
+export function listDiagnoses(): Promise<{ items: DiagnosisCard[] }> {
+  return apiFetch<{ items: DiagnosisCard[] }>('/diagnoses')
+}
+
+export function getDiagnosis(id: string): Promise<DiagnosisCard> {
+  return apiFetch<DiagnosisCard>(`/diagnoses/${id}`)
+}
+
+export function submitDiagnosisFeedback(
+  id: string,
+  input: { tag: DiagnosisTag; verdict: 'confirmed' | 'false_positive' }
+): Promise<{ id: string; saved: boolean }> {
+  return apiFetch(`/diagnoses/${id}/feedback`, {
+    method: 'POST',
+    body: JSON.stringify(input)
+  })
+}

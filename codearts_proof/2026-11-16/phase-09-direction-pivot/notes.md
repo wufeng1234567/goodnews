@@ -84,3 +84,22 @@
 - 有高相关官方来源 → `no_issue_found`，同时在 headline 注明“仍需核对原文语境”。
 - 输入含“近日/今天”等且来源发布时间早于一年 → 追加 `stale_content`。
 - `needsHumanReview` 始终为 true。
+
+## 9. 前端诊断页（00:05）
+
+新增 / 修改：
+
+- `apps/web/src/views/diagnose/index.vue`：输入区（原文 + 图片链接）、诊断卡、证据折叠、反馈按钮、历史诊断侧栏。
+- `apps/web/src/views/diagnose/composables/useDiagnosis.ts`：提交诊断、加载历史、提交反馈。
+- `apps/web/src/api/resources.ts`：诊断卡片类型与 `createDiagnosis` / `listDiagnoses` / `getDiagnosis` / `submitDiagnosisFeedback`。
+- `apps/web/src/router/index.ts`：新增 `/diagnose`，标题「可信度诊断」。
+- `apps/web/src/components/AppSidebar.vue`：侧栏新增「可信度诊断」入口。
+- `apps/web/src/components/OsIcon.vue`：新增 `shield` 图标。
+
+交互约定：
+
+- 诊断卡顶部一句话定性 + 「需人工确认」标记。
+- 标签旁提供「确认 / 误报」按钮，提交后显示已确认或已标记误报。
+- 证据用 `<details>` 折叠，展开显示摘录与「打开原文」。
+- 无证据时提示改用「官方检索入口」人工核对。
+- 检测器状态折叠展示，避免干扰主报告。

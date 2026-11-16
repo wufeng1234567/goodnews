@@ -47,3 +47,15 @@ pnpm exec vitest run apps/server/tests/diagnosis.test.ts -> 5 passed
 结论：解析、诊断卡、落盘、反馈接口已跑通；自动检索源在当前无 key 环境下不稳定，已按设计降级为可点击的人工检索入口，未伪造证据。
 
 未验证：前端诊断页尚未实现；检索 API key 方案未确定。
+
+## 9. 前端验证（00:05）
+
+```text
+pnpm --filter @goodnews/web typecheck -> 通过
+pnpm lint                              -> 0 error（仅 MarkdownBody.vue 既有 v-html warning）
+pnpm --filter @goodnews/web build      -> 成功，产出 diagnose-Ck8vD86k.js 6.52 kB
+netstat                                -> 3100、5173 均在监听
+curl http://127.0.0.1:5173/diagnose    -> HTTP 200
+```
+
+未验证：真实浏览器内的提交、证据折叠、反馈按钮点击效果，需要用户在 5173 页面确认。

@@ -1,0 +1,88 @@
+import { onMounted, ref } from 'vue'
+import {
+  createDiagnosis,
+  listDiagnoses,
+  submitDiagnosisFeedback,
+  type DiagnosisCard,
+  type DiagnosisTag
+} from '@/api/resources'
+
+export function useDiagnosis() {
+  const text = ref('')
+  const imageUrls = ref('')
+  const loading = ref(false)
+  const error = ref<string | null>(null)
+  const card = ref<DiagnosisCard | null>(null)
+  const history = ref<DiagnosisCard[]>([])
+  const feedback = ref<Record<string, 'confirmed' | 'false_positive'>>({})
+
+  async function loadHistory() {
+    try {
+      history.value = (await listDiagnoses()).items
+    } catch {
+      history.value = []
+    }
+  }
+
+  async function diagnose() {
+    if (!text.value.trim()) {
+      error.value = '先粘贴一条消息'
+      return
+    }
+
+    loading.value = true
+    error.value = null
+    feedback.value = {}
+
+    const images = imageUrls.value
+      .split(/\s+/)
+      .map((item) => item.trim())
+      .filter(Boolean)
+      .slice(0, 4)
+
+    try {
+      card.value = await createDiagnosis({
+        text: text.value.trim(),
+        ...(images.length > 0 ? { imageUrls: images } : {})
+      })
+      await loadHistory()
+    } catch (cause) {
+      error.value = cause instanceof Error ? cause.message : '诊断失败'
+    } finally {
+      loading.value = false
+    }
+  }
+
+  async function rate(tag: DiagnosisTag, verdict: 'confirmed' | 'false_positive') {
+    if (!card.value) return
+    try {
+      await submitDiagnosisFeedback(card.value.id, { tag, verdict })
+      feedback.value = { ...feedback.value, [tag]: verdict }
+    } catch (cause) {
+      error.value = cause instanceof Error ? cause.message : '反馈失败'
+    }
+  }
+
+  function open(item: DiagnosisCard) {
+    card.value = item
+    text.value = item.inputText
+    imageUrls.value = item.imageUrls.join(' ')
+    feedback.value = {}
+    error.value = null
+  }
+
+  onMounted(loadHistory)
+
+  return {
+    text,
+    imageUrls,
+    loading,
+    error,
+    card,
+    history,
+    feedback,
+    diagnose,
+    rate,
+    open
+  }
+}
