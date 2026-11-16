@@ -25,15 +25,15 @@ apps/server/src/
 
 ## 2. 关键决策
 
-| 决策 | 理由 |
-|------|------|
-| 抖音/小红书直接返回 `CAPABILITY_UNAVAILABLE` | 没有签名/登录态时不能伪造成功；符合“能力按可用性验收” |
-| 评论解析写成纯函数 | 可用 fixture 测试，不依赖网络 |
-| 采集失败区分 `PLATFORM_BLOCKED` / `NETWORK_TIMEOUT` / `EMPTY_RESULT` | 与 Agent 错误分类一致 |
-| 任务用 `AbortController` | 取消能真正中断请求，而不是只改状态 |
-| 导出先落盘再改状态 | 下载时文件一定存在 |
-| 热点链接不解码时标 `unresolved_source_link` | 不把 Google 跳转链接当源站 |
-| capabilities 反映真实状态 | bilibili ok；douyin platform_unavailable；xhs not_installed |
+| 决策                                                                 | 理由                                                        |
+| -------------------------------------------------------------------- | ----------------------------------------------------------- |
+| 抖音/小红书直接返回 `CAPABILITY_UNAVAILABLE`                         | 没有签名/登录态时不能伪造成功；符合“能力按可用性验收”       |
+| 评论解析写成纯函数                                                   | 可用 fixture 测试，不依赖网络                               |
+| 采集失败区分 `PLATFORM_BLOCKED` / `NETWORK_TIMEOUT` / `EMPTY_RESULT` | 与 Agent 错误分类一致                                       |
+| 任务用 `AbortController`                                             | 取消能真正中断请求，而不是只改状态                          |
+| 导出先落盘再改状态                                                   | 下载时文件一定存在                                          |
+| 热点链接不解码时标 `unresolved_source_link`                          | 不把 Google 跳转链接当源站                                  |
+| capabilities 反映真实状态                                            | bilibili ok；douyin platform_unavailable；xhs not_installed |
 
 ## 3. 自检
 

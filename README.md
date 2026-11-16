@@ -7,11 +7,16 @@ goodnews 的 Node.js / TypeScript 重构版本。面向个人用户的信息获�
 
 ## 当前状态
 
-Phase 0（审计与方案）已完成方案定稿：要素清单计分、SQLite + graphology 图谱替代、
-质量优先的依赖分级、后端规划（个人版，无认证/无用户管理）。
-等待最终复核后进入 Phase 1。过程记录见 [codearts_proof](codearts_proof/README.md)。
+Phase 0–5 已完成：审计与方案、工程骨架、SQLite 数据层与评价引擎、采集与导出、
+Agent 与生成式 UI、生产托管与一键启动。`pnpm typecheck / lint / test / build` 全绿，
+63 个测试通过。过程记录见 [codearts_proof](codearts_proof/README.md)，后端设计见
+[docs/backend-plan.md](docs/backend-plan.md)。
 
-详细后端设计见 [docs/backend-plan.md](docs/backend-plan.md)。
+## 一键启动
+
+- 桌面快捷方式：`goodnews.lnk`（图标为 goodnews.ico）。
+- 等价命令行：双击项目根目录的 `start-goodnews.bat`。
+- 首次启动会自动安装依赖并构建，之后直接启动并打开 `http://127.0.0.1:3000`。
 
 ## 目标形态
 

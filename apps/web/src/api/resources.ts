@@ -1,0 +1,137 @@
+import { apiFetch } from './client'
+
+export type ModelConfigPublic = {
+  provider: 'openai' | 'openai-compatible' | 'deepseek'
+  baseUrl: string
+  model: string
+  hasApiKey: boolean
+  apiKeyMasked: string | null
+}
+
+export type ModelTestResult = {
+  ok: boolean
+  text: boolean
+  tools: boolean
+  vision: boolean
+  message: string
+}
+
+export function getModelConfig(): Promise<ModelConfigPublic> {
+  return apiFetch<ModelConfigPublic>('/models')
+}
+
+export function saveModelConfig(input: {
+  provider: ModelConfigPublic['provider']
+  baseUrl: string
+  model: string
+  apiKey?: string
+}): Promise<ModelConfigPublic> {
+  return apiFetch<ModelConfigPublic>('/models', {
+    method: 'PUT',
+    body: JSON.stringify(input)
+  })
+}
+
+export function testModelConfig(): Promise<ModelTestResult> {
+  return apiFetch<ModelTestResult>('/models/test', { method: 'POST', body: '{}' })
+}
+
+export type HistoryItem = {
+  id: string
+  platform: string | null
+  title: string | null
+  sourceUrl: string | null
+  factStatus: string
+  overall: number | null
+  createdAt: string
+}
+
+export function listHistory(params: {
+  platform?: string
+  q?: string
+  limit?: number
+}): Promise<{ items: HistoryItem[]; total: number }> {
+  const search = new URLSearchParams()
+  if (params.platform) search.set('platform', params.platform)
+  if (params.q) search.set('q', params.q)
+  search.set('limit', String(params.limit ?? 20))
+  return apiFetch(`/history?${search.toString()}`)
+}
+
+export type CommentRow = {
+  platformCommentId: string
+  parentPlatformCommentId: string | null
+  text: string
+  likeCount: number
+  replyCount: number
+  publishedAt: string | null
+  depth: number
+  replies: CommentRow[]
+}
+
+export type CollectResponse = {
+  content: {
+    platform: string
+    contentId: string
+    url: string
+    title: string
+    author: string | null
+    publishedAt: string | null
+  }
+  comments: CommentRow[]
+  totalFetched: number
+  localContentId: string
+  warnings: string[]
+}
+
+export function collectComments(input: {
+  url: string
+  maxComments: number
+  includeReplies: boolean
+}): Promise<CollectResponse> {
+  return apiFetch<CollectResponse>('/comments/fetch', {
+    method: 'POST',
+    body: JSON.stringify(input)
+  })
+}
+
+export type ExportView = {
+  id: string
+  status: string
+  format: string
+  progress: number
+  error: string | null
+}
+
+export function createExport(input: {
+  targetType: 'content'
+  targetId: string
+  format: 'xlsx' | 'md' | 'txt'
+}): Promise<{ id: string; status: string }> {
+  return apiFetch('/exports', { method: 'POST', body: JSON.stringify(input) })
+}
+
+export function getExport(id: string): Promise<ExportView> {
+  return apiFetch<ExportView>(`/exports/${id}`)
+}
+
+export function downloadUrl(id: string): string {
+  return `/api/v1/exports/${id}/download`
+}
+
+export type HotItem = {
+  title: string
+  summary: string
+  source: string
+  url: string
+  publishedAt: string | null
+  provider: string
+  sourceLinkResolved: boolean
+}
+
+export function fetchHot(input: { keyword: string; limit: number }): Promise<{
+  items: HotItem[]
+  warnings: string[]
+}> {
+  return apiFetch('/hot', { method: 'POST', body: JSON.stringify(input) })
+}

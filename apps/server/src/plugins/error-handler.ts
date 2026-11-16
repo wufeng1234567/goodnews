@@ -28,8 +28,18 @@ function codeForStatus(statusCode: number): ErrorCode {
   return 'INVALID_ARGUMENT'
 }
 
-export function registerErrorHandler(app: FastifyInstance): void {
+export type ErrorHandlerOptions = {
+  spaFallback?: boolean
+}
+
+export function registerErrorHandler(
+  app: FastifyInstance,
+  options: ErrorHandlerOptions = {}
+): void {
   app.setNotFoundHandler((request: FastifyRequest, reply: FastifyReply) => {
+    if (options.spaFallback && request.method === 'GET' && !request.url.startsWith('/api/')) {
+      return reply.type('text/html').sendFile('index.html')
+    }
     reply.code(404).send(buildError('NOT_FOUND', '接口不存在', request.id))
   })
 

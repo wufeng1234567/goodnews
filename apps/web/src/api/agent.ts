@@ -1,0 +1,50 @@
+import type { AgentEvent } from '@/types/agent'
+
+export type StreamHandlers = {
+  onEvent: (event: AgentEvent) => void
+  signal?: AbortSignal
+}
+
+export async function streamAgentRun(message: string, handlers: StreamHandlers): Promise<void> {
+  const response = await fetch('/api/v1/agent/runs', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ message }),
+    signal: handlers.signal
+  })
+
+  if (!response.ok || !response.body) {
+    throw new Error(`Agent 服务不可用（HTTP ${response.status}）`)
+  }
+
+  const reader = response.body.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ''
+
+  while (true) {
+    const { done, value } = await reader.read()
+    if (done) break
+
+    buffer += decoder.decode(value, { stream: true })
+
+    let boundary = buffer.indexOf('\n\n')
+    while (boundary >= 0) {
+      const chunk = buffer.slice(0, boundary)
+      buffer = buffer.slice(boundary + 2)
+      boundary = buffer.indexOf('\n\n')
+
+      const dataLines = chunk
+        .split('\n')
+        .filter((line) => line.startsWith('data:'))
+        .map((line) => line.slice(5).trim())
+
+      if (dataLines.length === 0) continue
+
+      try {
+        handlers.onEvent(JSON.parse(dataLines.join('\n')) as AgentEvent)
+      } catch {
+        // 忽略无法解析的心跳/注释
+      }
+    }
+  }
+}

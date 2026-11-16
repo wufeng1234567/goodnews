@@ -1,0 +1,252 @@
+<script setup lang="ts">
+import EmptyState from '@/components/EmptyState.vue'
+import { useCollect } from './composables/useCollect'
+
+const { url, maxComments, includeReplies, loading, error, result, exportTip, collect, exportAs } =
+  useCollect()
+</script>
+
+<template>
+  <section class="collect">
+    <header class="collect__header">
+      <h1>手动采集</h1>
+      <p>输入内容链接，采集评论与楼中楼。仅使用平台公开接口，失败会给出具体原因。</p>
+    </header>
+
+    <form class="collect__form" @submit.prevent="collect">
+      <label class="collect__field">
+        <span>内容链接</span>
+        <input
+          v-model="url"
+          placeholder="https://www.bilibili.com/video/BV..."
+          aria-label="内容链接"
+        />
+      </label>
+
+      <label class="collect__field collect__field--short">
+        <span>评论数量</span>
+        <input v-model.number="maxComments" type="number" min="1" max="5000" />
+      </label>
+
+      <label class="collect__check">
+        <input v-model="includeReplies" type="checkbox" />
+        <span>包含楼中楼</span>
+      </label>
+
+      <button type="submit" class="collect__submit" :disabled="loading">
+        {{ loading ? '采集中…' : '开始采集' }}
+      </button>
+    </form>
+
+    <p class="collect__hint">
+      Bilibili 可直接使用；抖音需签名与登录态、小红书需登录态与页面上下文，当前会明确提示不可用。
+    </p>
+
+    <p v-if="error" class="collect__error">{{ error }}</p>
+
+    <EmptyState
+      v-if="!result && !loading"
+      title="还没有采集结果"
+      description="粘贴一个 Bilibili 视频链接，设置评论数量后开始采集。"
+    />
+
+    <div v-if="result" class="collect__result">
+      <header class="collect__result-head">
+        <div>
+          <h2>{{ result.content.title }}</h2>
+          <p>
+            {{ result.content.platform }} · {{ result.content.author ?? '未知作者' }} · 共
+            {{ result.totalFetched }} 条
+          </p>
+          <a :href="result.content.url" target="_blank" rel="noreferrer">打开原链接</a>
+        </div>
+        <div class="collect__exports">
+          <button type="button" @click="exportAs('md')">导出 Markdown</button>
+          <button type="button" @click="exportAs('xlsx')">导出 Excel</button>
+          <button type="button" @click="exportAs('txt')">导出 TXT</button>
+        </div>
+      </header>
+
+      <p v-if="exportTip" class="collect__hint">{{ exportTip }}</p>
+
+      <div class="collect__table-wrap">
+        <table class="collect__table">
+          <thead>
+            <tr>
+              <th>点赞</th>
+              <th>回复</th>
+              <th>内容</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="comment in result.comments" :key="comment.platformCommentId">
+              <td>{{ comment.likeCount }}</td>
+              <td>{{ comment.replyCount }}</td>
+              <td class="collect__text">{{ comment.text }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+</template>
+
+<style scoped>
+.collect {
+  height: 100vh;
+  overflow-y: auto;
+  padding: var(--space-6);
+  max-width: 1000px;
+  margin: 0 auto;
+}
+
+.collect__header h1 {
+  margin: 0;
+  font-size: var(--font-2xl);
+}
+
+.collect__header p {
+  margin: var(--space-2) 0 var(--space-5);
+  color: var(--color-text-secondary);
+  font-size: var(--font-sm);
+}
+
+.collect__form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 140px auto auto;
+  gap: var(--space-3);
+  align-items: end;
+  padding: var(--space-4);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface);
+}
+
+.collect__field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  font-size: var(--font-xs);
+  color: var(--color-text-secondary);
+}
+
+.collect__field input {
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-bg);
+  font-size: var(--font-sm);
+}
+
+.collect__check {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--font-sm);
+  color: var(--color-text-secondary);
+  padding-bottom: var(--space-2);
+}
+
+.collect__submit {
+  border: none;
+  border-radius: var(--radius-md);
+  background: var(--color-primary);
+  color: #fff;
+  padding: var(--space-2) var(--space-5);
+  font-size: var(--font-sm);
+  font-weight: 600;
+  height: 38px;
+}
+
+.collect__submit:disabled {
+  opacity: 0.6;
+}
+
+.collect__hint {
+  margin: var(--space-3) 0 0;
+  color: var(--color-text-tertiary);
+  font-size: var(--font-xs);
+}
+
+.collect__error {
+  margin: var(--space-3) 0 0;
+  color: var(--color-danger);
+  font-size: var(--font-sm);
+}
+
+.collect__result {
+  margin-top: var(--space-5);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface);
+  padding: var(--space-4);
+}
+
+.collect__result-head {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-4);
+  flex-wrap: wrap;
+  margin-bottom: var(--space-3);
+}
+
+.collect__result-head h2 {
+  margin: 0;
+  font-size: var(--font-lg);
+}
+
+.collect__result-head p {
+  margin: var(--space-1) 0;
+  color: var(--color-text-tertiary);
+  font-size: var(--font-xs);
+}
+
+.collect__exports {
+  display: flex;
+  gap: var(--space-2);
+  align-items: flex-start;
+}
+
+.collect__exports button {
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  padding: 6px 10px;
+  font-size: var(--font-xs);
+}
+
+.collect__table-wrap {
+  max-height: 420px;
+  overflow: auto;
+  border-top: 1px solid var(--color-border);
+}
+
+.collect__table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--font-sm);
+}
+
+.collect__table th,
+.collect__table td {
+  padding: var(--space-2);
+  border-bottom: 1px solid var(--color-border);
+  text-align: left;
+  vertical-align: top;
+}
+
+.collect__table th {
+  color: var(--color-text-tertiary);
+  font-weight: 500;
+}
+
+.collect__text {
+  white-space: pre-wrap;
+}
+
+@media (max-width: 760px) {
+  .collect__form {
+    grid-template-columns: 1fr;
+  }
+}
+</style>

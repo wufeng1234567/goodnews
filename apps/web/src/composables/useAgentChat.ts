@@ -1,0 +1,126 @@
+import { computed, ref } from 'vue'
+import { streamAgentRun } from '@/api/agent'
+import type { AgentEvent, AgentStage, ChatMessage, ToolTrace } from '@/types/agent'
+
+let counter = 0
+function nextId(): string {
+  counter += 1
+  return `m-${counter}`
+}
+
+export function useAgentChat() {
+  const messages = ref<ChatMessage[]>([])
+  const running = ref(false)
+  const stage = ref<{ stage: AgentStage; message: string } | null>(null)
+  let controller: AbortController | null = null
+
+  const hasMessages = computed(() => messages.value.length > 0)
+
+  function append(role: ChatMessage['role'], text = ''): ChatMessage {
+    const message: ChatMessage = {
+      id: nextId(),
+      role,
+      text,
+      blocks: [],
+      tools: [],
+      error: null
+    }
+    messages.value.push(message)
+    return message
+  }
+
+  function applyEvent(target: ChatMessage, event: AgentEvent): void {
+    switch (event.type) {
+      case 'status':
+        stage.value = { stage: event.stage, message: event.message }
+        break
+      case 'tool_call':
+        target.tools.push({ name: event.toolName, args: event.args, ok: null, summary: '' })
+        break
+      case 'tool_result': {
+        const tool = [...target.tools].reverse().find((item) => item.name === event.toolName)
+        if (tool) {
+          tool.ok = event.ok
+          tool.summary = event.summary
+        } else {
+          target.tools.push({
+            name: event.toolName,
+            args: {},
+            ok: event.ok,
+            summary: event.summary
+          })
+        }
+        break
+      }
+      case 'text_delta':
+        target.text += event.text
+        break
+      case 'ui_block':
+        target.blocks.push(event.block)
+        break
+      case 'error':
+        target.error = event.error
+        break
+      default:
+        break
+    }
+  }
+
+  async function send(text: string): Promise<void> {
+    const trimmed = text.trim()
+    if (!trimmed || running.value) return
+
+    append('user', trimmed)
+    const assistant = append('assistant')
+    running.value = true
+    stage.value = { stage: 'understanding', message: '正在理解问题' }
+    controller = new AbortController()
+
+    try {
+      await streamAgentRun(trimmed, {
+        signal: controller.signal,
+        onEvent: (event) => applyEvent(assistant, event)
+      })
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        assistant.error = {
+          code: 'NETWORK_TIMEOUT',
+          message: error instanceof Error ? error.message : '连接失败',
+          retryable: true,
+          suggestion: '请确认后端已启动',
+          requestId: 'client'
+        }
+      }
+    } finally {
+      running.value = false
+      stage.value = null
+      controller = null
+    }
+  }
+
+  function stop(): void {
+    controller?.abort()
+    stage.value = { stage: 'cancelled', message: '已停止' }
+  }
+
+  function reset(): void {
+    messages.value = []
+    stage.value = null
+  }
+
+  function addToolTrace(messageId: string, trace: ToolTrace): void {
+    const target = messages.value.find((item) => item.id === messageId)
+    if (target) target.tools.push(trace)
+  }
+
+  return {
+    messages,
+    running,
+    stage,
+    hasMessages,
+    send,
+    stop,
+    reset,
+    addToolTrace
+  }
+}

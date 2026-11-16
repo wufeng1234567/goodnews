@@ -1,0 +1,64 @@
+export type UiBlockType =
+  | 'answer'
+  | 'tool_status'
+  | 'comment_table'
+  | 'hot_list'
+  | 'evaluation_card'
+  | 'export_card'
+  | 'source_list'
+  | 'confirm'
+  | 'error'
+  | 'progress'
+
+export type UiBlock = {
+  type: UiBlockType
+  version: 1
+  payload: Record<string, unknown>
+  actions: Array<{ id: string; label: string }>
+}
+
+export type AgentStage =
+  | 'understanding'
+  | 'planning'
+  | 'calling_tool'
+  | 'tool_progress'
+  | 'organizing'
+  | 'reporting'
+  | 'done'
+  | 'failed'
+  | 'cancelled'
+
+export type ApiErrorBody = {
+  code: string
+  message: string
+  retryable: boolean
+  suggestion: string
+  requestId: string
+  details?: unknown
+}
+
+export type AgentEvent =
+  | { type: 'run_started'; runId: string; sessionId: string }
+  | { type: 'status'; stage: AgentStage; message: string }
+  | { type: 'tool_call'; toolName: string; args: Record<string, unknown> }
+  | { type: 'tool_result'; toolName: string; ok: boolean; summary: string }
+  | { type: 'text_delta'; text: string }
+  | { type: 'ui_block'; block: UiBlock }
+  | { type: 'run_finished'; runId: string; status: 'completed' | 'cancelled' | 'failed' }
+  | { type: 'error'; error: ApiErrorBody }
+
+export type ToolTrace = {
+  name: string
+  args: Record<string, unknown>
+  ok: boolean | null
+  summary: string
+}
+
+export type ChatMessage = {
+  id: string
+  role: 'user' | 'assistant'
+  text: string
+  blocks: UiBlock[]
+  tools: ToolTrace[]
+  error: ApiErrorBody | null
+}

@@ -203,4 +203,30 @@ export class ContentRepository {
       .get(contentLocalId) as { count: number }
     return row.count
   }
+
+  listRecent(limit = 1): StoredContent[] {
+    const rows = this.db
+      .prepare('SELECT * FROM contents ORDER BY collected_at DESC LIMIT ?')
+      .all(limit) as Array<{
+      id: string
+      platform: string
+      content_id: string
+      url: string
+      title: string | null
+      author: string | null
+      published_at: string | null
+      collected_at: string
+    }>
+
+    return rows.map((row) => ({
+      id: row.id,
+      platform: row.platform,
+      contentId: row.content_id,
+      url: row.url,
+      title: row.title ?? '',
+      author: row.author,
+      publishedAt: row.published_at,
+      collectedAt: row.collected_at
+    }))
+  }
 }

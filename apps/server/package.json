@@ -11,6 +11,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json"
   },
   "dependencies": {
+    "@fastify/static": "^10.1.11",
     "@goodnews/contracts": "workspace:*",
     "@mozilla/readability": "^0.6.0",
     "better-sqlite3": "^13.2.0",

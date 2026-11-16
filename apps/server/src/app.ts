@@ -1,5 +1,6 @@
 import { join } from 'node:path'
 import Fastify, { type FastifyInstance } from 'fastify'
+import fastifyStatic from '@fastify/static'
 import { openDatabase, type Db } from './infra/db/connection.js'
 import { runMigrations } from './infra/db/migrate.js'
 import { assertFtsReady } from './infra/db/probe.js'
@@ -23,6 +24,8 @@ import { capabilitiesRoutes } from './api/routes/capabilities.js'
 import { commentRoutes } from './api/routes/comments.js'
 import { exportRoutes } from './api/routes/exports.js'
 import { hotRoutes } from './api/routes/hot.js'
+import { agentRoutes } from './api/routes/agent.js'
+import { AgentRuntime } from './agent/runtime.js'
 import type { Env } from './config/env.js'
 
 export type AppDeps = {
@@ -51,6 +54,14 @@ export function buildApp(env: Env, deps: AppDeps = {}): FastifyInstance {
   const exportService = new ExportService(db, contentRepo, join(env.DATA_DIR, 'exports'))
   const hotService = new HotService(db)
   const hasApiKey = () => modelConfig.getPublic().hasApiKey
+  const agentRuntime = new AgentRuntime(db, {
+    comments: commentService,
+    hot: hotService,
+    exports: exportService,
+    modelConfig,
+    evaluations: evaluationRepo,
+    contents: contentRepo
+  })
 
   const app = Fastify({
     logger: {
@@ -64,7 +75,16 @@ export function buildApp(env: Env, deps: AppDeps = {}): FastifyInstance {
   })
 
   registerSecurity(app)
-  registerErrorHandler(app)
+
+  const isProduction = env.NODE_ENV === 'production'
+  if (isProduction) {
+    app.register(fastifyStatic, {
+      root: join(process.cwd(), 'apps/web/dist'),
+      prefix: '/'
+    })
+  }
+
+  registerErrorHandler(app, { spaFallback: isProduction })
 
   app.register(
     async (instance) => {
@@ -81,6 +101,7 @@ export function buildApp(env: Env, deps: AppDeps = {}): FastifyInstance {
       })
       await exportRoutes(instance, exportService)
       await hotRoutes(instance, hotService, db)
+      await agentRoutes(instance, agentRuntime, db)
     },
     { prefix: '/api/v1' }
   )
