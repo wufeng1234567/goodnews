@@ -8,6 +8,7 @@ import { EvaluationRepository } from './infra/db/repositories/evaluation-reposit
 import { SettingsRepository } from './infra/db/repositories/settings-repository.js'
 import { ContentRepository } from './infra/db/repositories/content-repository.js'
 import { SecretBox } from './services/credentials/crypto.js'
+import { PlatformCredentialService } from './services/credentials/platform-credentials.js'
 import { ModelConfigService } from './services/model-config/service.js'
 import { CommentService } from './services/comments/service.js'
 import { JobRunner } from './services/comments/job-runner.js'
@@ -25,6 +26,7 @@ import { commentRoutes } from './api/routes/comments.js'
 import { exportRoutes } from './api/routes/exports.js'
 import { hotRoutes } from './api/routes/hot.js'
 import { agentRoutes } from './api/routes/agent.js'
+import { platformRoutes } from './api/routes/platforms.js'
 import { AgentRuntime } from './agent/runtime.js'
 import type { Env } from './config/env.js'
 
@@ -49,7 +51,8 @@ export function buildApp(env: Env, deps: AppDeps = {}): FastifyInstance {
     model: env.OPENAI_MODEL,
     apiKey: env.OPENAI_API_KEY
   })
-  const commentService = new CommentService(contentRepo)
+  const credentialService = new PlatformCredentialService(db, secretBox)
+  const commentService = new CommentService(contentRepo, credentialService)
   const jobRunner = new JobRunner(db, commentService)
   const exportService = new ExportService(db, contentRepo, join(env.DATA_DIR, 'exports'))
   const hotService = new HotService(db)
@@ -102,6 +105,7 @@ export function buildApp(env: Env, deps: AppDeps = {}): FastifyInstance {
       await exportRoutes(instance, exportService)
       await hotRoutes(instance, hotService, db)
       await agentRoutes(instance, agentRuntime, db)
+      await platformRoutes(instance, credentialService)
     },
     { prefix: '/api/v1' }
   )

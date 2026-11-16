@@ -18,15 +18,19 @@ export function parseBilibiliUrl(input: string): BilibiliTarget | null {
   return null
 }
 
-async function getJson(url: string, signal: AbortSignal): Promise<Record<string, unknown>> {
-  const response = await fetch(url, {
-    headers: {
-      'user-agent': UA,
-      referer: 'https://www.bilibili.com/',
-      accept: 'application/json'
-    },
-    signal
-  })
+async function getJson(
+  url: string,
+  signal: AbortSignal,
+  cookie?: string
+): Promise<Record<string, unknown>> {
+  const headers: Record<string, string> = {
+    'user-agent': UA,
+    referer: 'https://www.bilibili.com/',
+    accept: 'application/json'
+  }
+  if (cookie) headers.cookie = cookie
+
+  const response = await fetch(url, { headers, signal })
 
   if (response.status === 412) {
     throw collectorError(
@@ -54,10 +58,11 @@ async function getJson(url: string, signal: AbortSignal): Promise<Record<string,
 
 export async function fetchBilibiliVideo(
   target: BilibiliTarget,
-  signal: AbortSignal
+  signal: AbortSignal,
+  cookie?: string
 ): Promise<CollectedContent & { aid: number }> {
   const query = target.bvid ? `bvid=${encodeURIComponent(target.bvid)}` : `aid=${target.aid ?? 0}`
-  const data = await getJson(`${API}/x/web-interface/view?${query}`, signal)
+  const data = await getJson(`${API}/x/web-interface/view?${query}`, signal, cookie)
 
   const aid = asNumber(data.aid)
   const bvid = asString(data.bvid)
@@ -137,6 +142,7 @@ export type FetchCommentsOptions = {
   maxComments: number
   includeReplies: boolean
   signal: AbortSignal
+  cookie?: string
   onProgress?: (fetched: number) => void
 }
 
@@ -152,7 +158,7 @@ export async function fetchBilibiliComments(options: FetchCommentsOptions): Prom
   while (collected.length < options.maxComments) {
     const next = cursor === null ? '' : `&next=${encodeURIComponent(cursor)}`
     const url = `${API}/x/v2/reply/main?type=1&oid=${options.aid}&mode=2&ps=20${next}`
-    const page = parseCommentPage(await getJson(url, options.signal))
+    const page = parseCommentPage(await getJson(url, options.signal, options.cookie))
 
     for (const comment of page.comments) {
       if (collected.length >= options.maxComments) break
@@ -172,7 +178,7 @@ export async function fetchBilibiliComments(options: FetchCommentsOptions): Prom
       try {
         const url = `${API}/x/v2/reply/reply?type=1&oid=${options.aid}&root=${comment.platformCommentId}&ps=20&pn=1`
         comment.replies = parseReplyPage(
-          await getJson(url, options.signal),
+          await getJson(url, options.signal, options.cookie),
           comment.platformCommentId
         )
       } catch {

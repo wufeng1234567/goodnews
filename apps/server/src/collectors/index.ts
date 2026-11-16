@@ -11,12 +11,12 @@ export function detectPlatform(url: string): Platform {
   throw collectorError('INVALID_ARGUMENT', '无法识别的平台链接，目前支持 Bilibili / 抖音 / 小红书')
 }
 
-export async function fetchContent(url: string, signal: AbortSignal) {
+export async function fetchContent(url: string, signal: AbortSignal, cookie?: string) {
   const platform = detectPlatform(url)
   if (platform === 'bilibili') {
     const target = parseBilibiliUrl(url)
     if (!target) throw collectorError('INVALID_ARGUMENT', '无法解析 Bilibili 链接')
-    return fetchBilibiliVideo(target, signal)
+    return fetchBilibiliVideo(target, signal, cookie)
   }
   if (platform === 'douyin') return fetchDouyinContent()
   return fetchXiaohongshuContent()
