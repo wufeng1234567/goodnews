@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import CopyButton from '@/components/CopyButton.vue'
 import EmptyState from '@/components/EmptyState.vue'
 import { DIAGNOSIS_TAG_LABELS } from '@/api/resources'
 import { useDiagnosis } from './composables/useDiagnosis'
@@ -74,7 +75,10 @@ function formatTime(value: string): string {
 
         <article v-if="card" class="card">
           <header class="card__head">
-            <h2>{{ card.headline }}</h2>
+            <div class="card__headline">
+              <h2>{{ card.headline }}</h2>
+              <CopyButton :text="card.headline" label="复制结论" />
+            </div>
             <span v-if="card.needsHumanReview" class="card__review">需人工确认</span>
           </header>
 
@@ -130,12 +134,18 @@ function formatTime(value: string): string {
               <p class="evidence__excerpt">
                 {{ item.excerpt || '该来源未提供可摘录段落' }}
               </p>
-              <a :href="item.url" target="_blank" rel="noopener noreferrer">打开原文</a>
+              <div class="evidence__actions">
+                <CopyButton :text="item.excerpt" label="复制摘录" />
+                <a :href="item.url" target="_blank" rel="noopener noreferrer">打开原文</a>
+              </div>
             </details>
           </section>
 
           <section class="block">
-            <h3>待核实线索</h3>
+            <div class="block__head">
+              <h3>待核实线索</h3>
+              <CopyButton :text="card.nextSteps.join('\n')" label="复制线索" />
+            </div>
             <ul class="steps">
               <li v-for="step in card.nextSteps" :key="step">{{ step }}</li>
             </ul>
@@ -310,6 +320,31 @@ function formatTime(value: string): string {
   font-size: 17px;
   line-height: 1.5;
   color: var(--os-text);
+}
+
+.card__headline {
+  display: flex;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.evidence__actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.block__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.block__head h3 {
+  margin: 0;
 }
 
 .card__review {

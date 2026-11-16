@@ -1,5 +1,11 @@
 import { fetch } from 'undici'
 import type { DiagnosisEntity, DiagnosisSourceTier } from '@goodnews/contracts'
+import type { ResolvedModelConfig } from '../model-config/service.js'
+import {
+  DeepSeekSearchError,
+  fetchWithDeepSeek,
+  searchWithDeepSeek
+} from './deepseek-search.js'
 
 export type SearchHit = {
   title: string
@@ -7,6 +13,7 @@ export type SearchHit = {
   snippet: string
   sourceName: string
   sourceTier: DiagnosisSourceTier
+  publishedAt?: string | null
 }
 
 const UA =
@@ -26,6 +33,9 @@ const SOURCE_RULES: Array<[RegExp, string, DiagnosisSourceTier]> = [
   [/(^|\.)chinanews\.com\.cn$/, '中国新闻网', 'official'],
   [/(^|\.)gmw\.cn$/, '光明网', 'official'],
   [/(^|\.)ce\.cn$/, '中国经济网', 'official'],
+  [/(^|\.)cri\.cn$/, '国际在线', 'official'],
+  [/(^|\.)china\.com\.cn$/, '中国网', 'official'],
+  [/(^|\.)cyol\.com$/, '中国青年网', 'official'],
   [/(^|\.)arxiv\.org$/, 'arXiv', 'academic'],
   [/(^|\.)cnki\.net$/, '中国知网', 'academic'],
   [/(^|\.)doi\.org$/, 'DOI', 'academic'],
@@ -33,7 +43,12 @@ const SOURCE_RULES: Array<[RegExp, string, DiagnosisSourceTier]> = [
   [/(^|\.)science\.org$/, 'Science', 'academic'],
   [/(^|\.)thepaper\.cn$/, '澎湃新闻', 'media'],
   [/(^|\.)caixin\.com$/, '财新', 'media'],
-  [/(^|\.)jiemian\.com$/, '界面新闻', 'media']
+  [/(^|\.)jiemian\.com$/, '界面新闻', 'media'],
+  [/(^|\.)sina\.com\.cn$|(^|\.)sina\.cn$/, '新浪', 'media'],
+  [/(^|\.)163\.com$/, '网易', 'media'],
+  [/(^|\.)qq\.com$/, '腾讯新闻', 'media'],
+  [/(^|\.)sohu\.com$/, '搜狐', 'media'],
+  [/(^|\.)ifeng\.com$/, '凤凰网', 'media']
 ]
 
 const TIER_RANK: Record<DiagnosisSourceTier, number> = {
@@ -256,10 +271,18 @@ function isRelevantHit(hit: SearchHit, keywords: string[]): boolean {
   return keywords.some((keyword) => keyword.length >= 2 && text.includes(keyword))
 }
 
+export type SearchProvider = 'deepseek-search' | 'html' | 'none'
+
 export async function searchPrimarySources(
   parsed: { entities: DiagnosisEntity[]; claims: Array<{ text: string }> },
-  signal: AbortSignal
-): Promise<{ hits: SearchHit[]; degraded: boolean; message: string | null }> {
+  signal: AbortSignal,
+  config?: ResolvedModelConfig
+): Promise<{
+  hits: SearchHit[]
+  degraded: boolean
+  message: string | null
+  provider: SearchProvider
+}> {
   const entityKeywords = parsed.entities
     .filter((entity) => entity.type !== 'time')
     .map((entity) => entity.name)
@@ -271,7 +294,47 @@ export async function searchPrimarySources(
 
   const keyword = keywords.slice(0, 5).join(' ').slice(0, 120)
   if (!keyword) {
-    return { hits: [], degraded: true, message: '没有可检索的实体或陈述' }
+    return {
+      hits: [],
+      degraded: true,
+      message: '没有可检索的实体或陈述',
+      provider: 'none'
+    }
+  }
+
+  let deepseekMessage: string | null = null
+
+  if (config) {
+    try {
+      const results = await searchWithDeepSeek(keyword, config, signal, 8)
+      const hits = results
+        .map((item) => {
+          const { sourceName, sourceTier } = classifySource(item.url)
+          return {
+            title: item.title,
+            url: item.url,
+            snippet: item.snippet || item.summary,
+            sourceName: item.siteName || sourceName,
+            sourceTier,
+            publishedAt: item.publishedAt
+          }
+        })
+        .filter((hit) => !isHomepage(hit.url) && isRelevantHit(hit, keywords))
+        .sort((a, b) => (TIER_RANK[a.sourceTier] ?? 9) - (TIER_RANK[b.sourceTier] ?? 9))
+        .slice(0, 8)
+
+      if (hits.length > 0) {
+        return { hits, degraded: false, message: null, provider: 'deepseek-search' }
+      }
+      deepseekMessage = '官方搜索没有返回与输入相关的结果'
+    } catch (error) {
+      deepseekMessage =
+        error instanceof DeepSeekSearchError
+          ? error.message
+          : error instanceof Error
+            ? `官方搜索失败：${error.message}`
+            : '官方搜索失败'
+    }
   }
 
   const queries = [`${keyword} site:gov.cn`, keyword]
@@ -299,12 +362,15 @@ export async function searchPrimarySources(
     .slice(0, 8)
 
   const degraded = failures === queries.length || hits.length === 0
+  const fallbackMessage = degraded
+    ? `网页检索未返回与输入相关的结果${lastError ? `：${lastError}` : ''}`
+    : null
+
   return {
     hits,
     degraded,
-    message: degraded
-      ? `检索未返回与输入相关的结果${lastError ? `：${lastError}` : ''}`
-      : null
+    message: [deepseekMessage, fallbackMessage].filter(Boolean).join('；') || null,
+    provider: hits.length > 0 ? 'html' : 'none'
   }
 }
 
@@ -339,11 +405,34 @@ function extractPublishedAt(html: string): string | null {
   return null
 }
 
+function pickExcerpt(content: string, keywords: string[]): string | null {
+  const paragraphs = content
+    .split(/\n{2,}/)
+    .map((paragraph) => paragraph.replace(/^#+\s*/, '').trim())
+    .filter((paragraph) => paragraph.length >= 30)
+
+  const matched =
+    paragraphs.find((paragraph) =>
+      keywords.some((keyword) => keyword.length >= 2 && paragraph.includes(keyword))
+    ) ?? paragraphs[0]
+
+  return matched ? matched.slice(0, 300) : null
+}
+
 export async function fetchExcerpt(
   url: string,
   keywords: string[],
-  signal: AbortSignal
+  signal: AbortSignal,
+  config?: ResolvedModelConfig
 ): Promise<{ publishedAt: string | null; excerpt: string } | null> {
+  if (config) {
+    const page = await fetchWithDeepSeek(url, config, signal)
+    if (page) {
+      const excerpt = pickExcerpt(page.content, keywords)
+      if (excerpt) return { publishedAt: null, excerpt }
+    }
+  }
+
   try {
     const response = await fetch(url, {
       headers: { 'user-agent': UA, accept: 'text/html,application/xhtml+xml' },

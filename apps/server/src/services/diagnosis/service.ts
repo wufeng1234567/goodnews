@@ -8,6 +8,7 @@ import type {
 } from '@goodnews/contracts'
 import type { DiagnosisRepository } from '../../infra/db/repositories/diagnosis-repository.js'
 import type { LlmClient } from '../llm/client.js'
+import type { ModelConfigService } from '../model-config/service.js'
 import { fallbackParse, parseInput } from './parser.js'
 import { buildManualSearchLinks, fetchExcerpt, searchPrimarySources, type SearchHit } from './search.js'
 
@@ -77,7 +78,8 @@ function buildNextSteps(evidence: DiagnosisEvidence[]): string[] {
 export class DiagnosisService {
   constructor(
     private readonly repo: DiagnosisRepository,
-    private readonly llm: LlmClient
+    private readonly llm: LlmClient,
+    private readonly modelConfig: ModelConfigService
   ) {}
 
   async diagnose(input: CreateDiagnosisRequest): Promise<DiagnosisCard> {
@@ -119,16 +121,19 @@ export class DiagnosisService {
     let hits: SearchHit[] = []
     let searchStatus: DiagnosisDetector['status'] = 'skipped'
     let searchMessage: string | null = null
+    let searchProvider = 'none'
+    const config = this.modelConfig.resolve()
 
     try {
       const result = await withTimeout(
-        (signal) => searchPrimarySources(parsed, signal),
+        (signal) => searchPrimarySources(parsed, signal, config),
         SEARCH_TIMEOUT_MS,
         '原始出处检索'
       )
       hits = result.hits
       searchStatus = result.degraded ? 'degraded' : 'ok'
       searchMessage = result.message
+      searchProvider = result.provider
     } catch (error) {
       searchStatus = 'failed'
       searchMessage = error instanceof Error ? error.message : '原始出处检索失败'
@@ -138,7 +143,7 @@ export class DiagnosisService {
       key: 'source_retrieval',
       status: searchStatus,
       durationMs: Date.now() - searchStarted,
-      message: searchMessage
+      message: [`provider=${searchProvider}`, searchMessage].filter(Boolean).join(' · ') || null
     })
 
     const keywords = parsed.entities
@@ -155,7 +160,7 @@ export class DiagnosisService {
     const excerptResults = await Promise.all(
       hits.slice(0, 6).map(async (hit) => {
         const detail = await withTimeout(
-          (signal) => fetchExcerpt(hit.url, keywords, signal),
+          (signal) => fetchExcerpt(hit.url, keywords, signal, config),
           EXCERPT_TIMEOUT_MS,
           '正文抓取'
         ).catch(() => null)
@@ -169,7 +174,7 @@ export class DiagnosisService {
       sourceName: hit.sourceName,
       url: hit.url,
       title: hit.title,
-      publishedAt: detail?.publishedAt ?? null,
+      publishedAt: detail?.publishedAt ?? hit.publishedAt ?? null,
       excerpt: detail?.excerpt ?? hit.snippet,
       relation: 'context',
       sourceTier: hit.sourceTier

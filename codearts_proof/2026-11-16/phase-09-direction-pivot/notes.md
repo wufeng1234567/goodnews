@@ -103,3 +103,41 @@
 - 证据用 `<details>` 折叠，展开显示摘录与「打开原文」。
 - 无证据时提示改用「官方检索入口」人工核对。
 - 检测器状态折叠展示，避免干扰主报告。
+
+## 10. DeepSeek 官方搜索接入（00:40）
+
+参考 OpenStudy `app/services/ai/web_search_service.py`：
+
+- 官方 Search：`POST https://api.deepseek.com/v1/tools/search`
+  - body：`{ query, count, ori_question, need_content: false }`
+  - 响应：`results[]`，含 `title / url / snippet / summary / site_name / date`
+- 官方 Fetch：`POST https://api.deepseek.com/v1/tools/fetch`
+  - body：`{ url }`，响应含 `title / content`（Markdown）
+
+goodnews 实现：
+
+- 新增 `apps/server/src/services/diagnosis/deepseek-search.ts`
+  - `usableDeepSeekKey()`：只接受 `sk-` 开头、长度 ≥ 20、Base URL 含 `deepseek.com` 的 Key；本地网关 Key 不发给官方端点。
+  - `searchWithDeepSeek()`：20s 超时，错误码 400/401/402/403/404/429 映射为人话。
+  - `fetchWithDeepSeek()`：抓取失败返回 null，由调用方回退 HTML。
+- `search.ts` 的 `searchPrimarySources()` 改为：DeepSeek 官方搜索优先，失败或结果不相关时回退搜狗/Bing/DDG HTML，再不行走人工检索入口。
+- `fetchExcerpt()` 改为：DeepSeek Fetch 优先，失败回退 HTML 抓取。
+- 检测器状态写入 `provider=deepseek-search` 或 `provider=html`，便于区分。
+- 补充央媒/门户来源分级：cri.cn、china.com.cn、cyol.com 归官方；新浪/网易/腾讯/搜狐/凤凰归媒体。
+
+## 11. 复制按钮（00:45）
+
+OpenStudy 的 `.msg-copy-btn` 规格：
+
+- `padding: 3px 7px`
+- `border-radius: 6px`
+- `font-size: 12px`
+- 图标与文字间距 `3px`
+- 透明背景，hover 用 `--os-bg-hover`
+- 颜色 `--os-text-4` → hover `--os-text-2`
+
+goodnews 新增 `apps/web/src/components/CopyButton.vue`，尺寸与间距按上述规格复刻；诊断卡场景改为常显（OpenStudy 是 hover 显示）。已接入三处：
+
+1. 诊断结论旁「复制结论」
+2. 每条证据摘录旁「复制摘录」
+3. 待核实线索标题旁「复制线索」

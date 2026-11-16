@@ -59,3 +59,32 @@ curl http://127.0.0.1:5173/diagnose    -> HTTP 200
 ```
 
 未验证：真实浏览器内的提交、证据折叠、反馈按钮点击效果，需要用户在 5173 页面确认。
+
+## 10. DeepSeek 搜索与复制按钮验证（00:45）
+
+官方 Search 接口直连验证（读取 .env，未打印 Key）：
+
+```text
+base https://api.deepseek.com keyPrefix sk- keyLen 35
+status 200 len 6272
+```
+
+诊断接口实测（文本：特朗普有说过不支持乌克兰嘛关于俄乌战争）：
+
+```text
+status 200
+耗时 4.1s
+provider=deepseek-search
+evidence 5 条
+示例来源：国际在线、新浪财经、中国网、网易
+```
+
+前端：
+
+```text
+pnpm --filter @goodnews/web typecheck -> 通过
+pnpm lint                              -> 0 error（仅既有 v-html warning）
+pnpm --filter @goodnews/web build      -> 成功，diagnose-CYLLh40B.js 7.44 kB
+```
+
+未验证：复制按钮在真实浏览器中的点击反馈，需要用户在 5173 页面确认。
