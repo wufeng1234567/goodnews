@@ -50,3 +50,6 @@ desktop.ini
 # temp
 tmp/
 *.tmp
+# 全局 gitignore 的 credentials* 规则会误伤源码目录
+!apps/server/src/services/credentials/
+!apps/server/src/services/credentials/**
