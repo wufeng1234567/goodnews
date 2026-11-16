@@ -538,8 +538,16 @@ export async function fetchXiaohongshuNote(
       }
       if (idleRounds >= 8) break
 
+      // 等接口响应就继续，避免固定 sleep 白等；风控未触发时每轮通常 300–600ms
+      const pageResponse = page
+        .waitForResponse(
+          (response) => response.url().includes('/api/sns/web/v2/comment/page'),
+          { timeout: 1_500 }
+        )
+        .catch(() => null)
       await page.mouse.wheel(0, 700 + Math.floor(Math.random() * 400))
-      await page.waitForTimeout(1_200 + Math.floor(Math.random() * 1_000))
+      await pageResponse
+      await page.waitForTimeout(120)
 
       loops += 1
     }

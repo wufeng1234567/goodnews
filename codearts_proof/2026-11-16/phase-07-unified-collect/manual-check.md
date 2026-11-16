@@ -77,3 +77,11 @@ run_finished completed
 - 使用 `XHS_HEADLESS=0` 有头模式实测同一条笔记：仍返回 `xiaohongshu_detail_unavailable`、`xiaohongshu_sub_comments_blocked`，楼中楼仍只有首条。
 - 结论：当前账号/IP 仍处于 300013 风控窗口，代码侧无法绕过；默认恢复无头模式，避免每次采集弹窗。
 - 用户反馈的 4 条一级评论已正常采集；13 条回复属于子评论接口，需风控解除后才能展开。
+
+## 8. 直连 API spike（22:00）
+
+- 页面确实暴露 `_webmsxyw` 签名函数。
+- 直接请求 `/api/sns/web/v2/comment/page` 返回 HTTP 461、业务码 300011（签名校验失败）。
+- 复用页面真实请求头（含 `x-s-common`）重放仍为 461；页面自身的评论请求在当前状态下也捕获不到。
+- 随后同一条链接实测返回 `AUTH_REQUIRED`：访问被重定向到登录页，说明登录态失效或风控升级。
+- 结论：签名直连技术上存在，但需登录与风控恢复后才能验证，当前不承诺可用。
