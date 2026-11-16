@@ -301,5 +301,12 @@ CREATE TABLE IF NOT EXISTS search_cache (
 );
 CREATE INDEX IF NOT EXISTS idx_search_cache_expires ON search_cache(expires_at);
 `
+  },
+  {
+    version: 4,
+    name: 'diagnosis_feedback_point',
+    sql: `
+ALTER TABLE diagnosis_feedback ADD COLUMN point_id TEXT;
+`
   }
 ]

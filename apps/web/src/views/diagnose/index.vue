@@ -1,26 +1,67 @@
 <script setup lang="ts">
+import { computed, ref } from 'vue'
 import CopyButton from '@/components/CopyButton.vue'
 import EmptyState from '@/components/EmptyState.vue'
 import { DIAGNOSIS_TAG_LABELS } from '@/api/resources'
+import PointCard from './components/PointCard.vue'
 import { useDiagnosis } from './composables/useDiagnosis'
 
-const { text, imageUrls, loading, error, card, history, feedback, diagnose, rate, open } =
-  useDiagnosis()
+const {
+  text,
+  imageUrls,
+  loading,
+  error,
+  card,
+  history,
+  feedback,
+  pointFeedback,
+  diagnose,
+  rate,
+  ratePoint,
+  open
+} = useDiagnosis()
 
 const TAG_CLASS: Record<string, string> = {
   context_omission: 'is-red',
   stale_content: 'is-amber',
   ai_generated: 'is-slate',
   misleading_image: 'is-purple',
+  speech_attribution: 'is-red',
   unverified: 'is-amber',
   no_issue_found: 'is-green'
 }
 
-const TIER_LABEL: Record<string, string> = {
-  official: '官方/机构',
-  academic: '学术',
-  media: '媒体',
-  other: '其他'
+const DOMAIN_STATUS_LABELS: Record<string, string> = {
+  ok: '已返回',
+  empty: '无结果',
+  failed: '失败',
+  skipped: '未检索'
+}
+
+const showAllPoints = ref(false)
+
+const visiblePoints = computed(() =>
+  card.value
+    ? showAllPoints.value
+      ? card.value.points
+      : card.value.points.slice(0, 5)
+    : []
+)
+
+const hiddenCount = computed(() => Math.max(0, (card.value?.points.length ?? 0) - 5))
+
+const pointsCopyText = computed(() =>
+  (card.value?.points ?? [])
+    .map((point) => `${point.summary}\n${point.sourceName} ${point.url}`)
+    .join('\n\n')
+)
+
+const nextStepsText = computed(() =>
+  (card.value?.nextSteps ?? []).map((link) => `${link.label} ${link.url}`).join('\n')
+)
+
+function pointsByIds(ids: string[]) {
+  return (card.value?.points ?? []).filter((point) => ids.includes(point.id))
 }
 
 function formatTime(value: string): string {
@@ -34,7 +75,7 @@ function formatTime(value: string): string {
     <header class="diagnose__head">
       <h1>信息可信度诊断</h1>
       <p>
-        贴一条消息，goodnews 会拆出实体与原子陈述、检索可追溯来源，给出问题标签与待核实线索。不做真假二元判断，结论保留“需人工确认”。
+        贴一条消息，goodnews 会拆出实体与原子陈述、并行检索国内外来源，输出“谁说了什么”的观点卡片。不做真假二元判断，结论保留“需人工确认”。
       </p>
     </header>
 
@@ -46,7 +87,7 @@ function formatTime(value: string): string {
             <textarea
               v-model="text"
               rows="5"
-              placeholder="粘贴一条消息，例如：近日，某机构宣布……"
+              placeholder="粘贴一条消息，例如：特朗普有说过不支持乌克兰吗？"
             />
           </label>
 
@@ -60,7 +101,7 @@ function formatTime(value: string): string {
               {{ loading ? '诊断中…' : '开始诊断' }}
             </button>
             <span v-if="loading" class="diagnose__hint">
-              正在抽取实体、检索来源并生成诊断卡，通常 3–10 秒
+              正在抽取实体、并行检索多个域并生成观点卡片，通常 8–20 秒
             </span>
           </div>
         </form>
@@ -82,6 +123,30 @@ function formatTime(value: string): string {
             <span v-if="card.needsHumanReview" class="card__review">需人工确认</span>
           </header>
 
+          <p class="understanding">{{ card.understanding }}</p>
+
+          <div class="domains">
+            <span
+              v-for="domain in card.domains"
+              :key="domain.key"
+              class="domain"
+              :class="`is-${domain.status}`"
+            >
+              {{ domain.label }}
+              <em>
+                {{
+                  domain.status === 'ok'
+                    ? `${domain.resultCount} 条`
+                    : DOMAIN_STATUS_LABELS[domain.status]
+                }}
+              </em>
+            </span>
+          </div>
+
+          <p v-if="card.uncoveredDomains.length > 0" class="uncovered">
+            未覆盖：{{ card.uncoveredDomains.join('；') }}
+          </p>
+
           <div class="card__tags">
             <div v-for="tag in card.tags" :key="tag" class="tag" :class="TAG_CLASS[tag]">
               <span>{{ DIAGNOSIS_TAG_LABELS[tag] }}</span>
@@ -99,63 +164,63 @@ function formatTime(value: string): string {
             </div>
           </div>
 
-          <section class="block">
-            <h3>抽取到的实体</h3>
-            <p v-if="card.entities.length === 0" class="muted">未抽取到实体</p>
-            <div class="chips">
-              <span v-for="entity in card.entities" :key="entity.id" class="chip">
-                {{ entity.name }}
-              </span>
+          <section v-if="card.contradictions.length > 0" class="block">
+            <h3>矛盾观点（并列，不裁决）</h3>
+            <div class="columns">
+              <div v-for="group in card.contradictions" :key="group.label" class="column">
+                <h4>{{ group.label }}</h4>
+                <PointCard
+                  v-for="point in pointsByIds(group.pointIds)"
+                  :key="point.id"
+                  :point="point"
+                  :feedback="pointFeedback[point.id]"
+                  @feedback="(verdict) => ratePoint(point.id, verdict)"
+                />
+              </div>
             </div>
           </section>
 
-          <section class="block">
-            <h3>原子陈述</h3>
-            <ol class="claims">
-              <li v-for="claim in card.claims" :key="claim.id">{{ claim.text }}</li>
-            </ol>
+          <section v-else class="block">
+            <div class="block__head">
+              <h3>观点卡片（{{ card.points.length }}）</h3>
+              <CopyButton :text="pointsCopyText" label="复制观点" />
+            </div>
+
+            <p v-if="card.points.length === 0" class="muted">未检索到可展示的观点。</p>
+
+            <PointCard
+              v-for="point in visiblePoints"
+              :key="point.id"
+              :point="point"
+              :feedback="pointFeedback[point.id]"
+              @feedback="(verdict) => ratePoint(point.id, verdict)"
+            />
+
+            <button
+              v-if="hiddenCount > 0 && !showAllPoints"
+              type="button"
+              class="more-btn"
+              @click="showAllPoints = true"
+            >
+              查看更多 {{ hiddenCount }} 条
+            </button>
           </section>
 
-          <section class="block">
-            <h3>来源证据（{{ card.evidence.length }}）</h3>
-            <p v-if="card.evidence.length === 0" class="muted">
-              未检索到可追溯的一手来源，请使用下方检索入口人工核对。
-            </p>
-
-            <details v-for="item in card.evidence" :key="item.id" class="evidence">
-              <summary>
-                <span class="evidence__tier">{{ TIER_LABEL[item.sourceTier] }}</span>
-                <span class="evidence__source">{{ item.sourceName }}</span>
-                <span class="evidence__title">{{ item.title }}</span>
-                <span v-if="item.publishedAt" class="evidence__time">
-                  {{ formatTime(item.publishedAt) }}
-                </span>
-              </summary>
-              <p class="evidence__excerpt">
-                {{ item.excerpt || '该来源未提供可摘录段落' }}
-              </p>
-              <div class="evidence__actions">
-                <CopyButton :text="item.excerpt" label="复制摘录" />
-                <a :href="item.url" target="_blank" rel="noopener noreferrer">打开原文</a>
-              </div>
-            </details>
+          <section v-if="card.notFound.length > 0" class="block">
+            <h3>未找到的部分</h3>
+            <ul class="steps">
+              <li v-for="item in card.notFound" :key="item">{{ item }}</li>
+            </ul>
           </section>
 
           <section class="block">
             <div class="block__head">
               <h3>待核实线索</h3>
-              <CopyButton :text="card.nextSteps.join('\n')" label="复制线索" />
+              <CopyButton :text="nextStepsText" label="复制线索" />
             </div>
-            <ul class="steps">
-              <li v-for="step in card.nextSteps" :key="step">{{ step }}</li>
-            </ul>
-          </section>
-
-          <section v-if="card.searchLinks.length > 0" class="block">
-            <h3>官方检索入口</h3>
             <div class="links">
               <a
-                v-for="link in card.searchLinks"
+                v-for="link in card.nextSteps"
                 :key="link.url"
                 :href="link.url"
                 target="_blank"
@@ -166,15 +231,30 @@ function formatTime(value: string): string {
             </div>
           </section>
 
-          <details class="block detectors">
-            <summary>检测器状态</summary>
-            <ul>
-              <li v-for="detector in card.detectors" :key="detector.key">
-                <code>{{ detector.key }}</code> · {{ detector.status }} ·
-                {{ detector.durationMs }}ms
-                <span v-if="detector.message"> · {{ detector.message }}</span>
-              </li>
-            </ul>
+          <details class="block">
+            <summary class="folded__summary">检索摘要（实体、原子陈述、检测器）</summary>
+            <div class="folded">
+              <p class="folded__label">实体</p>
+              <div class="chips">
+                <span v-for="entity in card.entities" :key="entity.id" class="chip">
+                  {{ entity.name }}
+                </span>
+              </div>
+
+              <p class="folded__label">原子陈述</p>
+              <ol class="claims">
+                <li v-for="claim in card.claims" :key="claim.id">{{ claim.text }}</li>
+              </ol>
+
+              <p class="folded__label">检测器状态</p>
+              <ul class="detectors-list">
+                <li v-for="detector in card.detectors" :key="detector.key">
+                  <code>{{ detector.key }}</code> · {{ detector.status }} ·
+                  {{ detector.durationMs }}ms
+                  <span v-if="detector.message"> · {{ detector.message }}</span>
+                </li>
+              </ul>
+            </div>
           </details>
         </article>
       </div>
@@ -329,24 +409,6 @@ function formatTime(value: string): string {
   gap: 8px;
 }
 
-.evidence__actions {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.block__head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin-bottom: 8px;
-}
-
-.block__head h3 {
-  margin: 0;
-}
-
 .card__review {
   flex: none;
   padding: 3px 9px;
@@ -355,6 +417,60 @@ function formatTime(value: string): string {
   color: #9a5b14;
   font-size: 11px;
   white-space: nowrap;
+}
+
+.understanding {
+  margin: 0 0 10px;
+  padding: 10px 12px;
+  border-radius: var(--os-radius-sm);
+  background: var(--os-bg-subtle);
+  color: var(--os-text-2);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.domains {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.domain {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--os-bg-subtle);
+  color: var(--os-text-3);
+  font-size: 11px;
+}
+
+.domain em {
+  margin-left: 4px;
+  font-style: normal;
+  color: var(--os-text-4);
+}
+
+.domain.is-ok {
+  background: #e4f3e8;
+  color: #2f6b3a;
+}
+
+.domain.is-empty,
+.domain.is-skipped {
+  background: #f8ecd7;
+  color: #9a5b14;
+}
+
+.domain.is-failed {
+  background: #f6e3de;
+  color: #b8422d;
+}
+
+.uncovered {
+  margin: 0 0 12px;
+  color: var(--os-text-4);
+  font-size: 11.5px;
+  line-height: 1.6;
 }
 
 .card__tags {
@@ -424,6 +540,18 @@ function formatTime(value: string): string {
   color: var(--os-text-2);
 }
 
+.block__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.block__head h3 {
+  margin: 0;
+}
+
 .muted {
   margin: 0;
   color: var(--os-text-4);
@@ -453,67 +581,6 @@ function formatTime(value: string): string {
   line-height: 1.8;
 }
 
-.evidence {
-  margin-bottom: 8px;
-  padding: 10px 12px;
-  border: 1px solid var(--os-border-soft);
-  border-radius: var(--os-radius-sm);
-  background: #fffdf8;
-}
-
-.evidence summary {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 8px;
-  cursor: pointer;
-  font-size: 13px;
-  color: var(--os-text);
-}
-
-.evidence__tier {
-  flex: none;
-  padding: 1px 7px;
-  border-radius: 999px;
-  background: var(--gn-accent-soft);
-  color: var(--os-primary);
-  font-size: 11px;
-}
-
-.evidence__source {
-  color: var(--os-text-2);
-  font-size: 12px;
-}
-
-.evidence__title {
-  flex: 1;
-  min-width: 0;
-}
-
-.evidence__time {
-  color: var(--os-text-4);
-  font-size: 11px;
-}
-
-.evidence__excerpt {
-  margin: 8px 0;
-  color: var(--os-text-2);
-  font-size: 12.5px;
-  line-height: 1.7;
-}
-
-.evidence a,
-.links a {
-  color: var(--os-primary);
-  font-size: 12px;
-  text-decoration: none;
-}
-
-.evidence a:hover,
-.links a:hover {
-  text-decoration: underline;
-}
-
 .steps {
   margin: 0;
   padding-left: 20px;
@@ -528,21 +595,60 @@ function formatTime(value: string): string {
   gap: 12px;
 }
 
-.detectors summary {
+.links a {
+  color: var(--os-primary);
+  font-size: 12px;
+  text-decoration: none;
+}
+
+.links a:hover {
+  text-decoration: underline;
+}
+
+.columns {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.column h4 {
+  margin: 0 0 8px;
+  font-size: 12px;
+  color: var(--os-text-2);
+}
+
+.more-btn {
+  margin-top: 10px;
+  padding: 6px 12px;
+  border: 1px solid var(--os-border);
+  border-radius: var(--os-radius-sm);
+  background: transparent;
+  color: var(--os-text-3);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.folded__summary {
   cursor: pointer;
   font-size: 12px;
   color: var(--os-text-3);
 }
 
-.detectors ul {
-  margin: 8px 0 0;
+.folded__label {
+  margin: 12px 0 6px;
+  font-size: 12px;
+  color: var(--os-text-4);
+}
+
+.detectors-list {
+  margin: 0;
   padding-left: 18px;
   color: var(--os-text-3);
   font-size: 12px;
   line-height: 1.7;
 }
 
-.detectors code {
+.detectors-list code {
   color: var(--os-text-2);
 }
 
@@ -600,6 +706,12 @@ function formatTime(value: string): string {
 
   .diagnose__history {
     width: 100%;
+  }
+}
+
+@media (max-width: 720px) {
+  .columns {
+    grid-template-columns: 1fr;
   }
 }
 </style>

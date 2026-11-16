@@ -287,6 +287,7 @@ export type DiagnosisTag =
   | 'stale_content'
   | 'ai_generated'
   | 'misleading_image'
+  | 'speech_attribution'
   | 'unverified'
   | 'no_issue_found'
 
@@ -325,16 +326,67 @@ export type DiagnosisSearchLink = {
   url: string
 }
 
+export type DiagnosisEntityProfile = {
+  language: 'zh' | 'en' | 'mixed'
+  region: 'domestic' | 'international' | 'mixed'
+  questionType: 'statement' | 'verification' | 'timeline' | 'price' | 'other'
+  timeHint: string | null
+  speechType: string | null
+  occasion: string | null
+  englishQuery: string | null
+}
+
+export type DiagnosisDomainStatus = {
+  key: string
+  label: string
+  status: 'ok' | 'empty' | 'failed' | 'skipped'
+  resultCount: number
+  durationMs: number
+  message: string | null
+}
+
+export type DiagnosisSourceIdentity =
+  | 'primary'
+  | 'wire'
+  | 'official_response'
+  | 'fact_check'
+  | 'media'
+  | 'personal'
+
+export type DiagnosisPoint = {
+  id: string
+  summary: string
+  sourceIdentity: DiagnosisSourceIdentity
+  sourceName: string
+  url: string
+  publishedAt: string | null
+  relation: 'supports' | 'refutes' | 'context' | 'unknown'
+  stance: 'claim_a' | 'claim_b' | null
+  excerpt: string
+}
+
+export type DiagnosisContradiction = {
+  label: string
+  pointIds: string[]
+}
+
 export type DiagnosisCard = {
   id: string
   inputText: string
   imageUrls: string[]
+  understanding: string
+  entityProfile: DiagnosisEntityProfile
   headline: string
   tags: DiagnosisTag[]
   entities: DiagnosisEntity[]
   claims: DiagnosisClaim[]
   evidence: DiagnosisEvidence[]
-  nextSteps: string[]
+  points: DiagnosisPoint[]
+  contradictions: DiagnosisContradiction[]
+  notFound: string[]
+  domains: DiagnosisDomainStatus[]
+  uncoveredDomains: string[]
+  nextSteps: DiagnosisSearchLink[]
   searchLinks: DiagnosisSearchLink[]
   detectors: DiagnosisDetector[]
   needsHumanReview: boolean
@@ -342,12 +394,40 @@ export type DiagnosisCard = {
 }
 
 export const DIAGNOSIS_TAG_LABELS: Record<DiagnosisTag, string> = {
-  context_omission: '春秋笔法',
+  context_omission: '语境缺失',
   stale_content: '过时消息',
   ai_generated: 'AI 生成',
   misleading_image: '配图误导',
+  speech_attribution: '言论归属',
   unverified: '未找到一手来源',
   no_issue_found: '未见明显问题'
+}
+
+export const DIAGNOSIS_IDENTITY_LABELS: Record<DiagnosisSourceIdentity, string> = {
+  primary: '一手文件',
+  wire: '国际通讯社',
+  official_response: '官方回应',
+  fact_check: '事实核查机构',
+  media: '一般媒体',
+  personal: '个人观点'
+}
+
+export const DIAGNOSIS_QUESTION_LABELS: Record<
+  DiagnosisEntityProfile['questionType'],
+  string
+> = {
+  statement: '言论核查',
+  verification: '真假核查',
+  timeline: '时间线',
+  price: '价格核实',
+  other: '综合核实'
+}
+
+export const DIAGNOSIS_RELATION_LABELS: Record<DiagnosisPoint['relation'], string> = {
+  supports: '支持',
+  refutes: '反驳',
+  context: '补充语境',
+  unknown: '待判断'
 }
 
 export function createDiagnosis(input: {
@@ -370,7 +450,7 @@ export function getDiagnosis(id: string): Promise<DiagnosisCard> {
 
 export function submitDiagnosisFeedback(
   id: string,
-  input: { tag: DiagnosisTag; verdict: 'confirmed' | 'false_positive' }
+  input: { tag: DiagnosisTag; verdict: 'confirmed' | 'false_positive'; pointId?: string }
 ): Promise<{ id: string; saved: boolean }> {
   return apiFetch(`/diagnoses/${id}/feedback`, {
     method: 'POST',

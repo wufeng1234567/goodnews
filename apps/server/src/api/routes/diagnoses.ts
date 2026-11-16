@@ -14,11 +14,13 @@ const feedbackSchema = z.object({
     'stale_content',
     'ai_generated',
     'misleading_image',
+    'speech_attribution',
     'unverified',
     'no_issue_found'
   ]),
   verdict: z.enum(['confirmed', 'false_positive']),
-  note: z.string().max(500).optional()
+  note: z.string().max(500).optional(),
+  pointId: z.string().uuid().optional()
 })
 
 export async function diagnosisRoutes(
@@ -50,6 +52,7 @@ export async function diagnosisRoutes(
       tag: input.tag,
       verdict: input.verdict,
       ...(input.note ? { note: input.note } : {}),
+      ...(input.pointId ? { pointId: input.pointId } : {}),
       createdAt: new Date().toISOString()
     })
     return { id, saved: true }

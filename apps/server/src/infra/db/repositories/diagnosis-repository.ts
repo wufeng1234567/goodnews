@@ -133,12 +133,13 @@ export class DiagnosisRepository {
     tag: DiagnosisTag
     verdict: 'confirmed' | 'false_positive'
     note?: string
+    pointId?: string
     createdAt: string
   }): void {
     this.db
       .prepare(
-        `INSERT INTO diagnosis_feedback (id, diagnosis_id, tag, verdict, note, created_at)
-         VALUES (@id, @diagnosisId, @tag, @verdict, @note, @createdAt)`
+        `INSERT INTO diagnosis_feedback (id, diagnosis_id, tag, verdict, note, point_id, created_at)
+         VALUES (@id, @diagnosisId, @tag, @verdict, @note, @pointId, @createdAt)`
       )
       .run({
         id: randomUUID(),
@@ -146,6 +147,7 @@ export class DiagnosisRepository {
         tag: input.tag,
         verdict: input.verdict,
         note: input.note ?? null,
+        pointId: input.pointId ?? null,
         createdAt: input.createdAt
       })
   }

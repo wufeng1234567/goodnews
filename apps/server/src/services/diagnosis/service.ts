@@ -3,6 +3,7 @@ import type {
   CreateDiagnosisRequest,
   DiagnosisCard,
   DiagnosisDetector,
+  DiagnosisEntityProfile,
   DiagnosisEvidence,
   DiagnosisTag
 } from '@goodnews/contracts'
@@ -10,11 +11,15 @@ import type { DiagnosisRepository } from '../../infra/db/repositories/diagnosis-
 import type { LlmClient } from '../llm/client.js'
 import type { ModelConfigService } from '../model-config/service.js'
 import { fallbackParse, parseInput } from './parser.js'
-import { buildManualSearchLinks, fetchExcerpt, searchPrimarySources, type SearchHit } from './search.js'
+import { inferEntityProfile } from './profile.js'
+import { runDefaultDomains, toDomainStatuses, uncoveredDomains, type DomainRun } from './domains.js'
+import { buildNextSteps, buildNotFound, buildPoints, buildUnderstanding } from './points.js'
+import { fetchExcerpt } from './search.js'
 
 const PARSE_TIMEOUT_MS = 20_000
-const SEARCH_TIMEOUT_MS = 25_000
+const SEARCH_TIMEOUT_MS = 60_000
 const EXCERPT_TIMEOUT_MS = 8_000
+const POINTS_TIMEOUT_MS = 20_000
 
 async function withTimeout<T>(
   run: (signal: AbortSignal) => Promise<T>,
@@ -30,16 +35,52 @@ async function withTimeout<T>(
   }
 }
 
-function buildTags(text: string, evidence: DiagnosisEvidence[], now: Date): DiagnosisTag[] {
-  const tags: DiagnosisTag[] = []
-  const official = evidence.filter((item) => item.sourceTier === 'official')
+function buildZhQuery(
+  parsed: { entities: Array<{ name: string; type: string }>; claims: Array<{ text: string }> },
+  profile: DiagnosisEntityProfile
+): string {
+  const core = parsed.entities
+    .filter((entity) => entity.type !== 'time')
+    .map((entity) => entity.name)
+    .slice(0, 4)
 
-  if (evidence.length === 0 || official.length === 0) tags.push('unverified')
-  else tags.push('no_issue_found')
+  const intent: Record<string, string> = {
+    statement: '原话 视频 文字稿',
+    verification: '官方 通报 辟谣',
+    timeline: '官方 日程',
+    price: '官网 价格'
+  }
+
+  return (
+    [...core, intent[profile.questionType] ?? ''].filter(Boolean).join(' ') ||
+    parsed.claims[0]?.text.slice(0, 60) ||
+    ''
+  )
+}
+
+function buildTags(
+  text: string,
+  points: Array<{ sourceIdentity: string; publishedAt: string | null }>,
+  profile: DiagnosisEntityProfile,
+  runs: DomainRun[],
+  now: Date
+): DiagnosisTag[] {
+  const tags: DiagnosisTag[] = []
+  const hasAny = points.length > 0
+  const hasPrimary = points.some(
+    (point) => point.sourceIdentity === 'primary' || point.sourceIdentity === 'official_response'
+  )
+  const youtube = runs.find((run) => run.key === 'youtube')
+
+  if (!hasAny) tags.push('unverified')
+  if (profile.questionType === 'statement' && (!youtube || youtube.status !== 'ok')) {
+    tags.push('speech_attribution')
+  }
+  if (hasAny && hasPrimary) tags.push('no_issue_found')
 
   if (/近日|今天|刚刚|本周|昨日|昨天/.test(text)) {
-    const dates = evidence
-      .map((item) => item.publishedAt)
+    const dates = points
+      .map((point) => point.publishedAt)
       .filter((value): value is string => Boolean(value))
       .map((value) => new Date(value))
       .filter((date) => !Number.isNaN(date.getTime()))
@@ -51,28 +92,26 @@ function buildTags(text: string, evidence: DiagnosisEvidence[], now: Date): Diag
     }
   }
 
-  return tags
+  return [...new Set(tags)]
 }
 
-function buildHeadline(evidence: DiagnosisEvidence[], officialCount: number): string {
-  if (evidence.length === 0) return '未检索到可追溯来源，需人工确认'
-  if (officialCount > 0) {
-    return `找到 ${evidence.length} 条来源，其中 ${officialCount} 条来自官方/机构站点，仍需核对原文语境`
+function buildHeadline(
+  points: Array<{ sourceIdentity: string }>,
+  contradictions: Array<unknown>
+): string {
+  if (points.length === 0) return '未检索到可追溯来源，需人工确认'
+  if (contradictions.length > 0) {
+    return `找到 ${points.length} 条观点，存在相互矛盾的说法，需人工判断`
   }
-  return `找到 ${evidence.length} 条来源，但未见官方一手来源，建议继续核实`
-}
 
-function buildNextSteps(evidence: DiagnosisEvidence[]): string[] {
-  const steps: string[] = []
-  const hasOfficial = evidence.some((item) => item.sourceTier === 'official')
+  const primary = points.filter(
+    (point) => point.sourceIdentity === 'primary' || point.sourceIdentity === 'official_response'
+  ).length
 
-  if (!hasOfficial) {
-    steps.push('打开下方检索入口，在 gov.cn / 人民网站内搜索关键实体')
+  if (primary > 0) {
+    return `找到 ${points.length} 条观点，其中 ${primary} 条来自一手/官方来源，仍需核对原文`
   }
-  steps.push('打开官方原文，核对发布时间、数字与上下文是否被截取')
-  steps.push('对图片做反向搜索，确认最早出现时间与原始出处')
-  steps.push('证据不足时不要转发，等待官方通报或权威媒体核实')
-  return steps
+  return `找到 ${points.length} 条观点，但未见一手来源，建议继续核实`
 }
 
 export class DiagnosisService {
@@ -117,33 +156,35 @@ export class DiagnosisService {
       message: parseMessage
     })
 
-    const searchStarted = Date.now()
-    let hits: SearchHit[] = []
-    let searchStatus: DiagnosisDetector['status'] = 'skipped'
-    let searchMessage: string | null = null
-    let searchProvider = 'none'
+    const profile = inferEntityProfile(text, parsed.entities)
     const config = this.modelConfig.resolve()
+    const searchStarted = Date.now()
+    let runs: DomainRun[] = []
+    let searchStatus: DiagnosisDetector['status'] = 'failed'
+    let searchMessage: string | null = null
 
     try {
-      const result = await withTimeout(
-        (signal) => searchPrimarySources(parsed, signal, config),
+      runs = await withTimeout(
+        (signal) => runDefaultDomains(buildZhQuery(parsed, profile), profile, config, signal),
         SEARCH_TIMEOUT_MS,
-        '原始出处检索'
+        '多域检索'
       )
-      hits = result.hits
-      searchStatus = result.degraded ? 'degraded' : 'ok'
-      searchMessage = result.message
-      searchProvider = result.provider
+      const okCount = runs.filter((run) => run.status === 'ok').length
+      searchStatus = okCount > 0 ? 'ok' : 'degraded'
+      searchMessage = `已检索 ${runs.length} 域，成功 ${okCount} 域`
     } catch (error) {
       searchStatus = 'failed'
-      searchMessage = error instanceof Error ? error.message : '原始出处检索失败'
+      searchMessage = error instanceof Error ? error.message : '多域检索失败'
     }
+
+    const domains = toDomainStatuses(runs)
+    const uncovered = uncoveredDomains(runs)
 
     detectors.push({
       key: 'source_retrieval',
       status: searchStatus,
       durationMs: Date.now() - searchStarted,
-      message: [`provider=${searchProvider}`, searchMessage].filter(Boolean).join(' · ') || null
+      message: searchMessage
     })
 
     const keywords = parsed.entities
@@ -155,33 +196,56 @@ export class DiagnosisService {
       keywords.push(parsed.claims[0].text.slice(0, 30))
     }
 
-    const searchLinks = buildManualSearchLinks(keywords)
+    const deduped = new Map<string, (typeof runs)[number]['hits'][number]>()
+    for (const run of runs) {
+      for (const hit of run.hits) {
+        if (!deduped.has(hit.url)) deduped.set(hit.url, hit)
+      }
+    }
+    const uniqueHits = [...deduped.values()].slice(0, 10)
 
-    const excerptResults = await Promise.all(
-      hits.slice(0, 6).map(async (hit) => {
+    const enrichedHits = await Promise.all(
+      uniqueHits.map(async (hit, index) => {
+        if (index >= 6) return hit
         const detail = await withTimeout(
           (signal) => fetchExcerpt(hit.url, keywords, signal, config),
           EXCERPT_TIMEOUT_MS,
           '正文抓取'
         ).catch(() => null)
-        return { hit, detail }
+
+        return detail
+          ? { ...hit, snippet: detail.excerpt, publishedAt: detail.publishedAt ?? hit.publishedAt }
+          : hit
       })
     )
 
-    const evidence: DiagnosisEvidence[] = excerptResults.map(({ hit, detail }) => ({
-      id: randomUUID(),
+    const { points, contradictions } = await withTimeout(
+      (signal) => buildPoints(enrichedHits, text, this.llm, signal),
+      POINTS_TIMEOUT_MS,
+      '观点生成'
+    )
+
+    const evidence: DiagnosisEvidence[] = points.map((point) => ({
+      id: point.id,
       claimId: parsed.claims[0]?.id ?? null,
-      sourceName: hit.sourceName,
-      url: hit.url,
-      title: hit.title,
-      publishedAt: detail?.publishedAt ?? hit.publishedAt ?? null,
-      excerpt: detail?.excerpt ?? hit.snippet,
-      relation: 'context',
-      sourceTier: hit.sourceTier
+      sourceName: point.sourceName,
+      url: point.url,
+      title: point.summary,
+      publishedAt: point.publishedAt,
+      excerpt: point.excerpt,
+      relation: point.relation,
+      sourceTier:
+        point.sourceIdentity === 'primary' || point.sourceIdentity === 'official_response'
+          ? 'official'
+          : point.sourceIdentity === 'fact_check' || point.sourceIdentity === 'wire'
+            ? 'media'
+            : 'other'
     }))
 
-    const officialCount = evidence.filter((item) => item.sourceTier === 'official').length
-    const tags = buildTags(text, evidence, now)
+    const tags = buildTags(text, points, profile, runs, now)
+    const understanding = buildUnderstanding(parsed.entities, profile)
+    const notFound = buildNotFound(runs, profile)
+    const nextSteps = buildNextSteps(text, parsed.entities, profile)
 
     detectors.push({
       key: 'image_reverse',
@@ -203,13 +267,20 @@ export class DiagnosisService {
       id: randomUUID(),
       inputText: text,
       imageUrls,
-      headline: buildHeadline(evidence, officialCount),
+      understanding,
+      entityProfile: profile,
+      headline: buildHeadline(points, contradictions),
       tags,
       entities: parsed.entities,
       claims: parsed.claims,
       evidence,
-      nextSteps: buildNextSteps(evidence),
-      searchLinks,
+      points,
+      contradictions,
+      notFound,
+      domains,
+      uncoveredDomains: uncovered,
+      nextSteps,
+      searchLinks: nextSteps,
       detectors,
       needsHumanReview: true,
       createdAt

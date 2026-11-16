@@ -15,6 +15,7 @@ export function useDiagnosis() {
   const card = ref<DiagnosisCard | null>(null)
   const history = ref<DiagnosisCard[]>([])
   const feedback = ref<Record<string, 'confirmed' | 'false_positive'>>({})
+  const pointFeedback = ref<Record<string, 'confirmed' | 'false_positive'>>({})
 
   async function loadHistory() {
     try {
@@ -33,6 +34,7 @@ export function useDiagnosis() {
     loading.value = true
     error.value = null
     feedback.value = {}
+    pointFeedback.value = {}
 
     const images = imageUrls.value
       .split(/\s+/)
@@ -63,11 +65,26 @@ export function useDiagnosis() {
     }
   }
 
+  async function ratePoint(pointId: string, verdict: 'confirmed' | 'false_positive') {
+    if (!card.value) return
+    try {
+      await submitDiagnosisFeedback(card.value.id, {
+        tag: card.value.tags[0] ?? 'unverified',
+        verdict,
+        pointId
+      })
+      pointFeedback.value = { ...pointFeedback.value, [pointId]: verdict }
+    } catch (cause) {
+      error.value = cause instanceof Error ? cause.message : '观点反馈失败'
+    }
+  }
+
   function open(item: DiagnosisCard) {
     card.value = item
     text.value = item.inputText
     imageUrls.value = item.imageUrls.join(' ')
     feedback.value = {}
+    pointFeedback.value = {}
     error.value = null
   }
 
@@ -81,8 +98,10 @@ export function useDiagnosis() {
     card,
     history,
     feedback,
+    pointFeedback,
     diagnose,
     rate,
+    ratePoint,
     open
   }
 }
