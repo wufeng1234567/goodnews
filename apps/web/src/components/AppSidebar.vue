@@ -12,6 +12,7 @@ const router = useRouter()
 const sessions = ref<AgentSession[]>([])
 const searchOpen = ref(false)
 const keyword = ref('')
+const activeSessionId = ref<string | null>(null)
 
 const navItems = [
   { name: 'collect', path: '/collect', label: '手动采集', icon: 'inbox' },
@@ -34,6 +35,7 @@ async function loadSessions() {
 }
 
 function newChat() {
+  activeSessionId.value = null
   if (route.name !== 'chat') void router.push('/')
   window.dispatchEvent(new CustomEvent('goodnews:new-chat'))
   emit('navigate')
@@ -45,6 +47,7 @@ function go(path: string) {
 }
 
 function openSession(id: string) {
+  activeSessionId.value = id
   void router.push('/')
   window.dispatchEvent(new CustomEvent('goodnews:switch-session', { detail: { id } }))
   emit('navigate')
@@ -159,7 +162,7 @@ onBeforeUnmount(() => {
             :key="item.id"
             type="button"
             class="sb-conv__item"
-            :class="{ 'is-active': route.name === 'chat' }"
+            :class="{ 'is-active': activeSessionId === item.id }"
             :title="item.title"
             @click="openSession(item.id)"
           >
