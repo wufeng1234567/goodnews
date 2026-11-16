@@ -391,13 +391,17 @@ onBeforeUnmount(() => {
   height: 38px;
   margin: 0 0 10px;
   padding: 0 12px;
+  box-sizing: border-box;
   flex-shrink: 0;
   border: 0.5px solid var(--os-border-strong);
-  border-radius: var(--os-radius);
+  border-radius: 12px;
   background: var(--gn-card);
   color: var(--os-text);
+  font-family: inherit;
   font-size: 14px;
   font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
   transition: background-color var(--ds-duration-fast) var(--ds-ease-in-out);
 }
 

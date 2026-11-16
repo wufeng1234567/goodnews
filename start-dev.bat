@@ -3,15 +3,15 @@ setlocal
 cd /d "%~dp0"
 
 echo ============================================================
-echo  goodnews 开发模式（热更新）
-echo   前端（HMR）   http://127.0.0.1:5173
-echo   后端（watch） http://127.0.0.1:3100
-echo   开发数据库    data-dev\goodnews.db（与生产隔离）
+echo  goodnews dev mode (hot reload)
+echo    web  (HMR)   http://127.0.0.1:5173
+echo    api  (watch) http://127.0.0.1:3100
+echo    database     data-dev\goodnews.db
 echo ============================================================
 echo.
 
 if not exist "node_modules" (
-  echo [goodnews] 首次运行，正在安装依赖...
+  echo [goodnews] installing dependencies...
   call pnpm install || goto :error
 )
 
@@ -30,12 +30,13 @@ timeout /t 3 >nul
 start "" http://127.0.0.1:5173
 
 echo.
-echo [goodnews] 两个窗口分别是 API 与前端。
-echo            改前端文件：浏览器自动更新（HMR，不用刷新）
-echo            改后端文件：tsx watch 自动重启
-echo            关闭窗口即停止；生产服务在 3000，互不影响。
+echo [goodnews] api window and web window are running.
+echo            edit web files   : browser updates automatically (HMR)
+echo            edit server files: tsx watch restarts the api
+echo            close the windows to stop; production stays on port 3000
+echo.
 goto :eof
 
 :error
-echo [goodnews] 启动失败，请查看上面的错误信息。
+echo [goodnews] failed to start. see errors above.
 pause
