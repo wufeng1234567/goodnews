@@ -17,11 +17,12 @@ export type Env = z.infer<typeof envSchema>
 
 /**
  * 读取 .env 到 process.env。
- * 已存在的环境变量优先（命令行 / CI 覆盖文件），与 Node `--env-file` 语义一致。
+ * - 默认从当前目录向上最多 4 层查找 `.env`（兼容在 apps/server 下启动 dev 的情况）；
+ * - 已存在的环境变量优先（命令行 / CI 覆盖文件），与 Node `--env-file` 语义一致。
  */
 export function loadDotEnv(file = '.env'): void {
-  const fullPath = resolve(process.cwd(), file)
-  if (!existsSync(fullPath)) return
+  const fullPath = file === '.env' ? findEnvFile(process.cwd()) : resolve(process.cwd(), file)
+  if (!fullPath || !existsSync(fullPath)) return
 
   const content = readFileSync(fullPath, 'utf8')
   for (const line of content.split(/\r?\n/)) {
@@ -41,6 +42,18 @@ export function loadDotEnv(file = '.env'): void {
 
     if (process.env[key] === undefined) process.env[key] = value
   }
+}
+
+function findEnvFile(start: string): string | null {
+  let dir = start
+  for (let depth = 0; depth < 4; depth += 1) {
+    const candidate = resolve(dir, '.env')
+    if (existsSync(candidate)) return candidate
+    const parent = resolve(dir, '..')
+    if (parent === dir) break
+    dir = parent
+  }
+  return null
 }
 
 export function loadEnv(source: NodeJS.ProcessEnv = process.env): Env {
