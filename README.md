@@ -7,8 +7,11 @@ goodnews 的 Node.js / TypeScript 重构版本。面向个人用户的信息获�
 
 ## 当前状态
 
-Phase 0（审计与方案）修订完成：已完成十二轮复核，第十二轮 1 项 P1 已修，
-等待第十三轮复核。确认后进入 Phase 1。过程记录见 [codearts_proof](codearts_proof/README.md)。
+Phase 0（审计与方案）已完成方案定稿：要素清单计分、SQLite + graphology 图谱替代、
+质量优先的依赖分级、后端规划（个人版，无认证/无用户管理）。
+等待最终复核后进入 Phase 1。过程记录见 [codearts_proof](codearts_proof/README.md)。
+
+详细后端设计见 [docs/backend-plan.md](docs/backend-plan.md)。
 
 ## 目标形态
 
