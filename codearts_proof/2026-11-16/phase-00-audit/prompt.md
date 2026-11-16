@@ -36,19 +36,19 @@
 
 ## 3. 后续阶段 Prompt 模块规划（版本化）
 
-| 文件 | 版本 | 职责 | 不做什么 |
-|------|------|------|----------|
-| `prompts/system.md` | v1 | 角色、边界、总规则 | 不放评价标准 |
-| `prompts/router.md` | v1 | 意图识别与工具路由 | 不放工具参数细节 |
-| `prompts/tools/collect_comments.md` | v1 | 评论采集参数与约束 | 不放评价标准 |
-| `prompts/tools/fetch_hot.md` | v1 | 热点参数与来源说明 | 不编造来源 |
-| `prompts/tools/evaluate_content.md` | v1 | 评价工具调用约定 | 标准引用 rubric |
-| `prompts/tools/export_report.md` | v1 | 导出格式与前置条件 | 不直接拼文件内容 |
-| `prompts/tools/history_query.md` | v1 | 历史筛选与回放 | 不改写历史 |
-| `prompts/tools/model_config.md` | v1 | 模型查看/修改 | 不回显完整 Key |
-| `prompts/evaluation/rubric.md` | v1 | 6 维评价标准（唯一来源） | 不被复制到其他 Prompt |
-| `prompts/report.md` | v1 | 报告结构规范 | 不判断真假 |
-| `prompts/safety.md` | v1 | 安全、拒答、隐私 | 不覆盖业务规则 |
+| 文件                                | 版本 | 职责                     | 不做什么              |
+| ----------------------------------- | ---- | ------------------------ | --------------------- |
+| `prompts/system.md`                 | v1   | 角色、边界、总规则       | 不放评价标准          |
+| `prompts/router.md`                 | v1   | 意图识别与工具路由       | 不放工具参数细节      |
+| `prompts/tools/collect_comments.md` | v1   | 评论采集参数与约束       | 不放评价标准          |
+| `prompts/tools/fetch_hot.md`        | v1   | 热点参数与来源说明       | 不编造来源            |
+| `prompts/tools/evaluate_content.md` | v1   | 评价工具调用约定         | 标准引用 rubric       |
+| `prompts/tools/export_report.md`    | v1   | 导出格式与前置条件       | 不直接拼文件内容      |
+| `prompts/tools/history_query.md`    | v1   | 历史筛选与回放           | 不改写历史            |
+| `prompts/tools/model_config.md`     | v1   | 模型查看/修改            | 不回显完整 Key        |
+| `prompts/evaluation/rubric.md`      | v1   | 6 维评价标准（唯一来源） | 不被复制到其他 Prompt |
+| `prompts/report.md`                 | v1   | 报告结构规范             | 不判断真假            |
+| `prompts/safety.md`                 | v1   | 安全、拒答、隐私         | 不覆盖业务规则        |
 
 运行期按需加载：system + safety 常驻，router 用于首轮意图，工具说明仅在
 规划到该工具时注入，rubric 仅在评价链中注入。

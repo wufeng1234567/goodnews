@@ -5,15 +5,15 @@
 
 ## 1. 环境事实
 
-| 项 | 实测 |
-|----|------|
-| 工作目录 | `D:\goodnews` |
-| 旧项目 | `D:\goodnews\goodnews_python`（含独立 `.git`，只读参考） |
-| 新项目 | `D:\goodnews\goodnews_ts` |
-| Node | v22.20.0 |
-| pnpm | 12.4.1 |
-| git | 2.52.0.windows.1 |
-| `goodnews_ts/.env` | **不存在**（Phase 5 推送前需补齐，Phase 0–4 不受影响） |
+| 项                 | 实测                                                     |
+| ------------------ | -------------------------------------------------------- |
+| 工作目录           | `D:\goodnews`                                            |
+| 旧项目             | `D:\goodnews\goodnews_python`（含独立 `.git`，只读参考） |
+| 新项目             | `D:\goodnews\goodnews_ts`                                |
+| Node               | v22.20.0                                                 |
+| pnpm               | 12.4.1                                                   |
+| git                | 2.52.0.windows.1                                         |
+| `goodnews_ts/.env` | **不存在**（Phase 5 推送前需补齐，Phase 0–4 不受影响）   |
 
 实际路径与需求描述一致，无需重新映射。
 
@@ -21,13 +21,13 @@
 
 为避免“行数”歧义，本文件所有规模数字统一按双值报告：**总行数（非空行数）**。
 
-| 范围 | 定义 | 总行 | 非空行 |
-|------|------|------|--------|
-| 后端业务代码 | `backend/app/**/*.py` | **7,316** | **6,356** |
+| 范围            | 定义                                                                             | 总行      | 非空行    |
+| --------------- | -------------------------------------------------------------------------------- | --------- | --------- |
+| 后端业务代码    | `backend/app/**/*.py`                                                            | **7,316** | **6,356** |
 | 后端全量 Python | `backend/**/*.py`，排除 `.venv/`、`__pycache__/`、`.pytest_cache/`、`*.egg-info` | **8,355** | **7,239** |
-| 前端组件 | `frontend/src/components/*.vue`，18 个文件 | **3,216** | **2,812** |
-| 前端页面 | `SocialView.vue` | **908** | **810** |
-| 前端页面 | `HomeView.vue` / `ExploreView.vue` | 413 / 276 | 356 / 235 |
+| 前端组件        | `frontend/src/components/*.vue`，18 个文件                                       | **3,216** | **2,812** |
+| 前端页面        | `SocialView.vue`                                                                 | **908**   | **810**   |
+| 前端页面        | `HomeView.vue` / `ExploreView.vue`                                               | 413 / 276 | 356 / 235 |
 
 统计命令：
 
@@ -76,31 +76,32 @@ goodnews_python/
 
 ### 4.1 FastAPI 路由清单（19 条，前缀 `/api/v1`）
 
-| # | 方法与路径 | 用途 |
-|---|-----------|------|
-| 1 | `GET /health` | 依赖健康、LLM 配置、图谱规模 |
-| 2 | `POST /factcheck` | 同步跑五节点链路 |
-| 3 | `GET /factcheck/history` | 最近核查记录 |
-| 4 | `GET /factcheck/{id}` | 单次核查结果 |
-| 5 | `POST /search` | 关键词新闻搜索 |
-| 6 | `GET /search/hot` | 热点新闻 |
-| 7 | `GET /social/platforms` | 平台能力 |
-| 8 | `GET /social/auth/status` | 三平台登录态 |
-| 9 | `POST /social/auth/login` | 打开浏览器登录 |
-| 10 | `POST /social/auth/logout` | 退出并删除登录态 |
-| 11 | `POST /social/auth/refresh` | 刷新 Cookie |
-| 12 | `POST /social/fetch` | 内容详情 + 评论预览 |
-| 13 | `POST /social/jobs` | 创建全量采集任务 |
-| 14 | `GET /social/jobs/{id}` | 任务状态 |
-| 15 | `GET /social/jobs/{id}/export` | 导出 xlsx/md/txt |
-| 16 | `GET /social/comments/replies` | B 站楼中楼 |
-| 17 | `GET /social/history` | 历史采集列表 |
-| 18 | `GET /social/history/{id}` | 历史快照 |
-| 19 | `GET /graph/stats` | 图谱规模 |
+| #   | 方法与路径                     | 用途                         |
+| --- | ------------------------------ | ---------------------------- |
+| 1   | `GET /health`                  | 依赖健康、LLM 配置、图谱规模 |
+| 2   | `POST /factcheck`              | 同步跑五节点链路             |
+| 3   | `GET /factcheck/history`       | 最近核查记录                 |
+| 4   | `GET /factcheck/{id}`          | 单次核查结果                 |
+| 5   | `POST /search`                 | 关键词新闻搜索               |
+| 6   | `GET /search/hot`              | 热点新闻                     |
+| 7   | `GET /social/platforms`        | 平台能力                     |
+| 8   | `GET /social/auth/status`      | 三平台登录态                 |
+| 9   | `POST /social/auth/login`      | 打开浏览器登录               |
+| 10  | `POST /social/auth/logout`     | 退出并删除登录态             |
+| 11  | `POST /social/auth/refresh`    | 刷新 Cookie                  |
+| 12  | `POST /social/fetch`           | 内容详情 + 评论预览          |
+| 13  | `POST /social/jobs`            | 创建全量采集任务             |
+| 14  | `GET /social/jobs/{id}`        | 任务状态                     |
+| 15  | `GET /social/jobs/{id}/export` | 导出 xlsx/md/txt             |
+| 16  | `GET /social/comments/replies` | B 站楼中楼                   |
+| 17  | `GET /social/history`          | 历史采集列表                 |
+| 18  | `GET /social/history/{id}`     | 历史快照                     |
+| 19  | `GET /graph/stats`             | 图谱规模                     |
 
 ### 4.2 请求契约（关键字段）
 
 `FactCheckRequest`
+
 - `input_type`: `auto | url | text`，默认 auto
 - `content`: 1–50,000 字符，strip 后不可为空
 - `language`: 默认 `zh`，≤16
@@ -108,19 +109,23 @@ goodnews_python/
 - `input_type=url` 时必须 http/https 且含 hostname
 
 `SocialFetchRequest`
+
 - `url`: 5–2,000；从分享文案中用正则抽取第一个 URL，去掉尾部中英文标点
 - `max_comments`: 默认 30，0–100,000（0 = 全量，后台任务用）
 - `include_replies`: 默认 true
 
 `SocialJobCreateRequest`
+
 - 同 url 规则；`max_comments` 默认 0（0 = 全量，受服务端上限约束）
 
 `SocialComment`
+
 - `id`、`content_id`、`text` 必填
 - `parent_id` 可空；`like_count` / `reply_count` 默认 0
 - `replies` 递归（楼中楼）
 
 `SocialJobStatus`
+
 - `state`: `queued | running | completed | failed | cancelled`
 - `progress`: 0–100
 - `max_comments` / `total_fetched` / `record_id` / `error` / 三个时间戳
@@ -128,10 +133,12 @@ goodnews_python/
 ### 4.3 响应契约（关键字段）
 
 `FactCheckResponse` = `VerdictResult` + 元数据
+
 - 裁决：`verdict`（4 值）、`confidence`（0–1）、`claims[]`、`evidence[]`、`graph_verification`、`reasoning`
 - 元数据：`id`、`input_type`、`source_url`、`article`、`trace[]`、`warnings[]`、`duration_ms`、`created_at`
 
 `SocialFetchResponse`
+
 - `id`、`platform`、`content`、`comments[]`、`fetched_at`
 - `total_comments_fetched`、`has_more`
 - `collection_method`: `public_api | browser_api`
@@ -140,35 +147,35 @@ goodnews_python/
 
 ### 4.4 导出字段
 
-| 格式 | 结构 |
-|------|------|
+| 格式 | 结构                                                                                                                                                                                    |
+| ---- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | xlsx | Sheet「内容信息」：字段/值两列（平台、标题、作者、原链接、发布时间、采集时间、评论数、简介、热度）；Sheet「评论」：序号、层级、父评论ID、评论ID、作者、评论内容、点赞、回复数、发布时间 |
-| md | 标题 → 平台/作者/原链接/发布/采集时间/评论数 → 热度数据 → 内容简介 → 评论树（`>` 表示层级） |
-| txt | 同构纯文本，缩进表示层级 |
+| md   | 标题 → 平台/作者/原链接/发布/采集时间/评论数 → 热度数据 → 内容简介 → 评论树（`>` 表示层级）                                                                                             |
+| txt  | 同构纯文本，缩进表示层级                                                                                                                                                                |
 
 三种格式均含**来源链接**与**采集时间**。
 
 ### 4.5 数据库表（PostgreSQL）
 
-| 表 | 关键字段 | 用途 |
-|----|----------|------|
-| `factcheck_records` | `id`、`input_type`、`input_preview`、`source_url`、`article_title`、`verdict`、`confidence`、`result JSONB`、`created_at` | 核查完整快照 |
-| `social_fetch_records` | `id`、`platform`、`content_id`、`url`、`title`、`author_name`、`comments_fetched`、`metrics JSONB`、`result JSONB`、`fetched_at` | 社媒采集快照 |
-| `social_fetch_jobs` | `id`、`platform`、`url`、`state`、`max_comments`、`total_fetched`、`progress`、`record_id`、`error`、`created_at`、`updated_at`、`finished_at` | 后台任务状态 |
+| 表                     | 关键字段                                                                                                                                       | 用途         |
+| ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- | ------------ |
+| `factcheck_records`    | `id`、`input_type`、`input_preview`、`source_url`、`article_title`、`verdict`、`confidence`、`result JSONB`、`created_at`                      | 核查完整快照 |
+| `social_fetch_records` | `id`、`platform`、`content_id`、`url`、`title`、`author_name`、`comments_fetched`、`metrics JSONB`、`result JSONB`、`fetched_at`               | 社媒采集快照 |
+| `social_fetch_jobs`    | `id`、`platform`、`url`、`state`、`max_comments`、`total_fetched`、`progress`、`record_id`、`error`、`created_at`、`updated_at`、`finished_at` | 后台任务状态 |
 
 ### 4.6 配置项清单（30+）
 
-| 分组 | 变量 |
-|------|------|
-| 应用 | `APP_NAME` `APP_ENV` `DEBUG` `API_PREFIX` `CORS_ORIGINS` |
-| PostgreSQL | `POSTGRES_*` `DATABASE_URL` `DATABASE_ENABLED` `DATABASE_ECHO` |
-| Redis | `REDIS_URL` `REDIS_ENABLED` `CACHE_TTL_SECONDS` |
-| Neo4j | `NEO4J_URI` `NEO4J_USER` `NEO4J_PASSWORD` `NEO4J_DATABASE` `NEO4J_ENABLED` |
-| LLM | `DEEPSEEK_API_KEY` `LLM_BASE_URL` `LLM_MODEL` `LLM_TIMEOUT_SECONDS` `LLM_MAX_RETRIES` `LLM_TEMPERATURE` `LLM_MAX_TOKENS` `LLM_JSON_REPAIR_ATTEMPTS` |
-| 核查 | `FACTCHECK_MAX_EVIDENCE_ROUNDS` `MAX_CLAIMS` `MAX_ARTICLE_CHARS` `MAX_FACTCHECK_INPUT_CHARS` `EVIDENCE_FETCH_TOP_N` |
-| 搜索 | `SEARCH_PROVIDER` `SEARCH_RESULT_LIMIT` `SEARCH_TIMEOUT_SECONDS` |
-| 爬虫 | `CRAWLER_TIMEOUT_SECONDS` `CRAWLER_PLAYWRIGHT_ENABLED` `PLAYWRIGHT_TIMEOUT_MS` `PLAYWRIGHT_BROWSER_CHANNEL` `ALLOW_PRIVATE_URLS` |
-| 社媒 | `SOCIAL_BROWSER_*` `SOCIAL_STATE_DIR` `SOCIAL_MAX_COMMENTS_DEFAULT` `SOCIAL_LOGIN_TIMEOUT_SECONDS` `SOCIAL_KEEPALIVE_HOURS` `SOCIAL_FULL_MAX_COMMENTS` `XHS_COOKIE` `DOUYIN_COOKIE` `BILIBILI_COOKIE` |
+| 分组       | 变量                                                                                                                                                                                                  |
+| ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 应用       | `APP_NAME` `APP_ENV` `DEBUG` `API_PREFIX` `CORS_ORIGINS`                                                                                                                                              |
+| PostgreSQL | `POSTGRES_*` `DATABASE_URL` `DATABASE_ENABLED` `DATABASE_ECHO`                                                                                                                                        |
+| Redis      | `REDIS_URL` `REDIS_ENABLED` `CACHE_TTL_SECONDS`                                                                                                                                                       |
+| Neo4j      | `NEO4J_URI` `NEO4J_USER` `NEO4J_PASSWORD` `NEO4J_DATABASE` `NEO4J_ENABLED`                                                                                                                            |
+| LLM        | `DEEPSEEK_API_KEY` `LLM_BASE_URL` `LLM_MODEL` `LLM_TIMEOUT_SECONDS` `LLM_MAX_RETRIES` `LLM_TEMPERATURE` `LLM_MAX_TOKENS` `LLM_JSON_REPAIR_ATTEMPTS`                                                   |
+| 核查       | `FACTCHECK_MAX_EVIDENCE_ROUNDS` `MAX_CLAIMS` `MAX_ARTICLE_CHARS` `MAX_FACTCHECK_INPUT_CHARS` `EVIDENCE_FETCH_TOP_N`                                                                                   |
+| 搜索       | `SEARCH_PROVIDER` `SEARCH_RESULT_LIMIT` `SEARCH_TIMEOUT_SECONDS`                                                                                                                                      |
+| 爬虫       | `CRAWLER_TIMEOUT_SECONDS` `CRAWLER_PLAYWRIGHT_ENABLED` `PLAYWRIGHT_TIMEOUT_MS` `PLAYWRIGHT_BROWSER_CHANNEL` `ALLOW_PRIVATE_URLS`                                                                      |
+| 社媒       | `SOCIAL_BROWSER_*` `SOCIAL_STATE_DIR` `SOCIAL_MAX_COMMENTS_DEFAULT` `SOCIAL_LOGIN_TIMEOUT_SECONDS` `SOCIAL_KEEPALIVE_HOURS` `SOCIAL_FULL_MAX_COMMENTS` `XHS_COOKIE` `DOUYIN_COOKIE` `BILIBILI_COOKIE` |
 
 ## 5. 旧项目关键行为（重构必须保留的语义）
 
@@ -186,66 +193,66 @@ goodnews_python/
 
 ### 5.2 旧护栏（6 条，含未记录的提前返回）
 
-| # | 条件 | 处置 | 阈值 |
-|---|------|------|------|
-| R1 | 无证据且图谱 insufficient | 整体降级 | confidence ≤ 0.25 |
-| R2 | 图谱存在矛盾且整体 true | 改 partial/false | confidence ≤ 0.75 |
-| R3 | 整体 true 但有未覆盖主张 | 改 partial | confidence ≤ 0.60 |
-| R4 | 图谱 insufficient | 置信度封顶 | ≤ 0.70 |
-| R5 | 主张缺少独立判断 | 补 insufficient | 0.0 |
-| R6 | 无 claims | 提前返回 insufficient | confidence ≤ 0.20 |
+| #   | 条件                      | 处置                  | 阈值              |
+| --- | ------------------------- | --------------------- | ----------------- |
+| R1  | 无证据且图谱 insufficient | 整体降级              | confidence ≤ 0.25 |
+| R2  | 图谱存在矛盾且整体 true   | 改 partial/false      | confidence ≤ 0.75 |
+| R3  | 整体 true 但有未覆盖主张  | 改 partial            | confidence ≤ 0.60 |
+| R4  | 图谱 insufficient         | 置信度封顶            | ≤ 0.70            |
+| R5  | 主张缺少独立判断          | 补 insufficient       | 0.0               |
+| R6  | 无 claims                 | 提前返回 insufficient | confidence ≤ 0.20 |
 
 > 编号与第 8 节一致（R1–R6），R0 为早期草稿编号，已废弃。
 
 ### 5.3 采集（修正版）
 
-| 平台 | 真实实现 | 能力边界 |
-|------|----------|----------|
-| Bilibili | `httpx` 直连公开 API；全量主评论 `mode=2` cursor；楼中楼 `/x/v2/reply/reply`；失败回退 WBI 签名 | 匿名可采；深翻页需 Cookie，易触发 `-412` |
-| 抖音 | 纯 HTTP，无浏览器；一级评论匿名（`a_bogus` 用占位 `"1"`，失败时用本地 JS 生成签名重试）；**详情**需 `websign` 签名 + 登录态；楼中楼需登录态 | 一级评论可匿名，详情/楼中楼受限 |
-| 小红书 | **Playwright 打开页面，拦截页面自身 XHR JSON**；滚动 14–500 次触发懒加载；`body.inner_text()` 仅用于识别登录墙 | 必须真实登录态；请求签名由页面 JS 生成 |
+| 平台     | 真实实现                                                                                                                                    | 能力边界                                 |
+| -------- | ------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------- |
+| Bilibili | `httpx` 直连公开 API；全量主评论 `mode=2` cursor；楼中楼 `/x/v2/reply/reply`；失败回退 WBI 签名                                             | 匿名可采；深翻页需 Cookie，易触发 `-412` |
+| 抖音     | 纯 HTTP，无浏览器；一级评论匿名（`a_bogus` 用占位 `"1"`，失败时用本地 JS 生成签名重试）；**详情**需 `websign` 签名 + 登录态；楼中楼需登录态 | 一级评论可匿名，详情/楼中楼受限          |
+| 小红书   | **Playwright 打开页面，拦截页面自身 XHR JSON**；滚动 14–500 次触发懒加载；`body.inner_text()` 仅用于识别登录墙                              | 必须真实登录态；请求签名由页面 JS 生成   |
 
 **表述纠正**：数据主体来自 XHR/JSON；DOM 仅用于登录墙判断与触发加载，不提取评论内容。网页正文提取另走 readability（旧版 trafilatura）。
 
 ## 6. 旧功能—新实现—保留/降级/删除
 
-| 旧功能 | 旧实现 | 新实现 | 处置 | 说明 |
-|--------|--------|--------|------|------|
-| HTTP 路由 | FastAPI + Pydantic v2 | Fastify 5 + zod | 保留 | `/api/v1` 对齐；`/factcheck` 兼容别名 |
-| 请求/响应契约 | Pydantic model | `packages/contracts` zod + `z.infer` | 保留 | 前后端同源 |
-| 核查编排 | LangGraph 五节点 | TS evaluation pipeline | 改造 | 改为 6 维评价，保留 trace |
-| 状态图回跳 | LangGraph 条件边 | 显式循环 + 轮次上限 | 保留语义 | 不引入图框架 |
-| **LLM 客户端** | `llm/client.py`：OpenAI SDK，chat / chat_json / chat_stream，JSON 修复 1 次，重试 2 次 | `services/llm/client.ts`：原生 fetch 调 OpenAI-compatible；zod 校验 + 1 次修复 + 2 次重试；流式 SSE | **保留** | 唯一 LLM 出口，业务层不直接 fetch |
-| **SSRF 防护** | `core/url_guard.py`：scheme 白名单 + 凭据拒绝 + DNS + 内网/回环阻断 | `services/net/guard.ts`：同规则 + 逐跳重定向校验 + 大小上限 | **保留并加强** | 所有用户 URL 与工具抓取前置校验 |
-| **配置项** | `core/config.py` 30+ 项 | `config/env.ts` + zod 校验 + SQLite 覆盖 | **保留** | env 为默认值，设置页可覆盖 |
-| 图谱校验 | Neo4j driver + Cypher（41 实体 / 30 关系） | SQLite 4 表 + graphology 查询层，默认关闭 | 替换 | 见 9.5：谓词基数、object_key、别名精确匹配 |
-| 关系库 | PostgreSQL + asyncpg | SQLite（better-sqlite3）+ migration + WAL | 替换 | 仓储接口隔离 |
-| 快照存储 | JSONB 整包 | 规范化表 + `snapshot_json` | 保留 | 历史可回放 |
-| 缓存 | Redis | 进程内 LRU | 替换 | 单进程足够 |
-| 向量检索 | pgvector 占位（未使用） | 删除；FTS5 trigram | 删除 | 不做语义去重 |
-| 正文抓取 | Scrapy + trafilatura | fetch + readability + linkedom | 降级 | 无浏览器；JS 站点明确报错 |
-| 新闻搜索 | Google/Bing RSS + Redis | 同源 RSS + LRU + fast-xml-parser | 保留 | 见 9.2 Google 链接解码 |
-| 社媒采集 | Python 适配器 + Playwright | TS collectors | 重写 | 见 9.1 能力矩阵 |
-| 平台登录态 | Playwright storage_state | SQLite 凭据表 + 手动导入 Cookie | 降级 | 加密存储；过期检测保留 |
-| 后台任务 | asyncio task + DB 状态 | job runner + DB 状态 + 幂等键 + 断点 | 保留 | 无 Celery |
-| 导出 | openpyxl | exceljs 流式 | 保留 | 3 格式 + 评价维度 |
-| 前端 | Vue3 + Element Plus | Vue3 + 自研 token 组件 | 改造 | 实测 42 处 `el-*`、12 种、10 个文件，替换成本可控 |
-| 登录/JWT | 无 | 无 | 保留 | 绑定 127.0.0.1 |
-| 历史记录 | PG 快照 | SQLite 快照 + 筛选 | 保留 | 平台/时间/关键词 |
-| UI 冒烟 | Playwright Python | 接口级冒烟 | 降级 | Phase 5 手动清单 |
+| 旧功能         | 旧实现                                                                                 | 新实现                                                                                              | 处置           | 说明                                              |
+| -------------- | -------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- | -------------- | ------------------------------------------------- |
+| HTTP 路由      | FastAPI + Pydantic v2                                                                  | Fastify 5 + zod                                                                                     | 保留           | `/api/v1` 对齐；`/factcheck` 兼容别名             |
+| 请求/响应契约  | Pydantic model                                                                         | `packages/contracts` zod + `z.infer`                                                                | 保留           | 前后端同源                                        |
+| 核查编排       | LangGraph 五节点                                                                       | TS evaluation pipeline                                                                              | 改造           | 改为 6 维评价，保留 trace                         |
+| 状态图回跳     | LangGraph 条件边                                                                       | 显式循环 + 轮次上限                                                                                 | 保留语义       | 不引入图框架                                      |
+| **LLM 客户端** | `llm/client.py`：OpenAI SDK，chat / chat_json / chat_stream，JSON 修复 1 次，重试 2 次 | `services/llm/client.ts`：原生 fetch 调 OpenAI-compatible；zod 校验 + 1 次修复 + 2 次重试；流式 SSE | **保留**       | 唯一 LLM 出口，业务层不直接 fetch                 |
+| **SSRF 防护**  | `core/url_guard.py`：scheme 白名单 + 凭据拒绝 + DNS + 内网/回环阻断                    | `services/net/guard.ts`：同规则 + 逐跳重定向校验 + 大小上限                                         | **保留并加强** | 所有用户 URL 与工具抓取前置校验                   |
+| **配置项**     | `core/config.py` 30+ 项                                                                | `config/env.ts` + zod 校验 + SQLite 覆盖                                                            | **保留**       | env 为默认值，设置页可覆盖                        |
+| 图谱校验       | Neo4j driver + Cypher（41 实体 / 30 关系）                                             | SQLite 4 表 + graphology 查询层，默认关闭                                                           | 替换           | 见 9.5：谓词基数、object_key、别名精确匹配        |
+| 关系库         | PostgreSQL + asyncpg                                                                   | SQLite（better-sqlite3）+ migration + WAL                                                           | 替换           | 仓储接口隔离                                      |
+| 快照存储       | JSONB 整包                                                                             | 规范化表 + `snapshot_json`                                                                          | 保留           | 历史可回放                                        |
+| 缓存           | Redis                                                                                  | 进程内 LRU                                                                                          | 替换           | 单进程足够                                        |
+| 向量检索       | pgvector 占位（未使用）                                                                | 删除；FTS5 trigram                                                                                  | 删除           | 不做语义去重                                      |
+| 正文抓取       | Scrapy + trafilatura                                                                   | fetch + readability + linkedom                                                                      | 降级           | 无浏览器；JS 站点明确报错                         |
+| 新闻搜索       | Google/Bing RSS + Redis                                                                | 同源 RSS + LRU + fast-xml-parser                                                                    | 保留           | 见 9.2 Google 链接解码                            |
+| 社媒采集       | Python 适配器 + Playwright                                                             | TS collectors                                                                                       | 重写           | 见 9.1 能力矩阵                                   |
+| 平台登录态     | Playwright storage_state                                                               | SQLite 凭据表 + 手动导入 Cookie                                                                     | 降级           | 加密存储；过期检测保留                            |
+| 后台任务       | asyncio task + DB 状态                                                                 | job runner + DB 状态 + 幂等键 + 断点                                                                | 保留           | 无 Celery                                         |
+| 导出           | openpyxl                                                                               | exceljs 流式                                                                                        | 保留           | 3 格式 + 评价维度                                 |
+| 前端           | Vue3 + Element Plus                                                                    | Vue3 + 自研 token 组件                                                                              | 改造           | 实测 42 处 `el-*`、12 种、10 个文件，替换成本可控 |
+| 登录/JWT       | 无                                                                                     | 无                                                                                                  | 保留           | 绑定 127.0.0.1                                    |
+| 历史记录       | PG 快照                                                                                | SQLite 快照 + 筛选                                                                                  | 保留           | 平台/时间/关键词                                  |
+| UI 冒烟        | Playwright Python                                                                      | 接口级冒烟                                                                                          | 降级           | Phase 5 手动清单                                  |
 
 ## 7. 评价模型可执行定义
 
 ### 7.1 六个维度
 
-| key | 名称 | 权重 | 计分 | 数据依赖 | 适用 |
-|-----|------|------|------|----------|------|
-| `source_transparency` | 来源透明度 | 0.30 | 是 | 作者/机构、原文链接、发布时间、引用出处 | 通用 |
-| `evidence_support` | 证据支撑 | 0.35 | 是 | 原文、数据、第三方来源 | 通用 |
-| `timeliness` | 时效性 | 0.15 | 是 | 发布时间、更新时间、引用材料年代 | 通用 |
-| `completeness` | 完整度/上下文 | 0.20 | 是 | 背景、多方说法、是否截取 | 通用 |
-| `stance_emotion` | 立场与情绪 | — | 否 | 文本语气 | 通用（只描述） |
-| `propagation_quality` | 传播质量 | — | 否 | 评论区异常、刷屏、水军迹象 | 仅社媒 |
+| key                   | 名称          | 权重 | 计分 | 数据依赖                                | 适用           |
+| --------------------- | ------------- | ---- | ---- | --------------------------------------- | -------------- |
+| `source_transparency` | 来源透明度    | 0.30 | 是   | 作者/机构、原文链接、发布时间、引用出处 | 通用           |
+| `evidence_support`    | 证据支撑      | 0.35 | 是   | 原文、数据、第三方来源                  | 通用           |
+| `timeliness`          | 时效性        | 0.15 | 是   | 发布时间、更新时间、引用材料年代        | 通用           |
+| `completeness`        | 完整度/上下文 | 0.20 | 是   | 背景、多方说法、是否截取                | 通用           |
+| `stance_emotion`      | 立场与情绪    | —    | 否   | 文本语气                                | 通用（只描述） |
+| `propagation_quality` | 传播质量      | —    | 否   | 评论区异常、刷屏、水军迹象              | 仅社媒         |
 
 权重和 = 1.00。
 
@@ -265,12 +272,12 @@ goodnews_python/
 - 有基本背景：交代时间/地点/主体/缘由中至少 2 项；
 - 明确说明只有一方：文中出现“仅一方回应”“对方未回应”等明确表述。
 
-| 维度 | 要素 1（25） | 要素 2（25） | 要素 3（25） | 要素 4（25） |
-|------|-------------|-------------|-------------|-------------|
-| `source_transparency` | 有可识别的发布者（含昵称/机构名） | 有原文链接 | 有发布时间 | 有引用出处或机构资质说明 |
-| `evidence_support` | 有原始材料（原文/数据/原始截图） | 有 ≥1 条第三方来源 | 有 ≥2 个不同域名来源 | 来源与主张一致、无矛盾 |
-| `timeliness` | 有明确发布时间或明确引用材料时间 | 时间在 2 年内 | 时间在 12 个月内 | 时间在 6 个月内 |
-| `completeness` | 有基本背景 | 呈现至少两方说法，或明确说明只有一方 | 包含反方回应 | 说明边界或适用条件 |
+| 维度                  | 要素 1（25）                      | 要素 2（25）                         | 要素 3（25）         | 要素 4（25）             |
+| --------------------- | --------------------------------- | ------------------------------------ | -------------------- | ------------------------ |
+| `source_transparency` | 有可识别的发布者（含昵称/机构名） | 有原文链接                           | 有发布时间           | 有引用出处或机构资质说明 |
+| `evidence_support`    | 有原始材料（原文/数据/原始截图）  | 有 ≥1 条第三方来源                   | 有 ≥2 个不同域名来源 | 来源与主张一致、无矛盾   |
+| `timeliness`          | 有明确发布时间或明确引用材料时间  | 时间在 2 年内                        | 时间在 12 个月内     | 时间在 6 个月内          |
+| `completeness`        | 有基本背景                        | 呈现至少两方说法，或明确说明只有一方 | 包含反方回应         | 说明边界或适用条件       |
 
 **计分规则（null 优先）**
 
@@ -289,13 +296,13 @@ goodnews_python/
 **可解释性要求**：报告必须列出每个维度“满足 / 未满足”的要素清单，
 用户能直接看到分数由哪几项构成，而不是只看到一个数字。
 
-| 示例 | 满足要素 | 分数 |
-|------|----------|------|
-| 作者 + 链接 + 时间 + 出处 | 4 项 | 100 |
-| 作者 + 时间 | 2 项 | 50 |
-| 只有昵称 | 1 项 | 25 |
-| 伪造署名 | 1 项 → R11 覆盖为 0 | 0 |
-| 无任何来源 | null 条件命中 | null |
+| 示例                      | 满足要素            | 分数 |
+| ------------------------- | ------------------- | ---- |
+| 作者 + 链接 + 时间 + 出处 | 4 项                | 100  |
+| 作者 + 时间               | 2 项                | 50   |
+| 只有昵称                  | 1 项                | 25   |
+| 伪造署名                  | 1 项 → R11 覆盖为 0 | 0    |
+| 无任何来源                | null 条件命中       | null |
 
 ### 7.3 缺失处理
 
@@ -313,14 +320,14 @@ goodnews_python/
 
 ### 7.4 事实状态 6 值
 
-| 值 | 判定条件 |
-|----|----------|
-| `supported` | 至少 2 条独立来源一致支持 |
-| `partially_supported` | 有支持证据但覆盖不完整或来源单一 |
-| `insufficient` | 有相关材料但不足以支撑核心说法 |
-| `conflicting` | 存在至少 1 条明确反证或来源互相矛盾 |
-| `unverifiable` | 没有任何可追溯来源 |
-| `opinion` | 观点、预测、价值判断，不可事实核验 |
+| 值                    | 判定条件                            |
+| --------------------- | ----------------------------------- |
+| `supported`           | 至少 2 条独立来源一致支持           |
+| `partially_supported` | 有支持证据但覆盖不完整或来源单一    |
+| `insufficient`        | 有相关材料但不足以支撑核心说法      |
+| `conflicting`         | 存在至少 1 条明确反证或来源互相矛盾 |
+| `unverifiable`        | 没有任何可追溯来源                  |
+| `opinion`             | 观点、预测、价值判断，不可事实核验  |
 
 > **与维度得分的独立性**：`fact_status` 由“主张与证据的对应关系”决定，与维度
 > 得分独立判定。因此可能出现“evidence_support=100 但 status=insufficient”
@@ -334,14 +341,14 @@ goodnews_python/
 
 ### 7.5 旧 4 值 → 新 6 值映射（兼容别名）
 
-| 旧 verdict | 新 fact_status | 附加条件 |
-|------------|----------------|----------|
-| `true` | `supported` | 必须有 ≥2 独立来源，否则降为 partially_supported |
-| `partially_true` | `partially_supported` | — |
-| `false` | `conflicting` | 必须有明确反证 |
-| `insufficient_evidence` | `insufficient` | 有材料但不足 |
-| `insufficient_evidence` | `unverifiable` | 完全无来源 |
-| —（新增） | `opinion` | 观点/预测 |
+| 旧 verdict              | 新 fact_status        | 附加条件                                         |
+| ----------------------- | --------------------- | ------------------------------------------------ |
+| `true`                  | `supported`           | 必须有 ≥2 独立来源，否则降为 partially_supported |
+| `partially_true`        | `partially_supported` | —                                                |
+| `false`                 | `conflicting`         | 必须有明确反证                                   |
+| `insufficient_evidence` | `insufficient`        | 有材料但不足                                     |
+| `insufficient_evidence` | `unverifiable`        | 完全无来源                                       |
+| —（新增）               | `opinion`             | 观点/预测                                        |
 
 **迁移说明**：旧记录里 `false` 但没有任何反证，属于旧版误判，**不参与上表映射**。
 导入时按来源情况改写：有来源但不足以支撑 → `insufficient`；完全无来源 →
@@ -355,31 +362,31 @@ goodnews_python/
 `contract.factcheck_alias_mapping`（不是 roundtrip），只断言下表的前向映射、
 `evaluation.id` 相同，以及 `confidence` 的条件一致性（见下），不断言有损项可逆。
 
-| 新 fact_status | 旧 verdict |
-|----------------|------------|
-| `supported` | `true` |
-| `partially_supported` | `partially_true` |
-| `conflicting` | `false` |
-| `insufficient` / `unverifiable` | `insufficient_evidence` |
-| `opinion` | `insufficient_evidence`（warnings 至少包含 `opinion_content`） |
+| 新 fact_status                  | 旧 verdict                                                     |
+| ------------------------------- | -------------------------------------------------------------- |
+| `supported`                     | `true`                                                         |
+| `partially_supported`           | `partially_true`                                               |
+| `conflicting`                   | `false`                                                        |
+| `insufficient` / `unverifiable` | `insufficient_evidence`                                        |
+| `opinion`                       | `insufficient_evidence`（warnings 至少包含 `opinion_content`） |
 
 测试要求：同一输入分别请求 `/evaluations` 与 `/factcheck`，断言 `verdict` 符合上表、`evaluation.id` 相同；`confidence` 按条件断言——新侧非 null 时两者相等，新侧为 null 时别名返回 `0` 且 `warnings` 必含 `insufficient_for_confidence`。
 
 ### 7.6 评价样例（Phase 2 测试基准）
 
-| # | 输入 | 关键断言（每项为确定值） |
-|---|------|--------------------------|
-| S1 | 带原文链接、作者、日期的官方通报，另有 2 家**不同域名**媒体转述 | `source_transparency=100`；`evidence_support=100`；`status=supported`（本轮不断言 overall） |
-| S2 | 社交截图，只有昵称，无原文链接、无可核验时间 | `source_transparency=25`；`evidence_support=null`；`timeliness=null`；`completeness=null`；`status=unverifiable`；可用权重 0.30 < 0.60 → `overall=null` |
-| S3 | 引用 2019 年数据讨论 2026 年政策 | `timeliness=25`；`warnings` 必含 `outdated_material` |
-| S4 | 有基本背景，且明确说明只有一方说法、无对方回应 | `completeness=50`（要素 1+2）；`limitations` 必含 `single_side` |
-| S5 | 纯观点评论“我觉得这个政策不行” | `status=opinion`；`overall=null`、`confidence=null`；`stance_emotion.label=opinion` |
-| S6 | 评论区大量重复短句、账号名相似 | `propagation_quality.label=suspicious`；与“同内容但无刷屏评论”的对照输入相比，`evidence_support` 不变 |
-| S7 | 官方通报与另一权威来源就同一数据给出不同数值 | `status=conflicting`；`evidence_support=25`（R2 封顶，取 25 档）；报告并列两方数值与来源 |
-| S8 | 有作者与发布时间、无原文链接、未标注引用出处的自媒体转述 | `status=partially_supported`；`source_transparency=50`；`evidence_support=50` |
-| S9 | 2025 年 12 月发布、2026 年 11 月评价的年度统计 | `timeliness=75`（6–12 个月，未过时） |
-| S10 | 单一媒体报道，有作者时间，但无原文链接、无数据、无第三方来源 | `status=insufficient`；`evidence_support=50`；`source_transparency=50` |
-| S11 | 昵称明显伪造权威机构、无链接无时间 | `source_transparency=0`（R11 伪造署名直接置 0，优先于要素计分）；其他维度按实际材料判定 |
+| #   | 输入                                                            | 关键断言（每项为确定值）                                                                                                                                |
+| --- | --------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| S1  | 带原文链接、作者、日期的官方通报，另有 2 家**不同域名**媒体转述 | `source_transparency=100`；`evidence_support=100`；`status=supported`（本轮不断言 overall）                                                             |
+| S2  | 社交截图，只有昵称，无原文链接、无可核验时间                    | `source_transparency=25`；`evidence_support=null`；`timeliness=null`；`completeness=null`；`status=unverifiable`；可用权重 0.30 < 0.60 → `overall=null` |
+| S3  | 引用 2019 年数据讨论 2026 年政策                                | `timeliness=25`；`warnings` 必含 `outdated_material`                                                                                                    |
+| S4  | 有基本背景，且明确说明只有一方说法、无对方回应                  | `completeness=50`（要素 1+2）；`limitations` 必含 `single_side`                                                                                         |
+| S5  | 纯观点评论“我觉得这个政策不行”                                  | `status=opinion`；`overall=null`、`confidence=null`；`stance_emotion.label=opinion`                                                                     |
+| S6  | 评论区大量重复短句、账号名相似                                  | `propagation_quality.label=suspicious`；与“同内容但无刷屏评论”的对照输入相比，`evidence_support` 不变                                                   |
+| S7  | 官方通报与另一权威来源就同一数据给出不同数值                    | `status=conflicting`；`evidence_support=25`（R2 封顶，取 25 档）；报告并列两方数值与来源                                                                |
+| S8  | 有作者与发布时间、无原文链接、未标注引用出处的自媒体转述        | `status=partially_supported`；`source_transparency=50`；`evidence_support=50`                                                                           |
+| S9  | 2025 年 12 月发布、2026 年 11 月评价的年度统计                  | `timeliness=75`（6–12 个月，未过时）                                                                                                                    |
+| S10 | 单一媒体报道，有作者时间，但无原文链接、无数据、无第三方来源    | `status=insufficient`；`evidence_support=50`；`source_transparency=50`                                                                                  |
+| S11 | 昵称明显伪造权威机构、无链接无时间                              | `source_transparency=0`（R11 伪造署名直接置 0，优先于要素计分）；其他维度按实际材料判定                                                                 |
 
 覆盖矩阵：`supported`=S1，`unverifiable`=S2，时效边界=S3/S9，`conflicting`=S7，`partially_supported`=S8，`opinion`=S5，`insufficient`=S10（有材料但不足）与 R6（无 claims 特殊分支，`reason=no_claims`）；`completeness` 边界=S4；`propagation`=S6；伪造署名=S11。
 
@@ -398,14 +405,14 @@ goodnews_python/
 
 ### 7.7 枚举与标签（固定值，禁止自由文本）
 
-| 类型 | 允许值 |
-|------|--------|
-| `warnings` | `outdated_material` / `unresolved_source_link` / `legacy_false_without_counter_evidence` / `opinion_content` / `insufficient_for_confidence` |
-| `limitations` | `single_side` / `missing_background` / `truncated_excerpt` / `graph_unavailable` / `uncovered_claims` |
-| `reason` | `no_claims`（仅此一个，其余原因用 `warnings` 表达） |
-| `stance_emotion.label` | `neutral` / `opinion` / `emotional` / `incitement` |
-| `propagation_quality.label` | `normal` / `suspicious` / `abnormal` |
-| `fact_status` | 6 值见 7.4 |
+| 类型                        | 允许值                                                                                                                                       |
+| --------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `warnings`                  | `outdated_material` / `unresolved_source_link` / `legacy_false_without_counter_evidence` / `opinion_content` / `insufficient_for_confidence` |
+| `limitations`               | `single_side` / `missing_background` / `truncated_excerpt` / `graph_unavailable` / `uncovered_claims`                                        |
+| `reason`                    | `no_claims`（仅此一个，其余原因用 `warnings` 表达）                                                                                          |
+| `stance_emotion.label`      | `neutral` / `opinion` / `emotional` / `incitement`                                                                                           |
+| `propagation_quality.label` | `normal` / `suspicious` / `abnormal`                                                                                                         |
+| `fact_status`               | 6 值见 7.4                                                                                                                                   |
 
 新增标签必须同时更新本表与对应快照测试。R3 的“局限性必含未覆盖项”要求
 `limitations` **必含** `uncovered_claims`（可与其他值并存）；R6 固定使用
@@ -415,23 +422,55 @@ goodnews_python/
 
 ```ts
 type DimensionKey =
-  | 'source_transparency' | 'evidence_support' | 'timeliness'
-  | 'completeness' | 'stance_emotion' | 'propagation_quality'
+  | 'source_transparency'
+  | 'evidence_support'
+  | 'timeliness'
+  | 'completeness'
+  | 'stance_emotion'
+  | 'propagation_quality'
 
 type ElementState = { id: string; met: boolean }
 
 type ScoredDimension =
-  | { key: 'source_transparency'; score: number | null; status: 'scored' | 'unverifiable'; elements: ElementState[]; evidence_ids: string[]; note?: string }
-  | { key: 'evidence_support';    score: number | null; status: 'scored' | 'unverifiable'; elements: ElementState[]; evidence_ids: string[]; note?: string }
-  | { key: 'timeliness';          score: number | null; status: 'scored' | 'unverifiable'; elements: ElementState[]; evidence_ids: string[]; note?: string }
-  | { key: 'completeness';        score: number | null; status: 'scored' | 'unverifiable'; elements: ElementState[]; evidence_ids: string[]; note?: string }
+  | {
+      key: 'source_transparency'
+      score: number | null
+      status: 'scored' | 'unverifiable'
+      elements: ElementState[]
+      evidence_ids: string[]
+      note?: string
+    }
+  | {
+      key: 'evidence_support'
+      score: number | null
+      status: 'scored' | 'unverifiable'
+      elements: ElementState[]
+      evidence_ids: string[]
+      note?: string
+    }
+  | {
+      key: 'timeliness'
+      score: number | null
+      status: 'scored' | 'unverifiable'
+      elements: ElementState[]
+      evidence_ids: string[]
+      note?: string
+    }
+  | {
+      key: 'completeness'
+      score: number | null
+      status: 'scored' | 'unverifiable'
+      elements: ElementState[]
+      evidence_ids: string[]
+      note?: string
+    }
 
 type StanceDimension = {
   key: 'stance_emotion'
   score: null
   status: 'not_applicable'
   label: 'neutral' | 'opinion' | 'emotional' | 'incitement'
-  intensity: number               // 0–100 整数
+  intensity: number // 0–100 整数
   evidence_ids: string[]
   note?: string
 }
@@ -441,7 +480,7 @@ type PropagationDimension = {
   score: null
   status: 'not_applicable'
   label: 'normal' | 'suspicious' | 'abnormal'
-  intensity: number               // 0–100 整数
+  intensity: number // 0–100 整数
   evidence_ids: string[]
   note?: string
 }
@@ -450,23 +489,33 @@ type DimensionResult = ScoredDimension | StanceDimension | PropagationDimension
 
 type EvaluationResult = {
   id: string
-  fact_status: 'supported' | 'partially_supported' | 'insufficient'
-             | 'conflicting' | 'unverifiable' | 'opinion'
-  overall: number | null           // 可用权重 < 0.60 时为 null；evidence=null 时强制 null
-  usable_weight: number            // 可用维度权重之和，用于自证归一化
-  confidence: number | null        // overall / 100；overall=null 时为 null
+  fact_status:
+    | 'supported'
+    | 'partially_supported'
+    | 'insufficient'
+    | 'conflicting'
+    | 'unverifiable'
+    | 'opinion'
+  overall: number | null // 可用权重 < 0.60 时为 null；evidence=null 时强制 null
+  usable_weight: number // 可用维度权重之和，用于自证归一化
+  confidence: number | null // overall / 100；overall=null 时为 null
   dimensions: DimensionResult[]
   claims: Array<{
     id: string
     text: string
-    fact_status: 'supported' | 'partially_supported' | 'insufficient'
-               | 'conflicting' | 'unverifiable' | 'opinion'
+    fact_status:
+      | 'supported'
+      | 'partially_supported'
+      | 'insufficient'
+      | 'conflicting'
+      | 'unverifiable'
+      | 'opinion'
     evidence_ids: string[]
   }>
   warnings: string[]
   limitations: string[]
   reason?: 'no_claims'
-  summary: string                  // 一句话结论
+  summary: string // 一句话结论
   created_at: string
 }
 ```
@@ -486,24 +535,24 @@ type EvaluationResult = {
 > 提前返回”写作 R0，现统一改为 R6，避免与新增规则 R7–R11 之间出现空号。R0
 > 不再使用。
 
-| 旧规则（代码顺序） | 新落点（要素计分模型） | 测试用例 |
-|--------|--------|----------|
-| R1 无证据 + 图谱不足 → 降级，conf ≤0.25（`guardrails.py:54-57`） | 无任何来源 → `evidence_support.score=null`、`status=unverifiable`，不进入总分 | `guardrail.no_evidence` |
-| R2 图谱矛盾 → 不得整体 true，conf ≤0.75（`:60-72`） | 相关 claim `status=conflicting`；`evidence_support.score = min(要素分, 25)`（**不是直接置 25**，0 分与 null 保持原值）；报告并列矛盾双方。**仅当矛盾来自图谱时触发**；检索来源之间的矛盾由 `evidence_support` 要素 4 处理，不重复扣分 | `guardrail.graph_contradiction` |
-| R3 未覆盖主张 → 不得整体 true，conf ≤0.60（`:75-78`） | 存在未覆盖 claim → `completeness.score = min(要素分, 50)`；`limitations` 必含 `uncovered_claims` | `guardrail.uncovered_claims` |
-| R4 图谱不足 → conf ≤0.70（`:81-83`） | `graph.available=false` → 报告固定写“图谱不可用，未做图谱校验”，`limitations` 必含 `graph_unavailable`；**不扣分、不加分** | `guardrail.graph_unavailable` |
-| R5 每条主张必须有结论（`:86-100`） | 每条 claim 必须有 `fact_status` + `evidence_ids`；缺失标 `unverifiable` | `guardrail.claim_completeness` |
-| R6 无 claims → insufficient，conf ≤0.20（`:28-32`，提前返回） | 无 claims → 不计算总分，`status=insufficient` + `reason=no_claims`，报告写“未提取到可评价说法” | `guardrail.no_claims` |
+| 旧规则（代码顺序）                                               | 新落点（要素计分模型）                                                                                                                                                                                                                | 测试用例                        |
+| ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------- |
+| R1 无证据 + 图谱不足 → 降级，conf ≤0.25（`guardrails.py:54-57`） | 无任何来源 → `evidence_support.score=null`、`status=unverifiable`，不进入总分                                                                                                                                                         | `guardrail.no_evidence`         |
+| R2 图谱矛盾 → 不得整体 true，conf ≤0.75（`:60-72`）              | 相关 claim `status=conflicting`；`evidence_support.score = min(要素分, 25)`（**不是直接置 25**，0 分与 null 保持原值）；报告并列矛盾双方。**仅当矛盾来自图谱时触发**；检索来源之间的矛盾由 `evidence_support` 要素 4 处理，不重复扣分 | `guardrail.graph_contradiction` |
+| R3 未覆盖主张 → 不得整体 true，conf ≤0.60（`:75-78`）            | 存在未覆盖 claim → `completeness.score = min(要素分, 50)`；`limitations` 必含 `uncovered_claims`                                                                                                                                      | `guardrail.uncovered_claims`    |
+| R4 图谱不足 → conf ≤0.70（`:81-83`）                             | `graph.available=false` → 报告固定写“图谱不可用，未做图谱校验”，`limitations` 必含 `graph_unavailable`；**不扣分、不加分**                                                                                                            | `guardrail.graph_unavailable`   |
+| R5 每条主张必须有结论（`:86-100`）                               | 每条 claim 必须有 `fact_status` + `evidence_ids`；缺失标 `unverifiable`                                                                                                                                                               | `guardrail.claim_completeness`  |
+| R6 无 claims → insufficient，conf ≤0.20（`:28-32`，提前返回）    | 无 claims → 不计算总分，`status=insufficient` + `reason=no_claims`，报告写“未提取到可评价说法”                                                                                                                                        | `guardrail.no_claims`           |
 
 **新增规则（编号连续 R7–R11）：**
 
-| # | 规则 | 测试用例 |
-|---|------|----------|
-| R7 | 非社媒内容 `propagation_quality` 必须 `status=not_applicable`、`score=null`、不输出 `label`，禁止伪造评论区数据 | `guardrail.propagation_social_only` |
-| R8 | 来源为未解析的 Google News 内部链接 → `source_transparency.score = min(要素分, 50)` 且标注“未解析为源站链接” | `guardrail.unresolved_source_link` |
-| R9 | `stance_emotion` 只允许输出 label 枚举 + 强度，禁止“好/坏/可信/不可信/真实/虚假/骗/洗白”等判断词（禁用词表固定，新增需评审） | `guardrail.stance_descriptive_only` |
-| R10 | 每个计分维度必须提供 `evidence_ids`，否则 `score=null` + `status=unverifiable`；禁止无来源给分 | `guardrail.traceable_scores` |
-| R11 | 发布者署名被识别为伪造/冒用（如冒充权威机构）→ `source_transparency.score = 0`（覆盖要素计分）；若该维本应为 `null`（无任何材料），保持 `null` | `guardrail.forged_publisher` |
+| #   | 规则                                                                                                                                           | 测试用例                            |
+| --- | ---------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------- |
+| R7  | 非社媒内容 `propagation_quality` 必须 `status=not_applicable`、`score=null`、不输出 `label`，禁止伪造评论区数据                                | `guardrail.propagation_social_only` |
+| R8  | 来源为未解析的 Google News 内部链接 → `source_transparency.score = min(要素分, 50)` 且标注“未解析为源站链接”                                   | `guardrail.unresolved_source_link`  |
+| R9  | `stance_emotion` 只允许输出 label 枚举 + 强度，禁止“好/坏/可信/不可信/真实/虚假/骗/洗白”等判断词（禁用词表固定，新增需评审）                   | `guardrail.stance_descriptive_only` |
+| R10 | 每个计分维度必须提供 `evidence_ids`，否则 `score=null` + `status=unverifiable`；禁止无来源给分                                                 | `guardrail.traceable_scores`        |
+| R11 | 发布者署名被识别为伪造/冒用（如冒充权威机构）→ `source_transparency.score = 0`（覆盖要素计分）；若该维本应为 `null`（无任何材料），保持 `null` | `guardrail.forged_publisher`        |
 
 > 原“R7 ≥75 需 ≥2 个不同域名”已删除：该约束已内化为
 > `evidence_support` 的要素 3，避免同一条规则在两处维护。
@@ -514,17 +563,18 @@ type EvaluationResult = {
 
 ### 9.1 能力矩阵（能力按可用性验收，不按“全平台必成功”验收）
 
-| 平台 | 详情 | 一级评论 | 楼中楼 | 登录 | 可选浏览器 |
-|------|------|----------|--------|------|------------|
-| Bilibili | 公开 API | 公开 API | 公开 API | 深翻页需要 | 不需要 |
-| 抖音 | 需 websign + 登录 | 匿名可采 | 需登录 | 部分需要 | 不需要 |
-| 小红书 | 需页面上下文或签名 | 同左 | 同左 | 必须 | **可能需要** |
+| 平台     | 详情               | 一级评论 | 楼中楼   | 登录       | 可选浏览器   |
+| -------- | ------------------ | -------- | -------- | ---------- | ------------ |
+| Bilibili | 公开 API           | 公开 API | 公开 API | 深翻页需要 | 不需要       |
+| 抖音     | 需 websign + 登录  | 匿名可采 | 需登录   | 部分需要   | 不需要       |
+| 小红书   | 需页面上下文或签名 | 同左     | 同左     | 必须       | **可能需要** |
 
 ### 9.2 小红书方案（P0 修复）
 
 按优先级两条路线，Phase 3 先 spike 再定：
 
 **路线 A（优先，无浏览器；未验证，Phase 3 spike gate）**
+
 - 状态：**假设，未跑通**。不得作为默认承诺。
 - `Spike gate`：Phase 3 第一步，用真实登录 Cookie + 有效 `xsec_token` 走纯 HTTP，连续 3 次成功取得一级评论与楼中楼 JSON，且字段与旧版一致。
 - 通过 → 成为默认能力，能力矩阵标 `requiresOptionalBrowser=false`。
@@ -532,6 +582,7 @@ type EvaluationResult = {
 - **spike 通过前，README / UI / 验收文档均不得宣称“小红书无需浏览器”。**
 
 **路线 B（兜底，可选 Playwright）**
+
 - `playwright` 放 `optionalDependencies`，默认不安装。
 - 运行时检测：`import('playwright')` + 浏览器可用性。
 - 未安装 → 返回 `CAPABILITY_UNAVAILABLE`，消息：“小红书采集需要安装可选组件，见 README「可选依赖」”，**不得伪造成功**。
@@ -646,8 +697,8 @@ CREATE INDEX idx_rel_sp ON relations(subject_id, predicate) WHERE verified = 1;
 
 **谓词基数（种子 9 个谓词）**
 
-| single（可判矛盾） | multi（不判矛盾） |
-|---|---|
+| single（可判矛盾）                                                       | multi（不判矛盾）                                                 |
+| ------------------------------------------------------------------------ | ----------------------------------------------------------------- |
 | `capital_of`、`ceo_of`、`headquartered_in`、`born_in`、`has_nationality` | `located_in`、`founded_by`、`part_of`、`member_of`、`launched_by` |
 
 > - `has_nationality` **保持 single**，与旧版 `FUNCTIONAL_PREDICATES` 一致，
@@ -660,15 +711,15 @@ CREATE INDEX idx_rel_sp ON relations(subject_id, predicate) WHERE verified = 1;
 
 **判定语义（7 种，互斥）**
 
-| 条件 | 结果 |
-|---|---|
-| 未启用 / 初始化失败 | `unavailable` → 触发 R4 |
-| 图谱已启用但 `relation_count = 0` | `insufficient` + “知识图谱为空” → **不触发 R4** |
-| 无 claims | `insufficient` + `reason=no_claims` |
-| LLM 映射失败或零候选 | `insufficient` + 对应说明 |
-| 命中 `verified=1` 关系且宾语一致 | `supported` |
-| 命中关系、宾语不同、谓词为 single | `contradicted` → `evidence_support = min(要素分, 25)` |
-| 命中关系但谓词为 multi，或宾语不同但 multi | `insufficient` + “多值关系，不构成冲突” |
+| 条件                                       | 结果                                                  |
+| ------------------------------------------ | ----------------------------------------------------- |
+| 未启用 / 初始化失败                        | `unavailable` → 触发 R4                               |
+| 图谱已启用但 `relation_count = 0`          | `insufficient` + “知识图谱为空” → **不触发 R4**       |
+| 无 claims                                  | `insufficient` + `reason=no_claims`                   |
+| LLM 映射失败或零候选                       | `insufficient` + 对应说明                             |
+| 命中 `verified=1` 关系且宾语一致           | `supported`                                           |
+| 命中关系、宾语不同、谓词为 single          | `contradicted` → `evidence_support = min(要素分, 25)` |
+| 命中关系但谓词为 multi，或宾语不同但 multi | `insufficient` + “多值关系，不构成冲突”               |
 
 - 多 claim 聚合顺序：`contradicted > supported > insufficient`。
 - 每个 claim 最多 1 个三元组，候选上限 10，五元组去重。
@@ -701,8 +752,7 @@ CREATE INDEX idx_rel_sp ON relations(subject_id, predicate) WHERE verified = 1;
 type GraphCheckResult = {
   available: boolean
   status: 'supported' | 'contradicted' | 'insufficient' | 'unavailable'
-  reason: 'ok' | 'empty_graph' | 'no_claims' | 'mapping_failed'
-        | 'not_enabled' | 'init_failed'
+  reason: 'ok' | 'empty_graph' | 'no_claims' | 'mapping_failed' | 'not_enabled' | 'init_failed'
   relation_count: number
   checked_claims: number
   round: number
@@ -710,7 +760,9 @@ type GraphCheckResult = {
   matches: Array<{
     claim_id: string
     status: 'supported' | 'contradicted' | 'no_data'
-    subject: string; predicate: string; object: string
+    subject: string
+    predicate: string
+    object: string
     matched_object: string | null
     confidence: number
     note: string | null
@@ -742,13 +794,13 @@ type GraphCheckResult = {
 
 **阶段与验收**
 
-| 阶段 | 内容 | 验收 |
-|---|---|---|
+| 阶段    | 内容                                                                     | 验收                                           |
+| ------- | ------------------------------------------------------------------------ | ---------------------------------------------- |
 | Phase 2 | 4 表 + repository + `GraphChecker` 接口（`Promise` 返回，便于将来换 PG） | 7 种判定单测通过；空图 vs unavailable 用例分开 |
-| Phase 2 | 从 seed 导入 | 断言 41 / 30 / 30 |
-| Phase 3 | graphology 查询层 + `graph_import` | 多值谓词不误判；别名变体命中 |
-| Phase 4 | Agent 报告展示 `graph_check` | 关闭时固定写“图谱未校验”，无“已确认”误写 |
-| 可选 | 2 跳路径 | 深度/行数上限生效，报告标注“不构成证据” |
+| Phase 2 | 从 seed 导入                                                             | 断言 41 / 30 / 30                              |
+| Phase 3 | graphology 查询层 + `graph_import`                                       | 多值谓词不误判；别名变体命中                   |
+| Phase 4 | Agent 报告展示 `graph_check`                                             | 关闭时固定写“图谱未校验”，无“已确认”误写       |
+| 可选    | 2 跳路径                                                                 | 深度/行数上限生效，报告标注“不构成证据”        |
 
 ## 10. 技术选型与依赖清单
 
@@ -767,44 +819,44 @@ type GraphCheckResult = {
 > `pnpm.onlyBuiltDependencies: ["better-sqlite3"]`（未来引入 playwright/sharp 时追加），
 > 否则 pnpm 10+ 默认阻止 postinstall，安装后无法加载。
 
-| 关注点 | 选择 | 说明 |
-|--------|------|------|
-| 运行时 | Node 22 + ESM | 原生 AbortSignal |
-| 包管理 | pnpm workspace | 共享 contracts |
-| 后端 | Fastify 5 | pino 内置 |
-| 校验 | zod | 替代 Pydantic |
-| DB | better-sqlite3 | 同步、单进程；WAL + busy_timeout |
-| 检索 | FTS5 trigram（仅历史/评论） | 图谱别名不用 FTS，见 9.5 |
-| HTTP 客户端 | undici | 连接池、超时、重定向逐跳校验 |
-| 抓取 | undici + @mozilla/readability + linkedom | 无浏览器 |
-| RSS | fast-xml-parser | |
-| 导出 | exceljs + worker_threads | 流式写入 + 不阻塞主线程 |
-| 图谱 | graphology + graphology-traversal | 可选，懒加载 |
-| 日期 | date-fns | 时效计算 |
-| 前端 | Vue3 + Vite + TS + Pinia + Router | 无 UI 框架 |
-| 测试 | vitest | 前后端统一 |
-| Lint | ESLint flat + max-lines 700 error | |
+| 关注点      | 选择                                     | 说明                             |
+| ----------- | ---------------------------------------- | -------------------------------- |
+| 运行时      | Node 22 + ESM                            | 原生 AbortSignal                 |
+| 包管理      | pnpm workspace                           | 共享 contracts                   |
+| 后端        | Fastify 5                                | pino 内置                        |
+| 校验        | zod                                      | 替代 Pydantic                    |
+| DB          | better-sqlite3                           | 同步、单进程；WAL + busy_timeout |
+| 检索        | FTS5 trigram（仅历史/评论）              | 图谱别名不用 FTS，见 9.5         |
+| HTTP 客户端 | undici                                   | 连接池、超时、重定向逐跳校验     |
+| 抓取        | undici + @mozilla/readability + linkedom | 无浏览器                         |
+| RSS         | fast-xml-parser                          |                                  |
+| 导出        | exceljs + worker_threads                 | 流式写入 + 不阻塞主线程          |
+| 图谱        | graphology + graphology-traversal        | 可选，懒加载                     |
+| 日期        | date-fns                                 | 时效计算                         |
+| 前端        | Vue3 + Vite + TS + Pinia + Router        | 无 UI 框架                       |
+| 测试        | vitest                                   | 前后端统一                       |
+| Lint        | ESLint flat + max-lines 700 error        |                                  |
 
 **依赖清单（含取舍）**
 
-| 包 | 用途 | 原生 | 可否移除 | 备选 |
-|----|------|------|----------|------|
-| fastify | HTTP | 否 | 否 | 无 |
-| better-sqlite3 | DB | 是（prebuild） | 否 | `node:sqlite`（实验性，Phase 2 对比） |
-| zod | 校验 | 否 | 否 | 无 |
-| undici | HTTP 客户端 | 否 | 否 | 原生 fetch（超时/重定向控制弱） |
-| @mozilla/readability | 正文 | 否 | 否 | 无 |
-| linkedom | DOM | 否 | 否 | jsdom（更重） |
-| fast-xml-parser | RSS | 否 | 否 | 自写正则（不可靠） |
-| exceljs | xlsx | 否 | 否 | SheetJS CE（许可需评估） |
-| date-fns | 时间计算 | 否 | **是**（原生 Date 足够） | 原生 Intl |
-| graphology | 图查询 | 否 | 可（仅图谱） | 手写 SQL / 递归 CTE |
-| graphology-traversal | 2 跳 BFS | 否 | 可 | 手写两层 neighbors |
-| @fastify/static | 生产托管前端 | 否 | 否 | 自行写静态中间件 |
-| file-type | 上传 magic bytes | 否 | 否 | 手写文件头判断 |
-| image-size | 图片尺寸/像素上限 | 否 | 可 | sharp（更重） |
-| pino | 日志 | 否 | 否 | fastify 内置 |
-| playwright | 仅 XHS 兜底 | 是（浏览器） | 是 | 纯算签名（路线 A） |
+| 包                   | 用途              | 原生           | 可否移除                 | 备选                                  |
+| -------------------- | ----------------- | -------------- | ------------------------ | ------------------------------------- |
+| fastify              | HTTP              | 否             | 否                       | 无                                    |
+| better-sqlite3       | DB                | 是（prebuild） | 否                       | `node:sqlite`（实验性，Phase 2 对比） |
+| zod                  | 校验              | 否             | 否                       | 无                                    |
+| undici               | HTTP 客户端       | 否             | 否                       | 原生 fetch（超时/重定向控制弱）       |
+| @mozilla/readability | 正文              | 否             | 否                       | 无                                    |
+| linkedom             | DOM               | 否             | 否                       | jsdom（更重）                         |
+| fast-xml-parser      | RSS               | 否             | 否                       | 自写正则（不可靠）                    |
+| exceljs              | xlsx              | 否             | 否                       | SheetJS CE（许可需评估）              |
+| date-fns             | 时间计算          | 否             | **是**（原生 Date 足够） | 原生 Intl                             |
+| graphology           | 图查询            | 否             | 可（仅图谱）             | 手写 SQL / 递归 CTE                   |
+| graphology-traversal | 2 跳 BFS          | 否             | 可                       | 手写两层 neighbors                    |
+| @fastify/static      | 生产托管前端      | 否             | 否                       | 自行写静态中间件                      |
+| file-type            | 上传 magic bytes  | 否             | 否                       | 手写文件头判断                        |
+| image-size           | 图片尺寸/像素上限 | 否             | 可                       | sharp（更重）                         |
+| pino                 | 日志              | 否             | 否                       | fastify 内置                          |
+| playwright           | 仅 XHS 兜底       | 是（浏览器）   | 是                       | 纯算签名（路线 A）                    |
 
 ## 11. 分层契约（双入口一致性的实现基础）
 
@@ -824,18 +876,21 @@ agent tools ──┘
 
 ## 12. Agent 错误分类与重试
 
-| 错误码 | 可重试 | 用户消息 | 建议操作 |
-|--------|--------|----------|----------|
-| `INVALID_ARGUMENT` | 否 | 参数有误 | 修改输入 |
-| `AUTH_REQUIRED` | 否 | 需要登录平台 | 导入登录态 |
-| `RATE_LIMITED` | 是（≤2） | 请求过于频繁 | 稍后自动重试 |
-| `NETWORK_TIMEOUT` | 是（≤2） | 网络超时 | 自动重试 |
-| `PLATFORM_BLOCKED` | 否 | 平台风控拦截 | 换网络/稍后重试 |
-| `EMPTY_RESULT` | 否 | 未获取到数据 | 换关键词或链接 |
-| `MODEL_ERROR` | 是（可切备用模型） | 模型调用失败 | 切换模型重试 |
-| `CAPABILITY_UNAVAILABLE` | 否 | 当前能力不可用 | 查看安装/登录指引 |
-| `CANCELLED` | 否 | 已取消 | — |
-| `INTERNAL` | 否 | 内部错误 | 反馈日志 ID |
+| 错误码                   | 可重试             | 用户消息       | 建议操作            |
+| ------------------------ | ------------------ | -------------- | ------------------- |
+| `INVALID_ARGUMENT`       | 否                 | 参数有误       | 修改输入            |
+| `NOT_FOUND`              | 否                 | 接口不存在     | 检查路径            |
+| `FORBIDDEN`              | 否                 | 仅允许本机访问 | 通过 127.0.0.1 访问 |
+| `PAYLOAD_TOO_LARGE`      | 否                 | 请求体过大     | 减小请求体          |
+| `AUTH_REQUIRED`          | 否                 | 需要登录平台   | 导入登录态          |
+| `RATE_LIMITED`           | 是（≤2）           | 请求过于频繁   | 稍后自动重试        |
+| `NETWORK_TIMEOUT`        | 是（≤2）           | 网络超时       | 自动重试            |
+| `PLATFORM_BLOCKED`       | 否                 | 平台风控拦截   | 换网络/稍后重试     |
+| `EMPTY_RESULT`           | 否                 | 未获取到数据   | 换关键词或链接      |
+| `MODEL_ERROR`            | 是（可切备用模型） | 模型调用失败   | 切换模型重试        |
+| `CAPABILITY_UNAVAILABLE` | 否                 | 当前能力不可用 | 查看安装/登录指引   |
+| `CANCELLED`              | 否                 | 已取消         | —                   |
+| `INTERNAL`               | 否                 | 内部错误       | 反馈日志 ID         |
 
 默认策略：`maxSteps=8`、`maxToolCalls=12`、单工具 60s、整任务 10min、重试 2 次、退避 1s→2s→4s（上限 8s）、有副作用工具带幂等键。
 
@@ -853,16 +908,16 @@ agent tools ──┘
 
 ## 14. 风险清单
 
-| 风险 | 等级 | 缓解 |
-|------|------|------|
-| 小红书两条路线均失败 | P1 | 能力矩阵标未启用；双入口验收按能力可用；禁止伪造 |
-| 抖音详情签名变更 | P1 | 一级评论仍可用；详情降级并提示 |
-| Bilibili `-412` | P1 | 限速 + 冷却 + 明确错误码 |
-| 大评论量阻塞事件循环 | P1 | 分批事务（每 500 条）、进度写入节流、导出流式 |
-| Google 链接解码失败 | P2 | 保留原链接 + 显式提示 + R9 |
-| FTS5 版本不支持 trigram | P1 | 启动断言；不满足则 fail fast 并给出升级说明 |
-| 旧前端无测试 | P2 | 新前端对 composables/utils 补单测 |
-| 模型能力差异 | P1 | 设置页能力探测 |
+| 风险                    | 等级 | 缓解                                             |
+| ----------------------- | ---- | ------------------------------------------------ |
+| 小红书两条路线均失败    | P1   | 能力矩阵标未启用；双入口验收按能力可用；禁止伪造 |
+| 抖音详情签名变更        | P1   | 一级评论仍可用；详情降级并提示                   |
+| Bilibili `-412`         | P1   | 限速 + 冷却 + 明确错误码                         |
+| 大评论量阻塞事件循环    | P1   | 分批事务（每 500 条）、进度写入节流、导出流式    |
+| Google 链接解码失败     | P2   | 保留原链接 + 显式提示 + R9                       |
+| FTS5 版本不支持 trigram | P1   | 启动断言；不满足则 fail fast 并给出升级说明      |
+| 旧前端无测试            | P2   | 新前端对 composables/utils 补单测                |
+| 模型能力差异            | P1   | 设置页能力探测                                   |
 
 ## 15. Phase 0 自检
 

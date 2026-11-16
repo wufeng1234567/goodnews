@@ -24,10 +24,10 @@ grep -c "[^[:space:]]" frontend/src/views/SocialView.vue
 
 预期与 notes 第 2 节一致：
 
-| 项 | 总行 | 非空行 |
-|---|---|---|
-| backend/app | 7,316 | 6,356 |
-| SocialView.vue | 908 | 810 |
+| 项             | 总行  | 非空行 |
+| -------------- | ----- | ------ |
+| backend/app    | 7,316 | 6,356  |
+| SocialView.vue | 908   | 810    |
 
 ## 3. 查看 Phase 0 记录
 

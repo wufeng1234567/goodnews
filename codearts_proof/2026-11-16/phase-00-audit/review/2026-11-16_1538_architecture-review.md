@@ -21,16 +21,16 @@
 
 ## P1 发现
 
-| # | 问题 | 证据 | 修复 |
-|---|------|------|------|
-| 1 | 映射表漏 `llm/client.py`、`core/url_guard.py`、`core/config.py` | `llm/client.py`、`url_guard.py:28-55`、`config.py:40-119` | notes 第 6 节补 3 行 |
-| 2 | 护栏仅“名义保留”，未随评价模型重写 | `guardrails.py:28-100` | notes 第 8 节逐条 R0–R5 + R7–R11 |
-| 3 | 6 维评价/6 值无定义、无阶段归属；导出依赖评价但无 Phase 产出 | 文档缺口 | notes 第 7 节完整定义；评价引擎归 Phase 2 |
-| 4 | Phase 1–5 无 DoD | `codearts_proof/README.md` | 补每阶段 DoD |
-| 5 | 双入口复用无落点 | 文档缺口 | notes 第 11 节分层契约 + 一致性用例 |
-| 6 | Agent 错误分类与重试缺失 | 文档缺口 | notes 第 12 节码表与策略 |
-| 7 | Google News 解码能力静默降级 | `search_service.py:20,171` | notes 9.3 明确替代与失败提示 |
-| 8 | FTS5 中文检索可行性未评估 | 文档缺口 | notes 9.4 trigram + 短查询兜底 + 5 条测试 |
+| #   | 问题                                                            | 证据                                                      | 修复                                      |
+| --- | --------------------------------------------------------------- | --------------------------------------------------------- | ----------------------------------------- |
+| 1   | 映射表漏 `llm/client.py`、`core/url_guard.py`、`core/config.py` | `llm/client.py`、`url_guard.py:28-55`、`config.py:40-119` | notes 第 6 节补 3 行                      |
+| 2   | 护栏仅“名义保留”，未随评价模型重写                              | `guardrails.py:28-100`                                    | notes 第 8 节逐条 R0–R5 + R7–R11          |
+| 3   | 6 维评价/6 值无定义、无阶段归属；导出依赖评价但无 Phase 产出    | 文档缺口                                                  | notes 第 7 节完整定义；评价引擎归 Phase 2 |
+| 4   | Phase 1–5 无 DoD                                                | `codearts_proof/README.md`                                | 补每阶段 DoD                              |
+| 5   | 双入口复用无落点                                                | 文档缺口                                                  | notes 第 11 节分层契约 + 一致性用例       |
+| 6   | Agent 错误分类与重试缺失                                        | 文档缺口                                                  | notes 第 12 节码表与策略                  |
+| 7   | Google News 解码能力静默降级                                    | `search_service.py:20,171`                                | notes 9.3 明确替代与失败提示              |
+| 8   | FTS5 中文检索可行性未评估                                       | 文档缺口                                                  | notes 9.4 trigram + 短查询兜底 + 5 条测试 |
 
 ## P2 发现（已采纳部分）
 
