@@ -32,7 +32,7 @@ codearts_proof/
 
 | 阶段 | 名称 | 范围 | 状态 |
 |------|------|------|------|
-| Phase 0 | 审计与方案 | 旧代码审计、映射表、评价模型、能力矩阵 | 第十轮 1 项 P1 已修，待第十一轮复核 |
+| Phase 0 | 审计与方案 | 旧代码审计、映射表、评价模型、能力矩阵 | 第十一轮 1 项 P1 已修，待第十二轮复核 |
 | Phase 1 | 工程骨架 | workspace、TS strict、lint/test/build 基线 | 未开始 |
 | Phase 2 | API 与数据层（含评价引擎） | SQLite + migration + FTS5、契约、评价 pipeline、路由 | 未开始 |
 | Phase 3 | 采集器与后台任务 | 三平台采集、任务、导出 | 未开始 |
@@ -54,7 +54,7 @@ codearts_proof/
 - migration 可正反向执行；启动时强制断言 FTS5 版本与 trigram，不满足 `FTS_UNAVAILABLE` fail fast。
 - 契约 zod schema 与前端类型同源。
 - 旧 19 条路由处置明确：`factcheck`→`evaluations`（保留兼容别名）、`search`/`social` 保留、`graph`→`capabilities` 标注不可用；新增 `history`/`models`/`capabilities`。
-- 评价引擎产出 6 维 + 6 值，通过 S1–S10 与 R1–R11 测试。
+- 评价引擎产出 6 维 + 6 值，通过 S1–S11 与 R1–R11 测试。
 - `/api/v1/factcheck` 兼容别名可用，`contract.factcheck_alias_mapping` 通过。
 
 ### Phase 3
