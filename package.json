@@ -10,7 +10,7 @@
   "scripts": {
     "dev": "pnpm --filter @goodnews/server dev",
     "build": "pnpm -r build",
-    "typecheck": "pnpm --filter @goodnews/contracts build && pnpm -r typecheck",
+    "typecheck": "pnpm --filter @goodnews/contracts build && tsc -p tsconfig.node.json && pnpm -r typecheck",
     "lint": "eslint .",
     "test": "vitest run",
     "format": "prettier --write .",
