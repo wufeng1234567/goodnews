@@ -116,7 +116,7 @@ function clearDraft() {
   max-width: 820px;
   margin: 0 auto;
   padding: 12px 14px 8px;
-  background: #fff;
+  background: var(--gn-card);
   border: 1px solid var(--os-border);
   border-radius: 20px;
   transition: border-color 0.2s var(--ds-ease-in-out);

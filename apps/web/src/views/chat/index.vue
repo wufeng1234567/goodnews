@@ -146,7 +146,7 @@ onBeforeUnmount(() => {
   min-height: 0;
   display: flex;
   padding: 0;
-  background: #fff;
+  background: var(--os-bg);
 }
 
 .agent-main {
@@ -155,7 +155,7 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  background: #fff;
+  background: var(--os-bg);
 }
 
 .chat-messages {
@@ -166,7 +166,7 @@ onBeforeUnmount(() => {
   padding: 24px 20px 8px;
   display: flex;
   flex-direction: column;
-  background: #fff;
+  background: var(--os-bg);
 }
 
 .chat-messages > * {
@@ -237,16 +237,16 @@ onBeforeUnmount(() => {
   border: 1px solid transparent;
   border-radius: 15px;
   background:
-    linear-gradient(135deg, #ffffff 0%, #f7f9ff 100%) padding-box,
-    linear-gradient(135deg, rgba(148, 163, 184, 0.42), rgba(79, 107, 237, 0.16)) border-box;
+    linear-gradient(135deg, #fffdf8 0%, #fbf5ef 100%) padding-box,
+    linear-gradient(135deg, rgba(203, 191, 174, 0.5), rgba(184, 66, 45, 0.16)) border-box;
   color: var(--os-text-2);
   font-family: inherit;
   font-size: 12.5px;
   line-height: 1.55;
   text-align: left;
   box-shadow:
-    0 5px 16px rgba(15, 23, 42, 0.045),
-    0 1px 2px rgba(15, 23, 42, 0.025);
+    0 5px 16px rgba(60, 42, 24, 0.05),
+    0 1px 2px rgba(60, 42, 24, 0.03);
   transition:
     transform 0.18s ease,
     box-shadow 0.18s ease,
@@ -256,11 +256,11 @@ onBeforeUnmount(() => {
 .hero-suggestion:hover {
   transform: translateY(-1px);
   background:
-    linear-gradient(135deg, #ffffff 0%, #f3f7ff 100%) padding-box,
-    linear-gradient(135deg, rgba(79, 107, 237, 0.34), rgba(47, 158, 143, 0.22)) border-box;
+    linear-gradient(135deg, #fffdf8 0%, #faf0ea 100%) padding-box,
+    linear-gradient(135deg, rgba(184, 66, 45, 0.34), rgba(63, 107, 84, 0.22)) border-box;
   box-shadow:
-    0 9px 24px rgba(79, 107, 237, 0.11),
-    0 2px 4px rgba(15, 23, 42, 0.03);
+    0 9px 24px rgba(184, 66, 45, 0.1),
+    0 2px 4px rgba(60, 42, 24, 0.04);
 }
 
 .hero-suggestion__dot {
@@ -268,8 +268,8 @@ onBeforeUnmount(() => {
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: #4f6bed;
-  box-shadow: 0 0 0 3px rgba(79, 107, 237, 0.08);
+  background: var(--gn-accent);
+  box-shadow: 0 0 0 3px rgba(184, 66, 45, 0.1);
 }
 
 .hero-suggestion__text {

@@ -14,6 +14,54 @@ const searchOpen = ref(false)
 const keyword = ref('')
 const activeSessionId = ref<string | null>(null)
 
+const DEFAULT_WIDTH = 280
+const MIN_WIDTH = 240
+const MAX_WIDTH = 420
+const WIDTH_KEY = 'gn_sidebar_width'
+
+function clampWidth(value: number): number {
+  if (!Number.isFinite(value)) return DEFAULT_WIDTH
+  return Math.min(Math.max(value, MIN_WIDTH), MAX_WIDTH)
+}
+
+const width = ref(clampWidth(Number(localStorage.getItem(WIDTH_KEY)) || DEFAULT_WIDTH))
+const resizing = ref(false)
+const sidebarStyle = computed(() => ({ '--gn-sidebar-w': `${width.value}px` }))
+let startX = 0
+let startWidth = 0
+
+function startResize(event: MouseEvent) {
+  if (props.collapsed) return
+  resizing.value = true
+  startX = event.clientX
+  startWidth = width.value
+  document.addEventListener('mousemove', onResize, { passive: false })
+  document.addEventListener('mouseup', stopResize)
+  document.body.style.cursor = 'col-resize'
+  document.body.style.userSelect = 'none'
+}
+
+function onResize(event: MouseEvent) {
+  if (!resizing.value) return
+  event.preventDefault()
+  width.value = clampWidth(startWidth + event.clientX - startX)
+}
+
+function stopResize() {
+  if (!resizing.value) return
+  resizing.value = false
+  localStorage.setItem(WIDTH_KEY, String(width.value))
+  document.removeEventListener('mousemove', onResize)
+  document.removeEventListener('mouseup', stopResize)
+  document.body.style.cursor = ''
+  document.body.style.userSelect = ''
+}
+
+function resetWidth() {
+  width.value = DEFAULT_WIDTH
+  localStorage.setItem(WIDTH_KEY, String(DEFAULT_WIDTH))
+}
+
 const navItems = [
   { name: 'collect', path: '/collect', label: '手动采集', icon: 'inbox' },
   { name: 'history', path: '/history', label: '历史评价', icon: 'history' }
@@ -77,11 +125,23 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKeydown)
+  stopResize()
 })
 </script>
 
 <template>
-  <aside class="os-sidebar" :class="{ 'is-collapsed': props.collapsed }">
+  <aside
+    class="os-sidebar"
+    :class="{ 'is-collapsed': props.collapsed, 'is-resizing': resizing }"
+    :style="sidebarStyle"
+  >
+    <div
+      v-if="!props.collapsed"
+      class="sb-resize-handle"
+      title="拖动调整宽度，双击复位"
+      @mousedown.stop="startResize"
+      @dblclick.stop="resetWidth"
+    />
     <div class="sb-head">
       <template v-if="!props.collapsed">
         <button class="sb-brand" type="button" title="回到智能对话" @click="newChat">
@@ -199,7 +259,7 @@ onBeforeUnmount(() => {
 <style scoped>
 .os-sidebar {
   position: relative;
-  width: var(--os-sidebar-w);
+  width: var(--gn-sidebar-w, var(--os-sidebar-w));
   flex-shrink: 0;
   height: 100%;
   display: flex;
@@ -212,6 +272,36 @@ onBeforeUnmount(() => {
   transition:
     width var(--ds-duration-base) var(--ds-ease-in-out),
     padding var(--ds-duration-base) var(--ds-ease-in-out);
+}
+
+.os-sidebar.is-resizing {
+  transition: none;
+}
+
+.sb-resize-handle {
+  position: absolute;
+  top: 0;
+  right: 0;
+  z-index: 6;
+  width: 6px;
+  height: 100%;
+  cursor: col-resize;
+}
+
+.sb-resize-handle::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  right: 2px;
+  width: 2px;
+  height: 100%;
+  background: transparent;
+  transition: background var(--ds-duration-fast) var(--ds-ease-in-out);
+}
+
+.sb-resize-handle:hover::after,
+.is-resizing .sb-resize-handle::after {
+  background: rgba(184, 66, 45, 0.32);
 }
 
 .os-sidebar.is-collapsed {
@@ -304,7 +394,7 @@ onBeforeUnmount(() => {
   flex-shrink: 0;
   border: 0.5px solid var(--os-border-strong);
   border-radius: var(--os-radius);
-  background: #fff;
+  background: var(--gn-card);
   color: var(--os-text);
   font-size: 14px;
   font-weight: 500;
@@ -471,7 +561,7 @@ onBeforeUnmount(() => {
   padding: 0 9px;
   border: 1px solid var(--os-border);
   border-radius: var(--os-radius-sm);
-  background: #fff;
+  background: var(--gn-card);
   color: var(--os-text);
   font-size: 13px;
   outline: none;
@@ -568,6 +658,10 @@ onBeforeUnmount(() => {
 @media (max-width: 900px) {
   .os-sidebar {
     width: min(86vw, 320px);
+  }
+
+  .sb-resize-handle {
+    display: none;
   }
 }
 </style>

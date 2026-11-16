@@ -105,7 +105,7 @@ onBeforeUnmount(() => {
   gap: 12px;
   padding: 0 16px 0 20px;
   border-bottom: 1px solid var(--os-border-soft);
-  background: #fff;
+  background: var(--gn-card);
 }
 
 .os-topbar__left {

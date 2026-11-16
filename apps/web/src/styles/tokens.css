@@ -155,3 +155,96 @@
   --duration-fast: var(--ds-duration-fast);
   --duration-base: var(--ds-duration-base);
 }
+/* =============================================================================
+ * goodnews 品牌色调
+ * 对齐旧版 goodnews_python：纸张暖色 + 砖红强调，与品牌图标一致。
+ * 后定义覆盖上面的 DSH 冷灰蓝，组件无需改动。
+ * ========================================================================== */
+:root {
+  --gn-paper: #f4efe5;
+  --gn-paper-deep: #ebe3d4;
+  --gn-card: #fffdf8;
+  --gn-ink: #1c1915;
+  --gn-ink-soft: #4a443c;
+  --gn-muted: #857b6e;
+  --gn-border: #ded5c6;
+  --gn-accent: #b8422d;
+  --gn-accent-soft: #f2ded7;
+  --gn-sage: #3f6b54;
+  --gn-gold: #9a6c25;
+
+  --dsw-static-neutral-bluish-00: #fffdf8;
+  --dsw-static-neutral-bluish-50: #f7f2e9;
+  --dsw-static-neutral-bluish-60: #f4efe5;
+  --dsw-static-neutral-bluish-75: #f0e9dc;
+  --dsw-static-neutral-bluish-100: #ebe3d4;
+  --dsw-static-neutral-bluish-150: #e6dccb;
+  --dsw-static-neutral-bluish-200: #ded5c6;
+  --dsw-static-neutral-bluish-300: #cbbfae;
+  --dsw-static-neutral-bluish-400: #b4aa9b;
+  --dsw-static-neutral-bluish-500: #9c9183;
+  --dsw-static-neutral-bluish-600: #857b6e;
+  --dsw-static-neutral-bluish-700: #6b6358;
+  --dsw-static-neutral-bluish-750: #4a443c;
+  --dsw-static-neutral-bluish-800: #3a352f;
+  --dsw-static-neutral-bluish-900: #26221d;
+  --dsw-static-neutral-bluish-950: #1f1c18;
+  --dsw-static-neutral-bluish-1000: #1c1915;
+
+  --dsw-static-deepseek-50: #f7ede9;
+  --dsw-static-deepseek-100: #f2ded7;
+  --dsw-static-deepseek-200: #e8c9be;
+  --dsw-static-deepseek-400: #cf8570;
+  --dsw-static-deepseek-500: #b8422d;
+  --dsw-static-deepseek-800: #7c2c1e;
+
+  --dsw-static-green-100: #e0ebe3;
+  --dsw-static-green-500: #3f6b54;
+  --dsw-static-amber-100: #f1e7d1;
+  --dsw-static-amber-600: #9a6c25;
+  --dsw-static-red-50: #fbe9e5;
+  --dsw-static-red-500: #b8422d;
+  --dsw-static-red-600: #a93b2b;
+
+  --os-bg: var(--gn-card);
+  --os-bg-sidebar: var(--gn-paper);
+  --os-bg-subtle: var(--gn-paper-deep);
+  --os-bg-hover: rgba(184, 66, 45, 0.06);
+  --os-bg-active: rgba(184, 66, 45, 0.11);
+  --os-bg-bubble: var(--gn-accent-soft);
+
+  --os-text: var(--gn-ink);
+  --os-text-2: var(--gn-ink-soft);
+  --os-text-3: var(--gn-muted);
+  --os-text-4: #a1968a;
+
+  --os-border: var(--gn-border);
+  --os-border-soft: rgba(28, 25, 21, 0.08);
+  --os-border-strong: rgba(28, 25, 21, 0.18);
+
+  --os-primary: var(--gn-accent);
+  --os-primary-hover: #a03a27;
+  --os-accent: var(--gn-accent);
+  --os-accent-soft: var(--gn-accent-soft);
+  --os-focus-ring: var(--gn-accent);
+
+  --os-success: var(--gn-sage);
+  --os-warn: var(--gn-gold);
+  --os-danger: #a93b2b;
+
+  --os-shadow-1: 0 2px 4px rgba(60, 42, 24, 0.08);
+  --os-shadow-2: 0 6px 18px rgba(60, 42, 24, 0.08);
+
+  --color-bg: var(--os-bg);
+  --color-surface: var(--gn-card);
+  --color-surface-alt: var(--gn-paper-deep);
+  --color-text: var(--os-text);
+  --color-text-secondary: var(--os-text-2);
+  --color-text-tertiary: var(--os-text-3);
+  --color-border: var(--os-border-soft);
+  --color-primary: var(--os-primary);
+  --color-primary-weak: var(--os-accent-soft);
+  --color-danger: var(--os-danger);
+  --color-warning: var(--os-warn);
+  --color-success: var(--os-success);
+}
