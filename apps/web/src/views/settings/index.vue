@@ -30,8 +30,8 @@ const presets = [
   {
     label: 'DeepSeek 官方',
     provider: 'deepseek' as ModelConfigPublic['provider'],
-    baseUrl: 'https://api.deepseek.com/v1',
-    model: 'deepseek-chat'
+    baseUrl: 'https://api.deepseek.com',
+    model: 'deepseek-flash'
   }
 ]
 

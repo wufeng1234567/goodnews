@@ -83,7 +83,7 @@ function extractCount(message: string): number {
 export function planSteps(message: string): ToolName[] {
   const url = detectUrl(message)
   const wantsCollect = /评论|采集|抓取/.test(message)
-  const wantsEvaluate = /评价|核查|评估|质量/.test(message)
+  const wantsEvaluate = /评价|核查|评估/.test(message)
   const wantsExport = /导出|下载/.test(message)
 
   if (url && wantsCollect) {

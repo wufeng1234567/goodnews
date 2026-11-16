@@ -21,9 +21,9 @@ beforeEach(() => {
     LOG_LEVEL: 'silent',
     DATA_DIR: dataDir,
     LLM_PROVIDER: 'deepseek',
-    OPENAI_BASE_URL: 'https://api.deepseek.com/v1',
+    OPENAI_BASE_URL: 'https://api.deepseek.com',
     OPENAI_API_KEY: '',
-    OPENAI_MODEL: 'deepseek-chat'
+    OPENAI_MODEL: 'deepseek-flash'
   }
   app = buildApp(env, { db, secretBox: new SecretBox(dataDir) })
 })

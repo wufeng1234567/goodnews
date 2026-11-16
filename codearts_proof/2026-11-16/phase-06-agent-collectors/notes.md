@@ -100,8 +100,9 @@ GET /agent/sessions/:id    -> inputText 完整、events=19、status=completed
   - 运行中默认展开，显示“深度思考中…” + 实时推理正文 + “实时”标签；
   - 结束后自动折叠为“已深度思考 X 秒”，点击可展开/收起；
   - 用户手动操作后不再自动折叠。
-- 模型名不再硬编码 `deepseek-chat`：统一从 `/models` 配置读取；
-  `OPENAI_MODEL` 调整为 `deepseek-reasoner`，以便返回 `reasoning_content`。
+- 模型名不再硬编码：统一从 `/models` 配置读取；按 DeepSeek 官方文档使用
+  `deepseek-flash`，Base URL 为 `https://api.deepseek.com`。该模型默认开启思考模式，
+  会返回 `reasoning_content` 供思考块渲染。
 
 实测一次对话 run：
 
