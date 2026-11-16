@@ -1,7 +1,7 @@
 # Phase 0 笔记：旧项目审计、映射与决策
 
 时间：2026-11-16（记录时间；提交时间以 git log 为准）
-状态：Phase 0 修订稿，第七轮 1 项 P1 已修，待第八轮复核
+状态：Phase 0 修订稿，第八轮 1 项 P1 已修，待第九轮复核
 
 ## 1. 环境事实
 
@@ -255,25 +255,32 @@ goodnews_python/
 
 | 分数 | 含义 |
 |------|------|
-| 0 | 完全缺失或无法判断 |
+| 0 | 有材料但完全不可用（无关、伪造、明显错误） |
 | 25 | 很弱：提到但无实质内容 |
 | 50 | 一般：有部分信息但不完整 |
 | 75 | 较好：信息清楚，有可核验线索 |
 | 100 | 充分：完整、可追溯、多源一致 |
 
+> **缺失与 0 的区别（优先级）**：无数据 / 无法判断一律 `score=null`，
+> 按 7.3 处理，**不得记 0**；0 只用于“有材料且已判断，但质量完全不可用”。
+> 7.3 的缺失规则优先于本表 0 档。
+
 **每维具体判定语句**（用于让不同实现给出一致分数）：
 
 | 维度 | 0 | 25 | 50 | 75 | 100 |
 |------|---|----|----|----|-----|
-| `source_transparency` | 无作者、无链接、无时间 | 只有昵称，无原文链接 | 有作者与时间，但无原始出处链接 | 作者 + 原文链接 + 时间齐全 | 齐全且标注引用出处与机构资质 |
-| `evidence_support` | 无任何来源 | 仅作者自述 | 1 条间接来源或单一二手转述 | 有原文/数据 + 1 条第三方来源 | ≥2 个不同域名独立来源一致 |
-| `timeliness` | 无时间且内容明显过时 | 时间缺失或引用 ≥5 年前材料 | 1–3 年内材料，无明显过期 | 6–12 个月内，或旧材料已说明时效 | 近 6 个月内且注明更新时间 |
-| `completeness` | 只有一句断言 | 缺关键背景，单方说法 | 有背景但遗漏重要一方 | 背景与多方说法基本齐全 | 上下文完整，含反方回应与边界条件 |
+| `source_transparency` | 有署名但伪造或与内容无关 | 只有昵称，无原文链接或时间 | 有作者与时间，但无原始出处链接 | 作者 + 原文链接 + 时间齐全 | 齐全且标注引用出处与机构资质 |
+| `evidence_support` | 有来源但与主张无关或纯属编造 | 仅作者自述 | 1 条间接来源或单一二手转述 | 有原文/数据 + 1 条第三方来源 | ≥2 个不同域名独立来源一致 |
+| `timeliness` | 有明确时间但内容已完全失效（如 10 年前数据用于当期政策） | 引用 5 年以上材料且未说明时效 | 引用 2–5 年材料，或 1–3 年内但未更新 | 6–12 个月内，或旧材料已说明时效 | 近 6 个月内且注明更新时间 |
+| `completeness` | 有材料但与主题无关 | 缺关键背景，单方说法 | 有背景但遗漏重要一方 | 背景与多方说法基本齐全 | 上下文完整，含反方回应与边界条件 |
 | `stance_emotion` | 不适用 | 不适用 | 不适用 | 不适用 | 不适用 |
 | `propagation_quality` | 不适用 | 不适用 | 不适用 | 不适用 | 不适用 |
 
 > 这两个维度不输出 `score`，只输出 label 与强度；"不适用"表示不参与锚点评分。
 > 强度字段固定为 `intensity: 0–100` 整数，0 表示没有该特征，100 表示极强。
+>
+> 时间档位边界统一为左闭右开：6 个月、12 个月、2 年、5 年。落在边界值时取较高档
+> （例如正好 12 个月按 75 档处理，正好 6 个月按 100 档处理）。
 
 > 时间阈值可在配置中调整，但默认值必须固定并可测试；调整需更新本表与样例。
 
@@ -286,7 +293,7 @@ goodnews_python/
 - 总分仅辅助，报告固定标注“总分不代表真伪判断”。
 - **`confidence` 定义**：`confidence = overall / 100`（0–1）；`overall=null` 时
   `confidence=null`。兼容别名 `/factcheck` 在 `confidence=null` 时返回 `0` 并附
-  `warnings: ["insufficient_for_confidence"]`，不得伪造高置信度。
+  `warnings`，**至少包含** `insufficient_for_confidence`，不得伪造高置信度。
 
 ### 7.4 事实状态 6 值
 
@@ -332,7 +339,7 @@ goodnews_python/
 | `partially_supported` | `partially_true` |
 | `conflicting` | `false` |
 | `insufficient` / `unverifiable` | `insufficient_evidence` |
-| `opinion` | `insufficient_evidence` + `warnings: ["opinion_content"]` |
+| `opinion` | `insufficient_evidence`（warnings 至少包含 `opinion_content`） |
 
 测试要求：同一输入分别请求 `/evaluations` 与 `/factcheck`，断言 `verdict` 符合上表、`evaluation.id` 相同；`confidence` 按条件断言——新侧非 null 时两者相等，新侧为 null 时别名返回 `0` 且 `warnings` 必含 `insufficient_for_confidence`。
 
@@ -372,7 +379,32 @@ goodnews_python/
 | `fact_status` | 6 值见 7.4 |
 
 新增标签必须同时更新本表与对应快照测试。R3 的“局限性必含未覆盖项”固定使用
-`limitations=["uncovered_claims"]`；R6 固定使用 `reason="no_claims"`。
+`limitations=["uncovered_claims"]`；R6 固定使用 `reason="no_claims"`；R4 固定使用
+`limitations=["graph_unavailable"]`。
+
+### 7.8 维度对象 schema
+
+```ts
+type DimensionKey =
+  | 'source_transparency' | 'evidence_support' | 'timeliness'
+  | 'completeness' | 'stance_emotion' | 'propagation_quality'
+
+type DimensionStatus = 'scored' | 'unverifiable' | 'not_applicable'
+
+type DimensionResult = {
+  key: DimensionKey
+  score: number | null        // 0–100，仅计分维度；其余为 null
+  status: DimensionStatus
+  label?: 'neutral' | 'opinion' | 'emotional' | 'incitement'
+        | 'normal' | 'suspicious' | 'abnormal'
+  intensity?: number          // 0–100 整数，仅 stance/propagation
+  evidence_ids: string[]      // 可追溯来源
+  note?: string               // 用户可读说明，不含判断性结论
+}
+```
+
+约束：`status=scored` 时 `score` 必须非 null；`status=unverifiable` 时
+`score=null` 且 `evidence_ids=[]`；`status=not_applicable` 仅用于 stance/propagation。
 
 ## 8. 护栏迁移逐条对照
 
@@ -385,7 +417,7 @@ goodnews_python/
 | R1 无证据 + 图谱不足 → 降级，conf ≤0.25（`guardrails.py:54-57`） | `evidence_support` 无任何来源时必须 `null`，不得给分；总分不计该维 | `guardrail.no_evidence` |
 | R2 图谱矛盾 → 不得整体 true，conf ≤0.75（`:60-72`） | 相关 claim `status=conflicting`；`evidence_support` 封顶 25（封顶值即 25，不按比例换算）；报告列出矛盾来源 | `guardrail.graph_contradiction` |
 | R3 未覆盖主张 → 不得整体 true，conf ≤0.60（`:75-78`） | 存在未覆盖 claim → `completeness ≤ 50`，`limitations` 必含 `uncovered_claims` | `guardrail.uncovered_claims` |
-| R4 图谱不足 → conf ≤0.70（`:81-83`） | `graph.available=false` → 报告固定写“图谱不可用，未做图谱校验”；**不扣分、不加分** | `guardrail.graph_unavailable` |
+| R4 图谱不足 → conf ≤0.70（`:81-83`） | `graph.available=false` → 报告固定写“图谱不可用，未做图谱校验”，`limitations` 必含 `graph_unavailable`；**不扣分、不加分** | `guardrail.graph_unavailable` |
 | R5 每条主张必须有结论（`:86-100`） | 每条 claim 必须有 `status` + `evidence_ids`；缺失标 `unverifiable` | `guardrail.claim_completeness` |
 | R6 无 claims → insufficient，conf ≤0.20（`:28-32`，提前返回） | 无 claims → 不计算总分，`status=insufficient` + `reason=no_claims`，报告写“未提取到可评价说法” | `guardrail.no_claims` |
 
@@ -396,8 +428,8 @@ goodnews_python/
 | R7 | `evidence_support ≥ 75` 必须 ≥2 个不同域名来源，否则封顶 50（不高于 74 的最大锚点） | `guardrail.evidence_independence` |
 | R8 | 非社媒内容不输出 `propagation_quality`（必须 null），禁止伪造评论区数据 | `guardrail.propagation_social_only` |
 | R9 | 来源为未解析的 Google News 内部链接 → `source_transparency ≤ 50` 且标注“未解析为源站链接” | `guardrail.unresolved_source_link` |
-| R10 | `stance_emotion` 只允许输出 label 枚举 + 强度，禁止“好/坏/可信/不可信”判断 | `guardrail.stance_descriptive_only` |
-| R11 | 所有维度分必须能追溯到 `evidence_ids` 或明确标注“无来源”，禁止编造 | `guardrail.traceable_scores` |
+| R10 | `stance_emotion` 只允许输出 label 枚举 + 强度，禁止“好/坏/可信/不可信/真实/虚假/骗/洗白”等判断词（禁用词表固定，新增需评审） | `guardrail.stance_descriptive_only` |
+| R11 | 每个计分维度必须提供 `evidence_ids`，否则 `score=null` + `status=unverifiable`；禁止无来源给分 | `guardrail.traceable_scores` |
 
 ## 9. 平台能力矩阵与两条降级路线
 
@@ -580,4 +612,5 @@ agent tools ──┘
   2. 7.3 定义 `confidence = overall/100`，`overall=null` 时 `confidence=null`，兼容别名返回 0 + warning。
 - 第六轮 P2 已处理：S7 封顶语义说明；S8/S10 边界判定句；迁移说明分 `insufficient` / `unverifiable`；7.2 stance/propagation 改“不适用”；completeness 笔误；时间戳；review 份数；评审文件名规范；Phase 2 路由处置表述。
 - 第七轮复核 1 项 P1 已修：`confidence` 断言改为条件化（新侧非 null 时相等；null 时别名返回 0 且必含 `insufficient_for_confidence`）。
-- 第七轮 P2 已处理：manual-check 份数改六；列表换行；`intensity` 定义 0–100；R2 封顶写明即 25；路线 A 措辞改为“假定无需浏览器”；`/capabilities.reason` 定义枚举。
+- 第七轮 P2 已处理：manual-check 份数改六；列表换行；`intensity` 定义 0–100；R2 封顶写明即 25；路线 A 措辞改为“假定无需浏览器”；`/capabilities.reason` 定义枚举。- 第八轮复核 1 项 P1 已修：7.2 的 0 档改为“有材料但完全不可用”，并明确 7.3 的 `null` 规则优先、0 档不用于缺失场景；同时给 timeliness 补齐档位、消除边界重叠。
+- 第八轮 P2 已处理：warnings 写法统一“至少包含”；R11 改为 `evidence_ids` 缺失即 null；R10 补禁用词表；R4 绑定 `graph_unavailable`；新增 7.8 维度对象 schema；manual-check 不再写死份数；plan 提交状态与第二/三轮证据链说明。

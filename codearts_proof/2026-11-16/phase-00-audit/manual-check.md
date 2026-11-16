@@ -35,7 +35,7 @@ grep -c "[^[:space:]]" frontend/src/views/SocialView.vue
 
 1. `codearts_proof\2026-11-16\phase-00-audit\plan.md`
 2. `codearts_proof\2026-11-16\phase-00-audit\notes.md`
-3. `codearts_proof\2026-11-16\phase-00-audit\review\` 下六份记录
+3. `codearts_proof\2026-11-16\phase-00-audit\review\` 下全部 Review 记录（按时间顺序）
 
 重点确认以下四处是否符合预期：
 

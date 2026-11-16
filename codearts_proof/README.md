@@ -32,7 +32,7 @@ codearts_proof/
 
 | 阶段 | 名称 | 范围 | 状态 |
 |------|------|------|------|
-| Phase 0 | 审计与方案 | 旧代码审计、映射表、评价模型、能力矩阵 | 第七轮 1 项 P1 已修，待第八轮复核 |
+| Phase 0 | 审计与方案 | 旧代码审计、映射表、评价模型、能力矩阵 | 第八轮 1 项 P1 已修，待第九轮复核 |
 | Phase 1 | 工程骨架 | workspace、TS strict、lint/test/build 基线 | 未开始 |
 | Phase 2 | API 与数据层（含评价引擎） | SQLite + migration + FTS5、契约、评价 pipeline、路由 | 未开始 |
 | Phase 3 | 采集器与后台任务 | 三平台采集、任务、导出 | 未开始 |
