@@ -63,7 +63,7 @@ function resetWidth() {
 }
 
 const navItems = [
-  { name: 'diagnose', path: '/diagnose', label: '可信度诊断', icon: 'shield' },
+  { name: 'diagnose', path: '/diagnose', label: '信息分析', icon: 'shield' },
   { name: 'collect', path: '/collect', label: '手动采集', icon: 'inbox' },
   { name: 'history', path: '/history', label: '历史评价', icon: 'history' }
 ]

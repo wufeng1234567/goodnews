@@ -73,7 +73,7 @@ function formatTime(value: string): string {
 <template>
   <section class="diagnose">
     <header class="diagnose__head">
-      <h1>信息可信度诊断</h1>
+      <h1>信息分析</h1>
       <p>
         贴一条消息，goodnews 会拆出实体与原子陈述、并行检索国内外来源，输出“谁说了什么”的观点卡片。不做真假二元判断，结论保留“需人工确认”。
       </p>
