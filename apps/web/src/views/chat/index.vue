@@ -13,10 +13,10 @@ const scroller = ref<HTMLElement | null>(null)
 const modelName = ref('')
 
 const suggestions = [
-  { title: '今天都有什么热点，帮我找找来源和原文。' },
-  { title: '帮我查查一条新闻的原始出处、官方通报和相关报道。' },
-  { title: '评价一条信息的质量，看看有没有问题。' },
-  { title: '查看全部的历史评价记录，按平台和关键词筛选。' }
+  { title: '今天都有什么科技热点，帮我找找来源原文。' },
+  { title: '帮我查查“四天工作制试点”的原始出处和官方通报。' },
+  { title: '评价：“每天喝三杯咖啡能延寿十年”。' },
+  { title: '怎么判断“某明星去世”这类消息到底可不可信？' }
 ]
 
 const order = ref(0)
