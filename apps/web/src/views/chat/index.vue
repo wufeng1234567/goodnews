@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import MessageBubble from './components/MessageBubble.vue'
 import ChatComposer from './components/ChatComposer.vue'
+import OsIcon from '@/components/OsIcon.vue'
 import { useAgentChat } from '@/composables/useAgentChat'
 import { createExport, downloadUrl, getExport, getModelConfig } from '@/api/resources'
 import type { UiBlock } from '@/types/agent'
@@ -12,15 +13,23 @@ const scroller = ref<HTMLElement | null>(null)
 const modelName = ref('')
 
 const suggestions = [
-  {
-    title: '采集这条视频的评论',
-    desc: '粘贴 B 站链接，自动抓取一级评论与楼中楼',
-    text: '采集评论 '
-  },
-  { title: '看看最近的热点', desc: '按关键词获取新闻热点与来源', text: '热点 人工智能' },
-  { title: '评价一条信息的质量', desc: '按六维标准给出可解释结论', text: '评价 ' },
-  { title: '回看历史评价', desc: '按平台、关键词筛选并回放', text: '查看历史评价' }
+  { title: '采集这条视频的评论', text: '采集评论 ' },
+  { title: '看看最近的热点', text: '热点 人工智能' },
+  { title: '评价一条信息的质量', text: '评价 ' },
+  { title: '回看历史评价', text: '查看历史评价' }
 ]
+
+const order = ref(0)
+
+const visibleSuggestions = computed(() => {
+  const items = suggestions
+  const start = order.value % items.length
+  return [...items.slice(start), ...items.slice(0, start)]
+})
+
+function rotateSuggestions() {
+  order.value = (order.value + 1) % suggestions.length
+}
 
 async function scrollToBottom() {
   await nextTick()
@@ -115,24 +124,27 @@ onBeforeUnmount(() => {
           </div>
           <h2 class="hero-title">Hi，我是 goodnews</h2>
           <p class="hero-desc">
-            把链接、文本或关键词交给我。我帮你采集评论、汇总来源，
-            再按六个维度给出看得懂的信息质量报告。
+            把你的消息，变成能追溯来源的诊断卡。<br />
+            说不清的，我们一个个查。
           </p>
 
-          <div class="hero-suggestions-head">你可以这样问我</div>
+          <div class="hero-suggestions-head">
+            <span>你可以这样问我</span>
+            <button type="button" class="hero-refresh" title="换一批" @click="rotateSuggestions">
+              <OsIcon name="refresh" :size="14" />
+            </button>
+          </div>
+
           <div class="hero-suggestions">
             <button
-              v-for="item in suggestions"
+              v-for="item in visibleSuggestions"
               :key="item.title"
               type="button"
               class="hero-suggestion"
               @click="onSuggestion(item.text)"
             >
               <span class="hero-suggestion__dot" />
-              <span class="hero-suggestion__text">
-                <strong>{{ item.title }}</strong>
-                <em>{{ item.desc }}</em>
-              </span>
+              <span class="hero-suggestion__text">{{ item.title }}</span>
             </button>
           </div>
         </div>
@@ -191,28 +203,26 @@ onBeforeUnmount(() => {
 
 .hero {
   width: 100%;
-  max-width: 760px;
+  max-width: 720px;
   margin: auto;
-  padding: 24px 20px;
+  padding: 40px 20px 24px;
   text-align: center;
 }
 
 .hero-mark {
   display: inline-flex;
-  align-items: center;
-  justify-content: center;
   line-height: 0;
 }
 
 .hero-logo {
-  width: 48px;
-  height: 48px;
-  border-radius: 13px;
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
 }
 
 .hero-title {
-  margin: 16px 0 10px;
-  font-size: 28px;
+  margin: 18px 0 10px;
+  font-size: 30px;
   font-weight: 650;
   line-height: 1.25;
   letter-spacing: -0.025em;
@@ -221,63 +231,72 @@ onBeforeUnmount(() => {
 
 .hero-desc {
   margin: 0 auto;
-  max-width: 560px;
+  max-width: 460px;
   font-size: 13.5px;
-  line-height: 1.7;
+  line-height: 1.8;
   color: var(--os-text-3);
-  text-wrap: balance;
 }
 
 .hero-suggestions-head {
-  margin-top: 22px;
-  color: var(--os-text-3);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  margin-top: 40px;
+  color: var(--os-text-4);
   font-size: 12px;
+}
+
+.hero-refresh {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--os-text-4);
+  cursor: pointer;
+}
+
+.hero-refresh:hover {
+  background: var(--os-bg-hover);
+  color: var(--os-text-2);
 }
 
 .hero-suggestions {
   display: flex;
   flex-direction: column;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  max-width: 520px;
-  margin: 10px auto 0;
+  gap: 12px;
+  margin-top: 18px;
+  text-align: left;
 }
 
 .hero-suggestion {
   display: flex;
-  width: fit-content;
-  max-width: min(100%, 520px);
   align-items: center;
-  gap: 8px;
-  padding: 8px 14px;
-  border: 1px solid transparent;
-  border-radius: 12px;
-  background:
-    linear-gradient(135deg, #fffdf8 0%, #fbf5ef 100%) padding-box,
-    linear-gradient(135deg, rgba(203, 191, 174, 0.5), rgba(184, 66, 45, 0.16)) border-box;
+  gap: 12px;
+  width: 100%;
+  padding: 15px 18px;
+  border: 1px solid var(--os-border-soft);
+  border-radius: 14px;
+  background: #faf7f2;
   color: var(--os-text-2);
   font-family: inherit;
-  font-size: 12px;
-  line-height: 1.45;
+  font-size: 13px;
+  line-height: 1.6;
   text-align: left;
-  box-shadow:
-    0 3px 10px rgba(60, 42, 24, 0.04),
-    0 1px 2px rgba(60, 42, 24, 0.03);
+  cursor: pointer;
   transition:
-    transform 0.18s ease,
-    box-shadow 0.18s ease,
-    background 0.18s ease;
+    border-color 0.16s ease,
+    background-color 0.16s ease;
 }
 
 .hero-suggestion:hover {
-  transform: translateY(-1px);
-  background:
-    linear-gradient(135deg, #fffdf8 0%, #faf0ea 100%) padding-box,
-    linear-gradient(135deg, rgba(184, 66, 45, 0.34), rgba(63, 107, 84, 0.22)) border-box;
-  box-shadow:
-    0 6px 16px rgba(184, 66, 45, 0.08),
-    0 1px 3px rgba(60, 42, 24, 0.04);
+  border-color: rgba(184, 66, 45, 0.28);
+  background: #fdf9f4;
 }
 
 .hero-suggestion__dot {
@@ -285,26 +304,12 @@ onBeforeUnmount(() => {
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: var(--gn-accent);
-  box-shadow: 0 0 0 2px rgba(184, 66, 45, 0.1);
+  background: var(--os-primary);
 }
 
 .hero-suggestion__text {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-}
-
-.hero-suggestion__text strong {
-  font-size: 12.5px;
-  font-weight: 500;
-  color: var(--os-text);
-}
-
-.hero-suggestion__text em {
-  font-style: normal;
-  color: var(--os-text-3);
-  font-size: 11.5px;
+  flex: 1;
+  min-width: 0;
 }
 
 .run-status {
