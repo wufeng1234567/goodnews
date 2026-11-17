@@ -13,10 +13,10 @@ const scroller = ref<HTMLElement | null>(null)
 const modelName = ref('')
 
 const suggestions = [
-  { title: '采集这条视频的评论', text: '采集评论 ' },
-  { title: '看看最近大家都在聊什么，顺便找找来源', text: '热点 人工智能' },
-  { title: '评价一条信息的质量', text: '评价 ' },
-  { title: '回看历史评价记录', text: '查看历史评价' }
+  { title: '今天都有什么热点，帮我找找来源和原文。', text: '热点 人工智能' },
+  { title: '帮我查查这条消息的原始出处、官方通报和相关报道。', text: '评价 ' },
+  { title: '评价一条信息的质量，看看有没有问题。', text: '评价 ' },
+  { title: '回看之前的评价记录，按平台和关键词筛选。', text: '查看历史评价' }
 ]
 
 const order = ref(0)
@@ -231,10 +231,11 @@ onBeforeUnmount(() => {
 .hero-desc {
   margin: 0 auto;
   max-width: 620px;
-  font-size: 14px;
+  font-size: 14.5px;
   line-height: 1.8;
   color: var(--os-text-3);
   text-wrap: balance;
+  white-space: nowrap;
 }
 
 .hero-suggestions-head {
@@ -284,7 +285,7 @@ onBeforeUnmount(() => {
   max-width: min(100%, 760px);
   align-items: center;
   gap: 10px;
-  padding: 12px 22px;
+  padding: 12px 18px;
   border: 1px solid transparent;
   border-radius: 15px;
   background:
@@ -292,7 +293,7 @@ onBeforeUnmount(() => {
     linear-gradient(135deg, rgba(203, 191, 174, 0.5), rgba(184, 66, 45, 0.16)) border-box;
   color: var(--os-text-2);
   font-family: inherit;
-  font-size: 12.5px;
+  font-size: 14.5px;
   line-height: 1.55;
   text-align: left;
   box-shadow:
