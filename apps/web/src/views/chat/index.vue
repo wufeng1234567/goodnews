@@ -13,10 +13,10 @@ const scroller = ref<HTMLElement | null>(null)
 const modelName = ref('')
 
 const suggestions = [
-  { title: '今天都有什么热点，帮我找找来源和原文。', text: '热点 人工智能' },
-  { title: '帮我查查这条消息的原始出处、官方通报和相关报道。', text: '评价 ' },
-  { title: '评价一条信息的质量，看看有没有问题。', text: '评价 ' },
-  { title: '回看之前的评价记录，按平台和关键词筛选。', text: '查看历史评价' }
+  { title: '今天都有什么热点，帮我找找来源和原文。' },
+  { title: '帮我查查一条新闻的原始出处和官方通报。' },
+  { title: '教我怎么看一条信息的质量。' },
+  { title: '怎么判断一条消息可不可信？' }
 ]
 
 const order = ref(0)
@@ -138,7 +138,7 @@ onBeforeUnmount(() => {
               :key="item.title"
               type="button"
               class="hero-suggestion"
-              @click="onSuggestion(item.text)"
+              @click="onSuggestion(item.title)"
             >
               <span class="hero-suggestion__dot" />
               <span class="hero-suggestion__text">{{ item.title }}</span>
