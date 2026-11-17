@@ -269,7 +269,8 @@ onBeforeUnmount(() => {
   align-items: flex-start;
   gap: 12px;
   width: 100%;
-  margin-top: 18px;
+  max-width: 560px;
+  margin: 18px auto 0;
   text-align: left;
 }
 
@@ -279,11 +280,11 @@ onBeforeUnmount(() => {
   gap: 10px;
   width: fit-content;
   max-width: 100%;
-  padding: 13px 18px;
-  border: 1px solid var(--os-border-soft);
-  border-radius: 14px;
-  background: #faf7f2;
-  color: var(--os-text-2);
+  padding: 14px 20px;
+  border: 1px solid #e3d6c6;
+  border-radius: 16px;
+  background: #f6efe6;
+  color: var(--os-text);
   font-family: inherit;
   font-size: 13px;
   line-height: 1.6;
@@ -299,8 +300,8 @@ onBeforeUnmount(() => {
 }
 
 .hero-suggestion:hover {
-  border-color: rgba(184, 66, 45, 0.28);
-  background: #fdf9f4;
+  border-color: rgba(184, 66, 45, 0.32);
+  background: #fbf5ed;
 }
 
 .hero-suggestion__dot {
