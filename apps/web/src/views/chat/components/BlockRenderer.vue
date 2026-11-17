@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import CollapsibleCard from '@/components/CollapsibleCard.vue'
 import type { UiBlock } from '@/types/agent'
 
 const emit = defineEmits<{
@@ -68,24 +69,22 @@ function factLabel(status: string): string {
     </div>
 
     <!-- comment table -->
-    <div v-else-if="block.type === 'comment_table'" class="block__card">
-      <header class="block__head">
-        <div>
-          <h3>{{ String(block.payload.title ?? '评论采集结果') }}</h3>
-          <p>共 {{ Number(block.payload.total ?? 0) }} 条</p>
-        </div>
-        <div class="block__actions">
-          <button
-            v-for="action in block.actions"
-            :key="action.id"
-            type="button"
-            class="block__btn"
-            @click="emit('action', action.id, block)"
-          >
-            {{ action.label }}
-          </button>
-        </div>
-      </header>
+    <CollapsibleCard
+      v-else-if="block.type === 'comment_table'"
+      title="评论采集结果"
+      :subtitle="`共 ${Number(block.payload.total ?? 0)} 条`"
+    >
+      <template #actions>
+        <button
+          v-for="action in block.actions"
+          :key="action.id"
+          type="button"
+          class="block__btn"
+          @click.stop="emit('action', action.id, block)"
+        >
+          {{ action.label }}
+        </button>
+      </template>
       <div class="block__table-wrap">
         <table class="block__table">
           <thead>
@@ -107,13 +106,13 @@ function factLabel(status: string): string {
           </tbody>
         </table>
       </div>
-    </div>
+    </CollapsibleCard>
 
     <!-- hot list -->
-    <div v-else-if="block.type === 'hot_list'" class="block__card">
-      <header class="block__head">
-        <h3>热点 · {{ String(block.payload.keyword ?? '') }}</h3>
-      </header>
+    <CollapsibleCard
+      v-else-if="block.type === 'hot_list'"
+      :title="`热点 · ${String(block.payload.keyword ?? '')}`"
+    >
       <ul class="block__list">
         <li
           v-for="(item, index) in (block.payload.items as Array<Record<string, unknown>>) ?? []"
@@ -128,14 +127,25 @@ function factLabel(status: string): string {
       <p v-if="((block.payload.warnings as string[]) ?? []).length > 0" class="block__hint">
         部分链接未解析为源站，请以原文为准。
       </p>
-    </div>
+    </CollapsibleCard>
 
     <!-- evaluation card -->
-    <div v-else-if="block.type === 'evaluation_card'" class="block__card">
-      <header class="block__head">
-        <h3>信息质量评价</h3>
-        <span class="block__badge">{{ factLabel(asEvaluation(block.payload).factStatus) }}</span>
-      </header>
+    <CollapsibleCard
+      v-else-if="block.type === 'evaluation_card'"
+      title="信息质量评价"
+      :subtitle="factLabel(asEvaluation(block.payload).factStatus)"
+    >
+      <template #actions>
+        <button
+          v-for="action in block.actions"
+          :key="action.id"
+          type="button"
+          class="block__btn"
+          @click.stop="emit('action', action.id, block)"
+        >
+          {{ action.label }}
+        </button>
+      </template>
       <p class="block__summary">{{ asEvaluation(block.payload).summary }}</p>
       <div class="block__score">
         <span>辅助总分</span>
@@ -163,45 +173,34 @@ function factLabel(status: string): string {
       <p v-if="asEvaluation(block.payload).limitations.length > 0" class="block__hint">
         局限：{{ asEvaluation(block.payload).limitations.join('、') }}
       </p>
-      <div class="block__actions">
-        <button
-          v-for="action in block.actions"
-          :key="action.id"
-          type="button"
-          class="block__btn"
-          @click="emit('action', action.id, block)"
-        >
-          {{ action.label }}
-        </button>
-      </div>
-    </div>
+    </CollapsibleCard>
 
     <!-- export card -->
-    <div v-else-if="block.type === 'export_card'" class="block__card">
-      <header class="block__head">
-        <h3>导出任务</h3>
-        <span class="block__badge">{{ String(block.payload.status ?? 'queued') }}</span>
-      </header>
-      <p class="block__hint">格式：{{ String(block.payload.format ?? '') }}</p>
-      <div class="block__actions">
+    <CollapsibleCard
+      v-else-if="block.type === 'export_card'"
+      title="导出任务"
+      :subtitle="String(block.payload.status ?? 'queued')"
+    >
+      <template #actions>
         <button
           v-for="action in block.actions"
           :key="action.id"
           type="button"
           class="block__btn"
-          @click="emit('action', action.id, block)"
+          @click.stop="emit('action', action.id, block)"
         >
           {{ action.label }}
         </button>
-      </div>
-    </div>
+      </template>
+      <p class="block__hint">格式：{{ String(block.payload.format ?? '') }}</p>
+    </CollapsibleCard>
 
     <!-- source list -->
-    <div v-else-if="block.type === 'source_list'" class="block__card">
-      <header class="block__head">
-        <h3>{{ String(block.payload.title ?? '结果') }}</h3>
-        <span class="block__hint">共 {{ Number(block.payload.total ?? 0) }} 条</span>
-      </header>
+    <CollapsibleCard
+      v-else-if="block.type === 'source_list'"
+      :title="String(block.payload.title ?? '结果')"
+      :subtitle="`共 ${Number(block.payload.total ?? 0)} 条`"
+    >
       <ul class="block__list">
         <li
           v-for="(item, index) in (block.payload.items as Array<Record<string, unknown>>) ?? []"
@@ -214,7 +213,7 @@ function factLabel(status: string): string {
           <p>{{ item.platform ?? '通用' }} · {{ item.createdAt }}</p>
         </li>
       </ul>
-    </div>
+    </CollapsibleCard>
 
     <!-- progress / tool_status / confirm -->
     <div
