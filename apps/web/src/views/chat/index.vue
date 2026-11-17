@@ -14,9 +14,9 @@ const modelName = ref('')
 
 const suggestions = [
   { title: '采集这条视频的评论', text: '采集评论 ' },
-  { title: '看看最近的热点', text: '热点 人工智能' },
+  { title: '看看最近大家都在聊什么，顺便找找来源', text: '热点 人工智能' },
   { title: '评价一条信息的质量', text: '评价 ' },
-  { title: '回看历史评价', text: '查看历史评价' }
+  { title: '回看历史评价记录', text: '查看历史评价' }
 ]
 
 const order = ref(0)
@@ -123,10 +123,7 @@ onBeforeUnmount(() => {
             <img class="hero-logo" src="/goodnews.ico" alt="goodnews" />
           </div>
           <h2 class="hero-title">Hi，我是 goodnews</h2>
-          <p class="hero-desc">
-            把你的消息，变成能追溯来源的诊断卡。<br />
-            说不清的，我们一个个查。
-          </p>
+          <p class="hero-desc">贴一条消息，我帮你找来源、核对原文、标出可疑点。</p>
 
           <div class="hero-suggestions-head">
             <span>你可以这样问我</span>
@@ -215,9 +212,9 @@ onBeforeUnmount(() => {
 }
 
 .hero-logo {
-  width: 44px;
-  height: 44px;
-  border-radius: 12px;
+  width: 40px;
+  height: 40px;
+  border-radius: 11px;
 }
 
 .hero-title {
@@ -231,10 +228,10 @@ onBeforeUnmount(() => {
 
 .hero-desc {
   margin: 0 auto;
-  max-width: 460px;
   font-size: 13.5px;
   line-height: 1.8;
   color: var(--os-text-3);
+  white-space: nowrap;
 }
 
 .hero-suggestions-head {
@@ -269,17 +266,20 @@ onBeforeUnmount(() => {
 .hero-suggestions {
   display: flex;
   flex-direction: column;
+  align-items: flex-start;
   gap: 12px;
+  width: 100%;
   margin-top: 18px;
   text-align: left;
 }
 
 .hero-suggestion {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: 12px;
-  width: 100%;
-  padding: 15px 18px;
+  gap: 10px;
+  width: fit-content;
+  max-width: 100%;
+  padding: 13px 18px;
   border: 1px solid var(--os-border-soft);
   border-radius: 14px;
   background: #faf7f2;
@@ -292,6 +292,10 @@ onBeforeUnmount(() => {
   transition:
     border-color 0.16s ease,
     background-color 0.16s ease;
+}
+
+.hero-suggestion:nth-child(3) {
+  margin-left: 28px;
 }
 
 .hero-suggestion:hover {
