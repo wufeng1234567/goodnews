@@ -64,8 +64,7 @@ function toggle() {
   padding: 12px 16px;
   border-radius: var(--radius-md) var(--radius-md) 0 0;
   border-bottom: 1px solid transparent;
-  background: color-mix(in srgb, var(--color-surface) 92%, transparent);
-  backdrop-filter: blur(10px);
+  background: var(--color-surface);
   cursor: pointer;
 }
 

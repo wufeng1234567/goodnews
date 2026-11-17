@@ -188,7 +188,7 @@ onBeforeUnmount(() => {
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
-  padding: 24px 20px 8px;
+  padding: 0 20px 8px;
   display: flex;
   flex-direction: column;
   background: var(--os-bg);
@@ -196,6 +196,11 @@ onBeforeUnmount(() => {
 
 .chat-messages > * {
   flex: 0 0 auto;
+}
+
+.chat-messages > .message:first-child,
+.chat-messages > .run-status:first-child {
+  margin-top: 24px;
 }
 
 .hero {
