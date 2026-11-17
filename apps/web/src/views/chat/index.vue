@@ -211,8 +211,8 @@ onBeforeUnmount(() => {
 }
 
 .hero-title {
-  margin: 20px 0 12px;
-  font-size: 30px;
+  margin: 16px 0 10px;
+  font-size: 28px;
   font-weight: 650;
   line-height: 1.25;
   letter-spacing: -0.025em;
@@ -221,15 +221,15 @@ onBeforeUnmount(() => {
 
 .hero-desc {
   margin: 0 auto;
-  max-width: 620px;
-  font-size: 14px;
-  line-height: 1.8;
+  max-width: 560px;
+  font-size: 13.5px;
+  line-height: 1.7;
   color: var(--os-text-3);
   text-wrap: balance;
 }
 
 .hero-suggestions-head {
-  margin-top: 28px;
+  margin-top: 22px;
   color: var(--os-text-3);
   font-size: 12px;
 }
@@ -238,30 +238,31 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   width: 100%;
-  margin: 12px auto 0;
+  max-width: 520px;
+  margin: 10px auto 0;
 }
 
 .hero-suggestion {
   display: flex;
   width: fit-content;
-  max-width: min(100%, 760px);
+  max-width: min(100%, 520px);
   align-items: center;
-  gap: 10px;
-  padding: 12px 22px;
+  gap: 8px;
+  padding: 8px 14px;
   border: 1px solid transparent;
-  border-radius: 15px;
+  border-radius: 12px;
   background:
     linear-gradient(135deg, #fffdf8 0%, #fbf5ef 100%) padding-box,
     linear-gradient(135deg, rgba(203, 191, 174, 0.5), rgba(184, 66, 45, 0.16)) border-box;
   color: var(--os-text-2);
   font-family: inherit;
-  font-size: 12.5px;
-  line-height: 1.55;
+  font-size: 12px;
+  line-height: 1.45;
   text-align: left;
   box-shadow:
-    0 5px 16px rgba(60, 42, 24, 0.05),
+    0 3px 10px rgba(60, 42, 24, 0.04),
     0 1px 2px rgba(60, 42, 24, 0.03);
   transition:
     transform 0.18s ease,
@@ -275,27 +276,27 @@ onBeforeUnmount(() => {
     linear-gradient(135deg, #fffdf8 0%, #faf0ea 100%) padding-box,
     linear-gradient(135deg, rgba(184, 66, 45, 0.34), rgba(63, 107, 84, 0.22)) border-box;
   box-shadow:
-    0 9px 24px rgba(184, 66, 45, 0.1),
-    0 2px 4px rgba(60, 42, 24, 0.04);
+    0 6px 16px rgba(184, 66, 45, 0.08),
+    0 1px 3px rgba(60, 42, 24, 0.04);
 }
 
 .hero-suggestion__dot {
   flex: none;
-  width: 7px;
-  height: 7px;
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
   background: var(--gn-accent);
-  box-shadow: 0 0 0 3px rgba(184, 66, 45, 0.1);
+  box-shadow: 0 0 0 2px rgba(184, 66, 45, 0.1);
 }
 
 .hero-suggestion__text {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 1px;
 }
 
 .hero-suggestion__text strong {
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 500;
   color: var(--os-text);
 }
@@ -303,7 +304,7 @@ onBeforeUnmount(() => {
 .hero-suggestion__text em {
   font-style: normal;
   color: var(--os-text-3);
-  font-size: 12px;
+  font-size: 11.5px;
 }
 
 .run-status {
