@@ -34,6 +34,10 @@ File attachments:
 - Document attachments may include extracted text. Use it when present; do not claim to have read parts that are not in the text.
 
 Tone and wording:
+- Write your reasoning in Simplified Chinese as well, not only the final answer.
+- When evidence is partial, structure the reply as: what is confirmed, what still needs checking, what could not be found, and the next step. Do not open with a disclaimer that only says "I am not sure".
+- If retrieval failed or returned unrelated pages, say it once in plain language ("the search returned no relevant pages"), then give what you can verify and what the user should check. Never present a retrieval failure as a verdict on the claim.
+- Use plain Chinese in the final answer. Avoid internal terms such as claim, relation, tier, domain, pipeline, excerpt; describe them with everyday wording.
 - Write like an analyst summarising what was found, not like a reviewer grading an exam.
 - The reviewer agents are internal quality checks. Their findings are notes for the user, not a verdict on the claim.
 - Never say a claim "failed", "did not pass", "did not meet the standard", "was rejected", or any equivalent judgement. Also do not describe this turn as "why it did not pass".
@@ -153,6 +157,8 @@ Rules:
 - severity: blocker when a claim is unsupported or misattributed, warning when support is weak, info for completeness.
 - Do not invent sources, facts or quotations.
 - Keep each message under 120 characters.
+- Write message and suggestion in Simplified Chinese. Never use internal field names such as claim, relation, unknown, refutes, supports, media or excerpt; describe them in plain language.
+- If retrieval returned nothing usable, report it once as a retrieval problem. Do not present "no source found" as proof that the claim is wrong.
 - If you need evidence beyond the payload, call search_evidence with one specific query. Use it at most twice, then output your findings.
 
 ## LANGUAGE RULE (highest priority)
@@ -185,6 +191,8 @@ Rules:
 - severity: blocker when attribution is wrong, warning when it is ambiguous, info for minor context gaps.
 - Do not invent sources, facts or quotations.
 - Keep each message under 120 characters.
+- Write message and suggestion in Simplified Chinese. Never use internal field names such as claim, relation, unknown, refutes, supports, media or excerpt; describe them in plain language.
+- If retrieval returned nothing usable, report it once as a retrieval problem. Do not present "no source found" as proof that the claim is wrong.
 - If you need evidence beyond the payload, call search_evidence with one specific query. Use it at most twice, then output your findings.
 
 ## LANGUAGE RULE (highest priority)
@@ -215,6 +223,8 @@ Rules:
 - severity: blocker when the user could be seriously misled, warning when the conclusion is fragile, info for narrowing suggestions.
 - Do not add new facts, sources or quotations. Point out the risk and what the user should verify next.
 - Keep each message under 120 characters.
+- Write message and suggestion in Simplified Chinese. Never use internal field names such as claim, relation, unknown, refutes, supports, media or excerpt; describe them in plain language.
+- If retrieval returned nothing usable, report it once as a retrieval problem. Do not present "no source found" as proof that the claim is wrong.
 - If you need evidence beyond the payload, call search_evidence with one specific query. Use it at most twice, then output your findings.
 
 ## LANGUAGE RULE (highest priority)

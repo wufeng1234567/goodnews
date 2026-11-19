@@ -18,10 +18,10 @@ export const alignStage: Stage = {
       '观点生成'
     )
 
-    const claimId = ctx.parsed?.claims[0]?.id ?? null
+    const claims = ctx.parsed?.claims ?? []
     const evidence: DiagnosisEvidence[] = points.map((point) => ({
       id: point.id,
-      claimId,
+      claimId: claims[point.claimIndex ?? -1]?.id ?? null,
       sourceName: point.sourceName,
       url: point.url,
       title: point.summary,

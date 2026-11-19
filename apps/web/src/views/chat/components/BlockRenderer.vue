@@ -16,6 +16,11 @@ defineProps<{
   block: UiBlock
 }>()
 
+function hotMissing(block: UiBlock): boolean {
+  const warnings = (block.payload.warnings as string[] | undefined) ?? []
+  return warnings.includes('keyword_not_in_hot_board')
+}
+
 const DIMENSION_LABEL: Record<string, string> = {
   source_transparency: '来源透明度',
   evidence_support: '证据支撑',
@@ -135,20 +140,25 @@ function factLabel(status: string): string {
       v-else-if="block.type === 'hot_list'"
       :title="`热点 · ${String(block.payload.keyword ?? '')}`"
     >
-      <ul class="block__list">
-        <li
-          v-for="(item, index) in (block.payload.items as Array<Record<string, unknown>>) ?? []"
-          :key="index"
-        >
-          <a :href="String(item.url)" target="_blank" rel="noreferrer">
-            {{ item.title }}
-          </a>
-          <p>{{ item.source }} · {{ item.publishedAt ?? '时间未知' }}</p>
-        </li>
-      </ul>
-      <p v-if="((block.payload.warnings as string[]) ?? []).length > 0" class="block__hint">
-        部分链接未解析为源站，请以原文为准。
+      <p v-if="hotMissing(block)" class="block__hint">
+        当前热榜没有与「{{ block.payload.keyword }}」相关的内容，已隐藏无关条目。
       </p>
+      <template v-else>
+        <ul class="block__list">
+          <li
+            v-for="(item, index) in (block.payload.items as Array<Record<string, unknown>>) ?? []"
+            :key="index"
+          >
+            <a :href="String(item.url)" target="_blank" rel="noreferrer">
+              {{ item.title }}
+            </a>
+            <p>{{ item.source }} · {{ item.publishedAt ?? '时间未知' }}</p>
+          </li>
+        </ul>
+        <p v-if="((block.payload.warnings as string[]) ?? []).length > 0" class="block__hint">
+          部分链接未解析为源站，请以原文为准。
+        </p>
+      </template>
     </CollapsibleCard>
 
     <!-- reviewer card -->

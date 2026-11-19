@@ -86,6 +86,58 @@ export const REVIEWERS: ReviewerConfig[] = [
 
 const SEVERITIES: DiagnosisReviewSeverity[] = ['blocker', 'warning', 'info']
 
+/** 把审查意见里不小心漏出的内部标识符换成用户能读懂的说法。 */
+function humanize(message: string): string {
+  return message
+    .replace(/\bclaim\b/gi, '这条说法')
+    .replace(/\brelation\s*[=:]\s*unknown\b/gi, '系统没有判断它支持还是反驳')
+    .replace(/\bunknown\b/gi, '未判断')
+    .replace(/\brefutes\b/gi, '反驳')
+    .replace(/\bsupports\b/gi, '支持')
+    .replace(/\bmedia\b/gi, '一般媒体')
+    .replace(/\bofficial_response\b/gi, '官方回应')
+    .replace(/\bexcerpt\b/gi, '摘录')
+    .replace(/\bblocker\b/gi, '严重问题')
+}
+
+const OFF_TOPIC_CODES = new Set([
+  'retrieval_off_topic',
+  'off_topic_retrieval',
+  'off_topic_source',
+  'off_topic_sources'
+])
+
+/**
+ * 合并同类问题：同一批无关来源被逐条上报会放大成十几条「严重问题」，
+ * 对用户没有信息增量，只保留一条汇总。
+ */
+function mergeFindings(findings: DiagnosisReviewFinding[]): DiagnosisReviewFinding[] {
+  const offTopic = findings.filter((finding) => OFF_TOPIC_CODES.has(finding.code))
+  const rest = findings.filter((finding) => !OFF_TOPIC_CODES.has(finding.code))
+
+  if (offTopic.length > 0) {
+    const targets = new Set(offTopic.map((finding) => finding.target))
+    rest.unshift({
+      severity: 'blocker',
+      target: 'global',
+      code: 'retrieval_off_topic',
+      message:
+        targets.size > 1
+          ? `本次有 ${targets.size} 条来源与问题无关，不能当作证据使用`
+          : '本次检索到的来源与问题无关，不能当作证据使用',
+      suggestion: '改用官方站点或原始文件重新检索，不要把无关页面当作依据'
+    })
+  }
+
+  const seen = new Set<string>()
+  return rest.filter((finding) => {
+    const key = `${finding.code}::${finding.target}::${finding.message.slice(0, 40)}`
+    if (seen.has(key)) return false
+    seen.add(key)
+    return true
+  })
+}
+
 export function isReviewEnabled(): boolean {
   return process.env.DIAGNOSIS_REVIEW !== 'off'
 }
@@ -122,7 +174,13 @@ export function parseReviewFindings(raw: string): DiagnosisReviewFinding[] {
         ? record.suggestion.trim().slice(0, 200)
         : null
 
-    parsed.push({ severity, target, code, message: message.slice(0, 300), suggestion })
+    parsed.push({
+      severity,
+      target,
+      code,
+      message: humanize(message).slice(0, 300),
+      suggestion: suggestion ? humanize(suggestion) : null
+    })
   }
 
   return parsed
@@ -209,7 +267,7 @@ async function reviewOnce(
     return {
       reviewerId: reviewer.id,
       version: reviewer.version,
-      findings,
+      findings: mergeFindings(findings),
       degraded: false,
       durationMs: Date.now() - started
     }

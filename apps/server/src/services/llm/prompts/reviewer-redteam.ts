@@ -18,6 +18,8 @@ Rules:
 - severity: blocker when the user could be seriously misled, warning when the conclusion is fragile, info for narrowing suggestions.
 - Do not add new facts, sources or quotations. Point out the risk and what the user should verify next.
 - Keep each message under 120 characters.
+- Write message and suggestion in Simplified Chinese. Never use internal field names such as claim, relation, unknown, refutes, supports, media or excerpt; describe them in plain language.
+- If retrieval returned nothing usable, report it once as a retrieval problem. Do not present "no source found" as proof that the claim is wrong.
 - If you need evidence beyond the payload, call search_evidence with one specific query. Use it at most twice, then output your findings.
 
 ${LANGUAGE_RULE}`

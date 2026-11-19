@@ -20,6 +20,8 @@ Rules:
 - severity: blocker when a claim is unsupported or misattributed, warning when support is weak, info for completeness.
 - Do not invent sources, facts or quotations.
 - Keep each message under 120 characters.
+- Write message and suggestion in Simplified Chinese. Never use internal field names such as claim, relation, unknown, refutes, supports, media or excerpt; describe them in plain language.
+- If retrieval returned nothing usable, report it once as a retrieval problem. Do not present "no source found" as proof that the claim is wrong.
 - If you need evidence beyond the payload, call search_evidence with one specific query. Use it at most twice, then output your findings.
 
 ${LANGUAGE_RULE}`

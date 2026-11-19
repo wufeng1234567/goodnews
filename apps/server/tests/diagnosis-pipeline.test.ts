@@ -206,7 +206,10 @@ describe('diagnosis pipeline', () => {
     expect(retrieval?.message).toBe('已检索 4 域，成功 4 域')
     expect(card.searchLinks).toBe(card.nextSteps)
     expect(card.domains[0]).toMatchObject({ key: 'bing_zh', resultCount: 1 })
-    expect(card.evidence.every((item) => item.claimId === card.claims[0]?.id)).toBe(true)
+    const claimIds = new Set(card.claims.map((claim) => claim.id))
+    expect(
+      card.evidence.every((item) => item.claimId === null || claimIds.has(item.claimId))
+    ).toBe(true)
     expect(card.evidence[0]?.title).toBe(card.points[0]?.summary)
     expect(card.evidence[0]).toBeDefined()
   })

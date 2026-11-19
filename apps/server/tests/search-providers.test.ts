@@ -15,7 +15,7 @@ vi.mock('../src/services/diagnosis/search.js', async (importOriginal) => {
     ...actual,
     searchWeb: vi.fn(async () => [
       {
-        title: '示例标题',
+        title: '新能源汽车产量创新高',
         url: 'https://example.com/a',
         snippet: '示例摘要',
         sourceName: '示例媒体',
