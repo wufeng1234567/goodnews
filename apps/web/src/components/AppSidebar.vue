@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import OsIcon from './OsIcon.vue'
+import SessionList from './SessionList.vue'
 import { listAgentSessions, type AgentSession } from '@/api/resources'
 
 const props = defineProps<{ collapsed: boolean }>()
@@ -10,8 +11,6 @@ const emit = defineEmits<{ (event: 'toggle'): void; (event: 'navigate'): void }>
 const route = useRoute()
 const router = useRouter()
 const sessions = ref<AgentSession[]>([])
-const searchOpen = ref(false)
-const keyword = ref('')
 const activeSessionId = ref<string | null>(null)
 
 const DEFAULT_WIDTH = 280
@@ -68,11 +67,6 @@ const navItems = [
   { name: 'history', path: '/history', label: '历史评价', icon: 'history' }
 ]
 
-const filtered = computed(() => {
-  const q = keyword.value.trim().toLowerCase()
-  if (!q) return sessions.value
-  return sessions.value.filter((item) => item.title.toLowerCase().includes(q))
-})
 
 async function loadSessions() {
   try {
@@ -102,11 +96,9 @@ function openSession(id: string) {
   emit('navigate')
 }
 
-function formatTime(value: string): string {
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return ''
-  const pad = (n: number) => String(n).padStart(2, '0')
-  return `${date.getMonth() + 1}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
+async function onSessionDeleted(id: string) {
+  if (activeSessionId.value === id) newChat()
+  await loadSessions()
 }
 
 function onKeydown(event: KeyboardEvent) {
@@ -201,43 +193,13 @@ onBeforeUnmount(() => {
         </button>
       </nav>
 
-      <section v-if="!props.collapsed" class="sb-conv">
-        <div class="sb-conv__head">
-          <span class="sb-conv__title">智能对话</span>
-          <button
-            type="button"
-            class="sb-conv__icon"
-            :class="{ 'is-on': searchOpen }"
-            aria-label="搜索对话"
-            @click="searchOpen = !searchOpen"
-          >
-            <OsIcon name="search" :size="15" />
-          </button>
-        </div>
-
-        <div v-if="searchOpen" class="sb-conv__search">
-          <input v-model="keyword" class="sb-search-input" placeholder="搜索对话标题" />
-        </div>
-
-        <div class="sb-conv__list">
-          <button
-            v-for="item in filtered"
-            :key="item.id"
-            type="button"
-            class="sb-conv__item"
-            :class="{ 'is-active': activeSessionId === item.id }"
-            :title="item.title"
-            @click="openSession(item.id)"
-          >
-            <span class="sb-conv__name">{{ item.title }}</span>
-            <span class="sb-conv__meta">{{ formatTime(item.updated_at) }}</span>
-          </button>
-
-          <p v-if="filtered.length === 0" class="sb-conv__empty">
-            还没有对话，点上方“新建对话”开始
-          </p>
-        </div>
-      </section>
+      <SessionList
+        v-if="!props.collapsed"
+        :sessions="sessions"
+        :active-id="activeSessionId"
+        @select="openSession"
+        @deleted="onSessionDeleted"
+      />
     </div>
 
     <div class="sb-foot">
@@ -511,125 +473,6 @@ onBeforeUnmount(() => {
   margin-top: -7px;
   border-radius: 2px;
   background: var(--os-accent);
-}
-
-.sb-conv {
-  flex: none;
-  display: flex;
-  flex-direction: column;
-  margin-top: 16px;
-  padding-bottom: 4px;
-}
-
-.sb-conv__head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  height: 26px;
-  padding: 0 4px 0 9px;
-  flex-shrink: 0;
-}
-
-.sb-conv__title {
-  font-size: 11px;
-  font-weight: 500;
-  letter-spacing: 0.06em;
-  color: var(--os-text-4);
-  user-select: none;
-}
-
-.sb-conv__icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 22px;
-  height: 22px;
-  padding: 0;
-  border: none;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--os-text-4);
-}
-
-.sb-conv__icon:hover,
-.sb-conv__icon.is-on {
-  background: var(--os-bg-hover);
-  color: var(--os-text-2);
-}
-
-.sb-conv__search {
-  padding: 2px 2px 6px;
-}
-
-.sb-search-input {
-  width: 100%;
-  height: 30px;
-  padding: 0 9px;
-  border: 1px solid var(--os-border);
-  border-radius: var(--os-radius-sm);
-  background: var(--gn-card);
-  color: var(--os-text);
-  font-size: 13px;
-  outline: none;
-}
-
-.sb-search-input:focus {
-  border-color: var(--dsw-static-neutral-bluish-400);
-}
-
-.sb-conv__list {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-  padding: 2px 2px 4px;
-}
-
-.sb-conv__item {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  width: 100%;
-  padding: 7px 9px;
-  border: none;
-  border-radius: var(--os-radius-sm);
-  background: transparent;
-  color: var(--os-text-2);
-  text-align: left;
-  transition:
-    background-color var(--ds-duration-fast) var(--ds-ease-in-out),
-    color var(--ds-duration-fast) var(--ds-ease-in-out);
-}
-
-.sb-conv__item:hover {
-  background: var(--os-bg-hover);
-  color: var(--os-text);
-}
-
-.sb-conv__item.is-active {
-  background: var(--os-bg-active);
-}
-
-.sb-conv__name {
-  font-size: 13px;
-  line-height: 1.4;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.sb-conv__meta {
-  font-size: 11px;
-  line-height: 1.3;
-  color: var(--os-text-4);
-}
-
-.sb-conv__empty {
-  margin: 10px 4px;
-  font-size: 12px;
-  line-height: 1.6;
-  color: var(--os-text-4);
 }
 
 .sb-foot {

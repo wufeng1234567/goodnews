@@ -112,4 +112,13 @@ export async function agentRoutes(
       }))
     }
   })
+
+  app.delete('/agent/sessions/:id', async (request, reply) => {
+    const { id } = request.params as { id: string }
+    const result = db.prepare('DELETE FROM agent_sessions WHERE id = ?').run(id)
+    if (result.changes === 0) {
+      return reply.code(404).send({ code: 'NOT_FOUND', message: '会话不存在' })
+    }
+    return { id, deleted: true }
+  })
 }

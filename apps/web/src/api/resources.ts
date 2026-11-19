@@ -129,6 +129,12 @@ export function listAgentSessions(): Promise<{ items: AgentSession[] }> {
   return apiFetch<{ items: AgentSession[] }>('/agent/sessions')
 }
 
+export function deleteAgentSession(id: string): Promise<{ id: string; deleted: boolean }> {
+  return apiFetch<{ id: string; deleted: boolean }>(`/agent/sessions/${id}`, {
+    method: 'DELETE'
+  })
+}
+
 export function listHistory(params: {
   platform?: string
   q?: string
@@ -520,14 +526,14 @@ export const DIAGNOSIS_QUESTION_LABELS: Record<
 }
 
 export const DIAGNOSIS_REVIEWER_LABELS: Record<DiagnosisReviewerId, string> = {
-  evidence: '证据审查',
-  attribution: '归属与语境',
-  redteam: '反方审查'
+  evidence: '来源核对',
+  attribution: '出处与时间',
+  redteam: '反方挑错'
 }
 
 export const DIAGNOSIS_SEVERITY_LABELS: Record<DiagnosisReviewSeverity, string> = {
-  blocker: '阻断',
-  warning: '警告',
+  blocker: '严重',
+  warning: '注意',
   info: '提示'
 }
 
