@@ -22,14 +22,28 @@ export type DiagnosisEntity = {
   type: DiagnosisEntityType
 }
 
+/** LLM 判定的可核查性类型，不靠关键词表硬编码。 */
+export type DiagnosisVerifiability =
+  | 'public_fact'
+  | 'internal_policy'
+  | 'attributed_statement'
+  | 'explanation'
+
 export type DiagnosisClaim = {
   id: string
   text: string
+  /** 可核查性；未判定时按公开事实处理。 */
+  verifiability?: DiagnosisVerifiability
+  /** 内部规定所属范围（如「学校」「某公司」），由 LLM 从原文提取。 */
+  scope?: string
 }
 
 export type DiagnosisEvidenceRelation = 'supports' | 'refutes' | 'context' | 'unknown'
 
 export type DiagnosisSourceTier = 'official' | 'media' | 'academic' | 'other'
+
+/** 证据来源：常规检索 / 审查员补充 / 上一轮复用。 */
+export type DiagnosisEvidenceOrigin = 'search' | 'reviewer' | 'previous'
 
 export type DiagnosisEvidence = {
   id: string
@@ -41,6 +55,7 @@ export type DiagnosisEvidence = {
   excerpt: string
   relation: DiagnosisEvidenceRelation
   sourceTier: DiagnosisSourceTier
+  origin?: DiagnosisEvidenceOrigin
 }
 
 export type DiagnosisDetectorKey =

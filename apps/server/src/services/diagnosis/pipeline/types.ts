@@ -61,6 +61,14 @@ export type DiagnosisContext = {
   points?: DiagnosisPoint[]
   contradictions?: DiagnosisContradiction[]
   evidence?: DiagnosisEvidence[]
+  /** 审查员用 search_evidence 额外找到的来源，回灌到卡片与最终回复。 */
+  supplementaryEvidence?: DiagnosisEvidence[]
+  /** 同会话上一轮的分析卡，用于追问时复用证据。 */
+  previousCard?: DiagnosisCard
+  /** 新 claim 下标 → 上一轮 claim id 的复用映射。 */
+  reusedClaimIds?: Map<number, string>
+  /** 本轮问题与上一轮基本相同，直接复用上一轮全部证据。 */
+  reuseAllEvidence?: boolean
   tags?: DiagnosisTag[]
   nextSteps?: DiagnosisSearchLink[]
   notFound?: string[]

@@ -343,5 +343,20 @@ CREATE TABLE IF NOT EXISTS session_files (
 );
 CREATE INDEX IF NOT EXISTS idx_session_files_session ON session_files(session_id, created_at);
 `
+  },
+  {
+    version: 7,
+    name: 'diagnosis_snapshots',
+    sql: `
+CREATE TABLE IF NOT EXISTS diagnosis_snapshots (
+  id          TEXT PRIMARY KEY,
+  session_id  TEXT NOT NULL,
+  input_text  TEXT NOT NULL,
+  card_json   TEXT NOT NULL,
+  created_at  TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_diagnosis_snapshots_session
+  ON diagnosis_snapshots(session_id, created_at);
+`
   }
 ]

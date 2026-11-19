@@ -11,6 +11,8 @@ import type { DiagnosisContext, PipelineDeps, Stage, StageName, StageTrace } fro
 export type PipelineOptions = {
   onProgress?: (message: string) => void
   onReview?: (review: DiagnosisReview) => void
+  /** 当前会话 id；有值时加载上一轮分析快照并在结束后写入新快照。 */
+  sessionId?: string
 }
 
 const STAGE_LABELS: Record<StageName, string> = {
@@ -54,6 +56,10 @@ export async function runDiagnosisPipeline(
     ...(options?.onReview ? { onReview: options.onReview } : {})
   }
 
+  if (options?.sessionId) {
+    ctx.previousCard = deps.repo.loadLatestSnapshot(options.sessionId) ?? undefined
+  }
+
   for (const stage of DIAGNOSIS_STAGES) {
     options?.onProgress?.(STAGE_LABELS[stage.name])
     const started = Date.now()
@@ -71,6 +77,10 @@ export async function runDiagnosisPipeline(
   if (!ctx.card) throw new Error('信息分析流程未产出分析卡')
 
   deps.repo.save(ctx.card)
+
+  if (options?.sessionId) {
+    deps.repo.saveSnapshot(options.sessionId, ctx.card)
+  }
 
   try {
     deps.repo.purgeExpiredCache(ctx.createdAt)

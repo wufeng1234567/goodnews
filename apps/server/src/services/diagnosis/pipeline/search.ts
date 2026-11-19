@@ -147,6 +147,33 @@ export const searchStage: Stage = {
       return { status: 'failed', warnings: ['缺少检索条件，已跳过多域检索'] }
     }
 
+    const claims = ctx.parsed?.claims ?? []
+    const checkable = claims.filter((claim) => claim.verifiability !== 'internal_policy')
+    const allInternal = claims.length > 0 && checkable.length === 0
+    const allReused =
+      claims.length > 0 && (ctx.reusedClaimIds?.size ?? 0) >= claims.length
+
+    if (allInternal || allReused) {
+      ctx.runs = []
+      ctx.domains = []
+      ctx.uncoveredDomains = []
+      ctx.hits = []
+      ctx.detectors.push({
+        key: 'source_retrieval',
+        status: 'skipped',
+        durationMs: Date.now() - started,
+        message: allReused ? '本次问题与上一轮相同，复用已有证据' : '本次问题属于组织内部规定，未做外部检索'
+      })
+      return {
+        status: 'skipped',
+        warnings: [
+          allReused
+            ? '本次问题与上一轮相同，已复用已有证据'
+            : '本次问题属于组织内部规定，公开检索无法确认'
+        ]
+      }
+    }
+
     const topic = profile.topic ?? 'general'
     const domains = domainsForTopic(topic)
     const queries = buildDomainQueries(ctx.queries ?? [], profile, zhQuery, domains)

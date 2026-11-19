@@ -1,5 +1,10 @@
 import { randomUUID } from 'node:crypto'
-import type { DiagnosisClaim, DiagnosisEntity, DiagnosisEntityType } from '@goodnews/contracts'
+import type {
+  DiagnosisClaim,
+  DiagnosisEntity,
+  DiagnosisEntityType,
+  DiagnosisVerifiability
+} from '@goodnews/contracts'
 import type { LlmClient } from '../llm/client.js'
 import { getPrompt } from '../llm/prompts/index.js'
 
@@ -17,6 +22,37 @@ const ENTITY_TYPES: DiagnosisEntityType[] = [
   'location',
   'other'
 ]
+
+const VERIFIABILITY_VALUES: DiagnosisVerifiability[] = [
+  'public_fact',
+  'internal_policy',
+  'attributed_statement',
+  'explanation'
+]
+
+/** 兼容两种 claim 结构：字符串（旧格式）与带可核查性标签的对象。 */
+function asClaim(entry: unknown): DiagnosisClaim | null {
+  if (typeof entry === 'string') {
+    const text = entry.trim()
+    return text ? { id: randomUUID(), text } : null
+  }
+
+  const record = asRecord(entry)
+  const text = asString(record.text)
+  if (!text) return null
+
+  const verifiability = VERIFIABILITY_VALUES.includes(record.verifiability as DiagnosisVerifiability)
+    ? (record.verifiability as DiagnosisVerifiability)
+    : undefined
+  const scope = asString(record.scope).slice(0, 40) || undefined
+
+  return {
+    id: randomUUID(),
+    text,
+    ...(verifiability ? { verifiability } : {}),
+    ...(scope ? { scope } : {})
+  }
+}
 
 
 export function extractJson(raw: string): unknown {
@@ -125,8 +161,8 @@ export async function parseInput(
 
     const claims: DiagnosisClaim[] = []
     for (const entry of rawClaims) {
-      const claimText = asString(entry)
-      if (claimText) claims.push({ id: randomUUID(), text: claimText })
+      const claim = asClaim(entry)
+      if (claim) claims.push(claim)
     }
 
     if (entities.length === 0 && claims.length === 0) {

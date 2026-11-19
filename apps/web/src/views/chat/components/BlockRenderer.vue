@@ -65,11 +65,15 @@ type DiagnosisCardPayload = {
   headline: string
   understanding: string
   points: Array<{ id: string; summary: string; sourceName: string; url: string }>
-  evidence: unknown[]
+  evidence: Array<{ id: string; origin?: string }>
 }
 
 function asDiagnosisCard(payload: Record<string, unknown>): DiagnosisCardPayload {
   return payload.card as DiagnosisCardPayload
+}
+
+function extraEvidence(block: UiBlock, origin: 'reviewer' | 'previous'): number {
+  return asDiagnosisCard(block.payload).evidence.filter((item) => item.origin === origin).length
 }
 
 function asReview(payload: Record<string, unknown>): DiagnosisReview {
@@ -205,6 +209,12 @@ function factLabel(status: string): string {
         <p class="diag__meta">
           观点 {{ asDiagnosisCard(block.payload).points.length }} 条 · 来源
           {{ asDiagnosisCard(block.payload).evidence.length }} 条
+          <span v-if="extraEvidence(block, 'reviewer') > 0">
+            · 含审查员补充 {{ extraEvidence(block, 'reviewer') }} 条
+          </span>
+          <span v-if="extraEvidence(block, 'previous') > 0">
+            · 复用上一轮 {{ extraEvidence(block, 'previous') }} 条
+          </span>
         </p>
         <ul class="diag__points">
           <li

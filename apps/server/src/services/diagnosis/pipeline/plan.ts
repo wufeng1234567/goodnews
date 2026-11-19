@@ -100,6 +100,66 @@ export function filterQueriesByEntities(
   )
 }
 
+/** 2-gram Jaccard，用于判断本轮是不是在追问同一个问题。 */
+export function questionSimilarity(a: string, b: string): number {
+  const grams = (value: string) => {
+    const text = value.replace(/[^\u3400-\u9fffA-Za-z0-9]/g, '')
+    const set = new Set<string>()
+    for (let index = 0; index + 2 <= text.length; index += 1) {
+      set.add(text.slice(index, index + 2))
+    }
+    return set
+  }
+
+  const left = grams(a)
+  const right = grams(b)
+  if (left.size === 0 || right.size === 0) return 0
+
+  let hit = 0
+  for (const gram of left) if (right.has(gram)) hit += 1
+  return hit / (left.size + right.size - hit)
+}
+
+export function isSameQuestion(text: string, previousText: string): boolean {
+  return questionSimilarity(text, previousText) >= 0.45
+}
+
+/**
+ * 找出与上一轮重复的陈述：归一化后相等，或一方包含另一方且长度足够。
+ * 命中的陈述不再重复检索，直接复用上一轮证据。
+ */
+export function findReusedClaims(
+  current: Array<{ text: string }>,
+  previous: Array<{ id: string; text: string }>
+): Map<number, string> {
+  const normalize = (value: string) =>
+    value.replace(/[\s，。！？；：、,.!?;:'"「」《》()（）]/g, '')
+
+  const mapping = new Map<number, string>()
+  const used = new Set<string>()
+
+  current.forEach((claim, index) => {
+    const text = normalize(claim.text)
+    if (text.length < 6) return
+
+    const match = previous.find((item) => {
+      if (used.has(item.id)) return false
+      const candidate = normalize(item.text)
+      return (
+        candidate === text ||
+        (candidate.length >= 8 && (candidate.includes(text) || text.includes(candidate)))
+      )
+    })
+
+    if (match) {
+      mapping.set(index, match.id)
+      used.add(match.id)
+    }
+  })
+
+  return mapping
+}
+
 export async function planQueries(
   llm: LlmClient,
   text: string,
@@ -177,6 +237,42 @@ export const planStage: Stage = {
     ctx.profile = profile
     ctx.query = buildZhQuery(parsed, profile)
     queries = filterQueriesByEntities(queries, parsed.entities)
+
+    // 组织内部规定（报销、审批、考勤等）公开网络无法核查，不生成外部检索式
+    const internalIndexes = new Set(
+      parsed.claims
+        .map((claim, index) => (claim.verifiability === 'internal_policy' ? index : -1))
+        .filter((index) => index >= 0)
+    )
+    if (internalIndexes.size > 0) {
+      queries = queries.filter(
+        (query) => query.claimIndex === undefined || !internalIndexes.has(query.claimIndex)
+      )
+    }
+
+    // 同一问题追问时整题复用；否则按陈述逐条匹配
+    const previous = ctx.previousCard
+    const sameQuestion = previous ? isSameQuestion(ctx.text, previous.inputText) : false
+    ctx.reuseAllEvidence = sameQuestion
+
+    const reusedClaimIds = sameQuestion
+      ? new Map(
+          parsed.claims
+            .map(
+              (_, index) =>
+                [index, previous?.claims[index]?.id ?? previous?.claims[0]?.id ?? ''] as const
+            )
+            .filter((entry) => entry[1].length > 0)
+        )
+      : previous
+        ? findReusedClaims(parsed.claims, previous.claims)
+        : new Map<number, string>()
+    ctx.reusedClaimIds = reusedClaimIds
+    if (reusedClaimIds.size > 0) {
+      queries = queries.filter(
+        (query) => query.claimIndex === undefined || !reusedClaimIds.has(query.claimIndex)
+      )
+    }
     // claimIndex 越界时丢弃归属，避免卡片显示不存在的陈述编号
     const claimCount = parsed.claims.length
     queries = queries.map((query) =>

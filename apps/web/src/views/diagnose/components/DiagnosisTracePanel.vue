@@ -35,7 +35,16 @@ const STATUS_LABELS: Record<string, string> = {
 
       <p class="trace__heading">原子陈述</p>
       <ol class="trace__list">
-        <li v-for="claim in card.claims" :key="claim.id">{{ claim.text }}</li>
+        <li v-for="claim in card.claims" :key="claim.id">
+          {{ claim.text }}
+          <em v-if="claim.verifiability === 'internal_policy'" class="trace__tag">
+            组织内部规定{{ claim.scope ? `（${claim.scope}）` : '' }}，公开查不到
+          </em>
+          <em v-else-if="claim.verifiability === 'attributed_statement'" class="trace__tag">
+            他人说法
+          </em>
+          <em v-else-if="claim.verifiability === 'explanation'" class="trace__tag">需要解释</em>
+        </li>
       </ol>
 
       <p class="trace__heading">检测器状态</p>
@@ -122,6 +131,18 @@ const STATUS_LABELS: Record<string, string> = {
   background: var(--os-bg-subtle);
   color: var(--os-text-2);
   font-size: 12px;
+}
+
+.trace__tag {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--os-bg-subtle);
+  color: var(--os-text-2);
+  font-size: 11px;
+  font-style: normal;
+  white-space: nowrap;
 }
 
 .trace__list {

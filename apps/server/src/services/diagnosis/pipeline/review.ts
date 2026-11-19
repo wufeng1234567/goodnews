@@ -1,5 +1,7 @@
+import { randomUUID } from 'node:crypto'
 import type { DiagnosisContext, Stage, StageDeps } from './types.js'
 import type {
+  DiagnosisEvidence,
   DiagnosisReview,
   DiagnosisReviewFinding,
   DiagnosisReviewSeverity,
@@ -60,6 +62,8 @@ async function runSearchEvidence(
     now: ctx.now
   })
 
+  collectSupplementary(result.hits, ctx)
+
   return JSON.stringify({
     provider: result.provider,
     hits: result.hits.map((hit) => ({
@@ -70,6 +74,44 @@ async function runSearchEvidence(
       snippet: hit.snippet.slice(0, 240)
     }))
   })
+}
+
+/** 审查员搜到的来源不能只停在审查对话里，要回灌到卡片与最终回复。 */
+function collectSupplementary(
+  hits: Array<{
+    title: string
+    url: string
+    sourceName: string
+    publishedAt?: string | null
+    snippet: string
+    sourceTier?: DiagnosisEvidence['sourceTier']
+  }>,
+  ctx: DiagnosisContext
+): void {
+  const known = new Set([
+    ...(ctx.evidence ?? []).map((item) => item.url),
+    ...(ctx.supplementaryEvidence ?? []).map((item) => item.url)
+  ])
+
+  for (const hit of hits) {
+    if (known.has(hit.url)) continue
+    known.add(hit.url)
+
+    const evidence: DiagnosisEvidence = {
+      id: randomUUID(),
+      claimId: null,
+      sourceName: hit.sourceName,
+      url: hit.url,
+      title: hit.title,
+      publishedAt: hit.publishedAt ?? null,
+      excerpt: hit.snippet.slice(0, MAX_EXCERPT_CHARS),
+      relation: 'context',
+      sourceTier: hit.sourceTier ?? 'other',
+      origin: 'reviewer'
+    }
+
+    ctx.supplementaryEvidence = [...(ctx.supplementaryEvidence ?? []), evidence]
+  }
 }
 
 type ReviewerConfig = {
@@ -189,7 +231,12 @@ export function parseReviewFindings(raw: string): DiagnosisReviewFinding[] {
 export function buildReviewPayload(ctx: DiagnosisContext): string {
   return JSON.stringify({
     question: ctx.text,
-    claims: (ctx.parsed?.claims ?? []).map((claim) => ({ id: claim.id, text: claim.text })),
+    claims: (ctx.parsed?.claims ?? []).map((claim) => ({
+      id: claim.id,
+      text: claim.text,
+      verifiability: claim.verifiability ?? 'public_fact',
+      ...(claim.scope ? { scope: claim.scope } : {})
+    })),
     points: (ctx.points ?? []).map((point) => ({
       id: point.id,
       summary: point.summary,
@@ -318,6 +365,11 @@ export const reviewStage: Stage = {
 
     ctx.reviews = reviews
 
+    const extra = ctx.supplementaryEvidence ?? []
+    if (extra.length > 0) {
+      ctx.evidence = [...(ctx.evidence ?? []), ...extra]
+    }
+
     const okCount = reviews.filter((review) => !review.degraded).length
     if (okCount === 0) return { status: 'degraded', warnings: ['全部专家审查失败'] }
 
@@ -326,6 +378,7 @@ export const reviewStage: Stage = {
     )
     const warnings: string[] = []
     if (blockers.length > 0) warnings.push(`专家审查发现 ${blockers.length} 个阻断问题`)
+    if (extra.length > 0) warnings.push(`审查员补充了 ${extra.length} 条来源`)
 
     return { status: 'ok', warnings }
   }

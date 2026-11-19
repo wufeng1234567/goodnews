@@ -177,6 +177,35 @@ export class DiagnosisRepository {
     const result = this.db.prepare('DELETE FROM search_cache WHERE expires_at <= ?').run(now)
     return Number(result.changes)
   }
+
+  /** 保存本次分析快照，供同会话追问时复用证据。 */
+  saveSnapshot(sessionId: string, card: DiagnosisCard): void {
+    try {
+      this.db
+        .prepare(
+          `INSERT INTO diagnosis_snapshots (id, session_id, input_text, card_json, created_at)
+           VALUES (?, ?, ?, ?, ?)`
+        )
+        .run(randomUUID(), sessionId, card.inputText, JSON.stringify(card), card.createdAt)
+    } catch {
+      // 快照写入失败不影响本次分析结果
+    }
+  }
+
+  /** 读取同会话最近一次分析快照；没有时返回 null。 */
+  loadLatestSnapshot(sessionId: string): DiagnosisCard | null {
+    try {
+      const row = this.db
+        .prepare(
+          `SELECT card_json FROM diagnosis_snapshots
+           WHERE session_id = ? ORDER BY rowid DESC LIMIT 1`
+        )
+        .get(sessionId) as CardRow | undefined
+      return row ? (JSON.parse(row.card_json) as DiagnosisCard) : null
+    } catch {
+      return null
+    }
+  }
 }
 
 export type { DiagnosisDetector }

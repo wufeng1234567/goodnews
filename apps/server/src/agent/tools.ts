@@ -470,7 +470,8 @@ export const TOOLS: ToolDefinition[] = [
       try {
         const card = await ctx.diagnosis.diagnose(input, {
           ...(ctx.onProgress ? { onProgress: ctx.onProgress } : {}),
-          ...(ctx.onReview ? { onReview: ctx.onReview } : {})
+          ...(ctx.onReview ? { onReview: ctx.onReview } : {}),
+          ...(ctx.sessionId ? { sessionId: ctx.sessionId } : {})
         })
         return {
           ok: true,

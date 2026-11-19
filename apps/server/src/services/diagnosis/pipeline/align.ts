@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import type { DiagnosisEvidence } from '@goodnews/contracts'
 import { buildPoints } from '../points.js'
 import { withTimeout } from './timeout.js'
@@ -36,9 +37,35 @@ export const alignStage: Stage = {
             : 'other'
     }))
 
+    const reused: DiagnosisEvidence[] = []
+    const previous = ctx.previousCard
+    if (previous) {
+      const known = new Set(evidence.map((item) => item.url))
+      const firstNewClaim = claims[0]
+
+      if (ctx.reuseAllEvidence && firstNewClaim) {
+        for (const item of previous.evidence ?? []) {
+          if (known.has(item.url)) continue
+          known.add(item.url)
+          reused.push({ ...item, id: randomUUID(), claimId: firstNewClaim.id, origin: 'previous' })
+        }
+      } else if (ctx.reusedClaimIds) {
+        for (const [newIndex, oldId] of ctx.reusedClaimIds) {
+          const newClaim = claims[newIndex]
+          if (!newClaim) continue
+
+          for (const item of previous.evidence ?? []) {
+            if (item.claimId !== oldId || known.has(item.url)) continue
+            known.add(item.url)
+            reused.push({ ...item, id: randomUUID(), claimId: newClaim.id, origin: 'previous' })
+          }
+        }
+      }
+    }
+
     ctx.points = points
     ctx.contradictions = contradictions
-    ctx.evidence = evidence
+    ctx.evidence = [...evidence, ...reused]
 
     return { status: 'ok' }
   }

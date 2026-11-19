@@ -48,9 +48,28 @@ export function buildTags(
 
 export function buildHeadline(
   points: Array<{ sourceIdentity: string }>,
-  contradictions: Array<unknown>
+  contradictions: Array<unknown>,
+  internalCount = 0,
+  supplementaryCount = 0,
+  previousCount = 0
 ): string {
-  if (points.length === 0) return '未检索到可追溯来源，需人工确认'
+  if (points.length === 0) {
+    const extras: string[] = []
+    if (previousCount > 0) extras.push(`复用上一轮 ${previousCount} 条证据`)
+    if (supplementaryCount > 0) extras.push(`审查员补充 ${supplementaryCount} 条来源`)
+
+    if (extras.length > 0) {
+      const suffix =
+        internalCount > 0
+          ? `；另有 ${internalCount} 条属于组织内部规定，需要该组织提供依据`
+          : '，需核对原文'
+      return `本次未检索到新观点，${extras.join('，')}${suffix}`
+    }
+
+    return internalCount > 0
+      ? `其中 ${internalCount} 条属于组织内部规定，公开检索无法确认，需要该组织提供依据`
+      : '未检索到可追溯来源，需人工确认'
+  }
   if (contradictions.length > 0) {
     return `找到 ${points.length} 条观点，存在相互矛盾的说法，需人工判断`
   }
@@ -79,6 +98,26 @@ export const assembleStage: Stage = {
     const understanding = buildUnderstanding(parsed.entities, profile)
     const notFound = buildNotFound(runs, profile)
     const nextSteps = buildNextSteps(ctx.text, parsed.entities, profile)
+
+    const internalClaims = parsed.claims.filter(
+      (claim) => claim.verifiability === 'internal_policy'
+    )
+    if (internalClaims.length > 0) {
+      const scopes = [...new Set(internalClaims.map((claim) => claim.scope).filter(Boolean))]
+      notFound.push(
+        `有 ${internalClaims.length} 条属于${scopes.length > 0 ? `${scopes.join(' / ')}的` : '组织'}内部规定，公开检索无法确认，需要你提供正式文件、通知或负责人引用的依据`
+      )
+    }
+
+    const supplementary = (ctx.evidence ?? []).filter((item) => item.origin === 'reviewer')
+    if (supplementary.length > 0) {
+      notFound.push(`审查员另外补充了 ${supplementary.length} 条来源，已计入证据列表，请核对原文`)
+    }
+
+    const previousEvidence = (ctx.evidence ?? []).filter((item) => item.origin === 'previous')
+    if (previousEvidence.length > 0) {
+      notFound.push(`已复用上一轮 ${previousEvidence.length} 条证据，请核对是否仍然有效`)
+    }
 
     const blockerMap = new Map<string, string[]>()
     for (const review of ctx.reviews ?? []) {
@@ -126,7 +165,13 @@ export const assembleStage: Stage = {
       imageUrls: ctx.imageUrls,
       understanding,
       entityProfile: profile,
-      headline: buildHeadline(points, contradictions),
+      headline: buildHeadline(
+        points,
+        contradictions,
+        internalClaims.length,
+        supplementary.length,
+        previousEvidence.length
+      ),
       tags,
       entities: parsed.entities,
       claims: parsed.claims,

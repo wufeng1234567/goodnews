@@ -378,6 +378,8 @@ export type DiagnosisEntity = {
 export type DiagnosisClaim = {
   id: string
   text: string
+  verifiability?: 'public_fact' | 'internal_policy' | 'attributed_statement' | 'explanation'
+  scope?: string
 }
 
 export type DiagnosisEvidence = {
@@ -390,6 +392,7 @@ export type DiagnosisEvidence = {
   excerpt: string
   relation: 'supports' | 'refutes' | 'context' | 'unknown'
   sourceTier: 'official' | 'media' | 'academic' | 'other'
+  origin?: 'search' | 'reviewer' | 'previous'
 }
 
 export type DiagnosisDetector = {
