@@ -139,12 +139,19 @@ export function useAgentChat() {
       .map((item) => `[文档：${item.name}]\n${item.text}`)
       .join('\n\n')
 
-    const hasImage = attachments.some((item) => item.kind === 'image')
+    const ocrBlocks = attachments
+      .filter((item) => item.kind === 'image' && item.ocrText)
+      .map((item) => `[图片文字：${item.name}]\n${item.ocrText}`)
+      .join('\n\n')
+
+    const textBlocks = [docBlocks, ocrBlocks].filter(Boolean).join('\n\n')
+    const hasUnreadableImage = attachments.some((item) => item.kind === 'image' && !item.ocrText)
+
     const attachmentBlock =
       attachments.length > 0
-        ? `${docBlocks ? `\n\n${docBlocks}` : ''}\n\n[本条消息附带的文件]\n${attachments
+        ? `${textBlocks ? `\n\n${textBlocks}` : ''}\n\n[本条消息附带的文件]\n${attachments
             .map((item, index) => `${index + 1}. ${item.name}：${item.url}`)
-            .join('\n')}${hasImage ? '\n\n（当前模型无法读取图片内容，请不要描述画面；如需分析请让用户补充文字或原始链接。）' : ''}`
+            .join('\n')}${hasUnreadableImage ? '\n\n（部分图片未识别出文字，模型无法查看画面；如需分析请让用户补充说明。）' : ''}`
         : ''
 
     try {

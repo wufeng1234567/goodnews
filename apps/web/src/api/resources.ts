@@ -45,6 +45,8 @@ export type UploadedFile = {
   kind: 'image' | 'document'
   createdAt: string
   text?: string
+  /** 图片 OCR 识别出的文字；识别不出时为空。 */
+  ocrText?: string
   docKind?: string
   images?: UploadedFile[]
 }

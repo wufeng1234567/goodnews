@@ -4,6 +4,7 @@ import { extname, join } from 'node:path'
 import type { FastifyInstance } from 'fastify'
 import type { Db } from '../../infra/db/connection.js'
 import { parseDocument } from '../../services/documents/service.js'
+import { recognizeImage } from '../../services/ocr/service.js'
 
 const IMAGE_TYPES: Record<string, { ext: string }> = {
   'image/png': { ext: 'png' },
@@ -28,15 +29,24 @@ export type UploadedFile = {
   kind: 'image' | 'document'
   createdAt: string
   text?: string
+  /** 图片 OCR 识别出的文字；识别不出时为空。 */
+  ocrText?: string
   docKind?: string
   images?: UploadedFile[]
+}
+
+export type UploadRouteOptions = {
+  /** 测试环境默认关闭，避免依赖本机 PowerShell。 */
+  enableOcr?: boolean
 }
 
 export async function uploadRoutes(
   app: FastifyInstance,
   dataDir: string,
-  db: Db
+  db: Db,
+  options: UploadRouteOptions = {}
 ): Promise<void> {
+  const enableOcr = options.enableOcr !== false
   const dir = join(dataDir, 'uploads')
   mkdirSync(dir, { recursive: true })
 
@@ -110,7 +120,16 @@ export async function uploadRoutes(
         return reply.code(413).send({ code: 'PAYLOAD_TOO_LARGE', message: '图片不能超过 8MB' })
       }
       const image = saveImage(buffer, imageType.ext, mime, name.slice(0, 120))
-      registerFile(sessionId, image, 'upload', `用户单独上传的图片：${image.name}`)
+      const ocrText = enableOcr
+        ? await recognizeImage(join(dir, `${image.id}.${imageType.ext}`), { dataDir })
+        : ''
+      if (ocrText) image.ocrText = ocrText
+      registerFile(
+        sessionId,
+        image,
+        'upload',
+        ocrText ? `图片文字：${ocrText.slice(0, 200)}` : `用户单独上传的图片：${image.name}`
+      )
       return image
     }
 
