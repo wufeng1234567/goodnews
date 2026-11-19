@@ -18,6 +18,8 @@ import { JobRunner } from './services/comments/job-runner.js'
 import { DiagnosisService } from './services/diagnosis/service.js'
 import { ExportService } from './services/export/service.js'
 import { HotService } from './services/hot/service.js'
+import { IngestService } from './services/ingest/service.js'
+import { sourceRoutes } from './api/routes/sources.js'
 import { registerSecurity } from './plugins/security.js'
 import { registerErrorHandler } from './plugins/error-handler.js'
 import { healthRoutes } from './api/routes/health.js'
@@ -72,6 +74,7 @@ export function buildApp(env: Env, deps: AppDeps = {}): FastifyInstance {
   const jobRunner = new JobRunner(db, commentService)
   const exportService = new ExportService(db, contentRepo, join(env.DATA_DIR, 'exports'))
   const hotService = new HotService(db)
+  const ingestService = new IngestService(db)
   const hasApiKey = () => modelConfig.getPublic().hasApiKey
   const agentRuntime = new AgentRuntime(db, {
     comments: commentService,
@@ -132,6 +135,7 @@ export function buildApp(env: Env, deps: AppDeps = {}): FastifyInstance {
       })
       await exportRoutes(instance, exportService)
       await hotRoutes(instance, hotService, db)
+      await sourceRoutes(instance, ingestService)
       await agentRoutes(instance, agentRuntime, db)
       await platformRoutes(instance, credentialService, platformLoginService)
       await diagnosisRoutes(instance, diagnosisService, diagnosisRepo)

@@ -19,7 +19,7 @@ export const router = createRouter({
       path: '/collect',
       name: 'collect',
       component: () => import('@/views/collect/index.vue'),
-      meta: { title: '手动采集', hint: 'Bilibili 评论与楼中楼' }
+      meta: { title: '手动采集', hint: '多源采集 · 清洗去重 · 检索' }
     },
     {
       path: '/history',

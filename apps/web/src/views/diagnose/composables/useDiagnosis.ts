@@ -1,6 +1,7 @@
 import { onMounted, ref } from 'vue'
 import {
   createDiagnosis,
+  getDiagnosis,
   listDiagnoses,
   submitDiagnosisFeedback,
   type DiagnosisCard,
@@ -88,6 +89,16 @@ export function useDiagnosis() {
     error.value = null
   }
 
+  /** 从采集页跳转过来时按 id 加载已有分析结果。 */
+  async function openById(id: string) {
+    try {
+      const item = await getDiagnosis(id)
+      open(item)
+    } catch (cause) {
+      error.value = cause instanceof Error ? cause.message : '加载分析结果失败'
+    }
+  }
+
   onMounted(loadHistory)
 
   return {
@@ -102,6 +113,7 @@ export function useDiagnosis() {
     diagnose,
     rate,
     ratePoint,
-    open
+    open,
+    openById
   }
 }

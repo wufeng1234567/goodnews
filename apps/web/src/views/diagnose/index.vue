@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, onMounted } from 'vue'
+import { useRoute } from 'vue-router'
 import CopyButton from '@/components/CopyButton.vue'
 import EmptyState from '@/components/EmptyState.vue'
 import { DIAGNOSIS_TAG_LABELS } from '@/api/resources'
@@ -21,8 +22,16 @@ const {
   diagnose,
   rate,
   ratePoint,
-  open
+  open,
+  openById
 } = useDiagnosis()
+
+const route = useRoute()
+
+onMounted(() => {
+  const id = String(route.query.id ?? '')
+  if (id) void openById(id)
+})
 
 const TAG_CLASS: Record<string, string> = {
   context_omission: 'is-red',

@@ -17,7 +17,7 @@ const POLL_INTERVAL_MS = 1500
 export function useCollect() {
   const url = ref('')
   const maxComments = ref(20)
-  const includeReplies = ref(true)
+  const includeReplies = ref(false)
   const loading = ref(false)
   const error = ref<string | null>(null)
   const result = ref<CollectResponse | null>(null)

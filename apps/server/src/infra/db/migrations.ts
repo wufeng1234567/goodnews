@@ -358,5 +358,74 @@ CREATE TABLE IF NOT EXISTS diagnosis_snapshots (
 CREATE INDEX IF NOT EXISTS idx_diagnosis_snapshots_session
   ON diagnosis_snapshots(session_id, created_at);
 `
+  },
+  {
+    version: 8,
+    name: 'ingest_sources',
+    sql: `
+CREATE TABLE IF NOT EXISTS sources (
+  id               TEXT PRIMARY KEY,
+  name             TEXT NOT NULL,
+  platform         TEXT NOT NULL,
+  kind             TEXT NOT NULL,
+  url              TEXT NOT NULL,
+  enabled          INTEGER NOT NULL DEFAULT 1,
+  interval_minutes INTEGER NOT NULL DEFAULT 60,
+  last_cursor      TEXT,
+  last_run_at      TEXT,
+  last_status      TEXT,
+  last_error       TEXT,
+  created_at       TEXT NOT NULL,
+  updated_at       TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_sources_url ON sources(url);
+
+CREATE TABLE IF NOT EXISTS raw_items (
+  id         TEXT PRIMARY KEY,
+  source_id  TEXT NOT NULL,
+  url        TEXT NOT NULL,
+  payload    TEXT NOT NULL,
+  fetched_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_raw_items_source ON raw_items(source_id, fetched_at);
+
+CREATE TABLE IF NOT EXISTS documents (
+  id           TEXT PRIMARY KEY,
+  source_id    TEXT NOT NULL,
+  platform     TEXT NOT NULL,
+  title        TEXT NOT NULL,
+  content      TEXT NOT NULL,
+  author       TEXT,
+  published_at TEXT,
+  url          TEXT NOT NULL,
+  url_hash     TEXT NOT NULL,
+  fetched_at   TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_documents_url_hash ON documents(url_hash);
+CREATE INDEX IF NOT EXISTS idx_documents_source ON documents(source_id, published_at);
+`
+  },
+  {
+    version: 9,
+    name: 'documents_dedupe_status',
+    sql: `
+ALTER TABLE documents ADD COLUMN last_status TEXT NOT NULL DEFAULT 'new';
+ALTER TABLE documents ADD COLUMN last_seen_at TEXT;
+CREATE INDEX IF NOT EXISTS idx_documents_status ON documents(last_status);
+`
+  },
+  {
+    version: 10,
+    name: 'drop_broken_36kr_source',
+    sql: `
+DELETE FROM sources WHERE id = 'src-36kr' AND last_status = 'failed';
+`
+  },
+  {
+    version: 11,
+    name: 'reset_weibo_login_links',
+    sql: `
+DELETE FROM documents WHERE platform = 'weibo' AND url LIKE 'https://s.weibo.com/%';
+`
   }
 ]

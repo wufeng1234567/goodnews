@@ -574,3 +574,72 @@ export function submitDiagnosisFeedback(
     body: JSON.stringify(input)
   })
 }
+export type ManagedSource = {
+  id: string
+  name: string
+  platform: string
+  kind: 'rss' | 'hot' | 'api'
+  url: string
+  enabled: boolean
+  intervalMinutes: number
+  lastCursor: string | null
+  lastRunAt: string | null
+  lastStatus: string | null
+  lastError: string | null
+}
+
+export type SourceCollectSummary = {
+  sourceId: string
+  sourceName: string
+  fetched: number
+  inserted: number
+  duplicated: number
+  failed: number
+  error?: string
+}
+
+export type StoredDocument = {
+  id: string
+  sourceId: string
+  platform: string
+  title: string
+  content: string
+  author: string | null
+  publishedAt: string | null
+  url: string
+  fetchedAt: string
+  status: 'new' | 'duplicate'
+}
+
+export function listSources(): Promise<{ items: ManagedSource[] }> {
+  return apiFetch<{ items: ManagedSource[] }>('/sources')
+}
+
+export function setSourceEnabled(id: string, enabled: boolean): Promise<ManagedSource> {
+  return apiFetch<ManagedSource>(`/sources/${id}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ enabled })
+  })
+}
+
+export function collectSource(id: string): Promise<SourceCollectSummary> {
+  return apiFetch<SourceCollectSummary>(`/sources/${id}/collect`, { method: 'POST' })
+}
+
+export function collectAllSources(): Promise<{ items: SourceCollectSummary[] }> {
+  return apiFetch<{ items: SourceCollectSummary[] }>('/sources/collect-all', {
+    method: 'POST'
+  })
+}
+
+export function listDocuments(
+  keyword = '',
+  limit = 50,
+  platform = ''
+): Promise<{ items: StoredDocument[] }> {
+  const query = new URLSearchParams()
+  if (keyword.trim()) query.set('keyword', keyword.trim())
+  if (platform.trim()) query.set('platform', platform.trim())
+  query.set('limit', String(limit))
+  return apiFetch<{ items: StoredDocument[] }>(`/documents?${query.toString()}`)
+}
