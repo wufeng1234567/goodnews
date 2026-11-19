@@ -49,14 +49,19 @@ export type UploadedFile = {
   images?: UploadedFile[]
 }
 
-export function uploadFile(file: File): Promise<UploadedFile> {
+export function uploadFile(file: File, sessionId?: string): Promise<UploadedFile> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader()
     reader.onload = () => {
       const data = typeof reader.result === 'string' ? reader.result : ''
       apiFetch<UploadedFile>('/uploads', {
         method: 'POST',
-        body: JSON.stringify({ name: file.name, mime: file.type, data })
+        body: JSON.stringify({
+          name: file.name,
+          mime: file.type,
+          data,
+          ...(sessionId ? { sessionId } : {})
+        })
       })
         .then(resolve)
         .catch(reject)

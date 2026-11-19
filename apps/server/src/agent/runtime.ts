@@ -8,6 +8,7 @@ import type { LlmMessage, LlmToolCall, LlmToolDefinition } from '../services/llm
 import type { AgentEvent, AgentEventSink } from './events.js'
 import { detectPlatformByUrl, extractFirstUrl } from '../collectors/url.js'
 import { getPrompt } from '../services/llm/prompts/index.js'
+import { readSessionFiles } from './session-files.js'
 
 export type RunInput = {
   sessionId?: string
@@ -216,7 +217,8 @@ export class AgentRuntime {
             ...this.ctx,
             signal: controller.signal,
             sessionId,
-            recall: (limit: number) => this.loadRecentMessages(sessionId, limit)
+            recall: (limit: number) => this.loadRecentMessages(sessionId, limit),
+            listFiles: (limit: number) => readSessionFiles(this.db, sessionId, limit)
           }),
           step === 'collect_comments' ? COLLECT_TIMEOUT_MS : TOOL_TIMEOUT_MS,
           controller.signal,
@@ -400,6 +402,7 @@ export class AgentRuntime {
           signal,
           sessionId,
           recall: (limit: number) => this.loadRecentMessages(sessionId, limit),
+          listFiles: (limit: number) => readSessionFiles(this.db, sessionId, limit),
           onProgress: (message: string) =>
             send({ type: 'status', stage: 'tool_progress', message }),
           onReview: (review: DiagnosisReview) =>

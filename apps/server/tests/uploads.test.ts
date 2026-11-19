@@ -100,6 +100,38 @@ describe('uploads', () => {
     }
   })
 
+  it('records uploads into the session file index', async () => {
+    const { app, db, dataDir } = createApp()
+    const sessionId = '11111111-1111-4111-8111-111111111111'
+    const now = new Date().toISOString()
+    db.prepare('INSERT INTO agent_sessions (id, title, created_at, updated_at) VALUES (?, ?, ?, ?)').run(
+      sessionId,
+      'test',
+      now,
+      now
+    )
+
+    try {
+      const response = await app.inject({
+        method: 'POST',
+        url: '/api/v1/uploads',
+        headers: { origin: 'http://localhost:5173' },
+        payload: { name: 'a.png', mime: 'image/png', data: PNG, sessionId }
+      })
+
+      expect(response.statusCode).toBe(200)
+      const rows = db
+        .prepare('SELECT name, source FROM session_files WHERE session_id = ?')
+        .all(sessionId) as Array<{ name: string; source: string }>
+      expect(rows).toHaveLength(1)
+      expect(rows[0]?.source).toBe('upload')
+    } finally {
+      await app.close()
+      db.close()
+      rmSync(dataDir, { recursive: true, force: true })
+    }
+  })
+
   it('rejects malformed file ids', async () => {
     const { app, db, dataDir } = createApp()
 

@@ -237,6 +237,7 @@ export function useAgentChat() {
     running,
     stage,
     elapsed,
+    sessionId,
     hasMessages,
     send,
     stop,

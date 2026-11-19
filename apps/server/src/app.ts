@@ -134,7 +134,7 @@ export function buildApp(env: Env, deps: AppDeps = {}): FastifyInstance {
       await agentRoutes(instance, agentRuntime, db)
       await platformRoutes(instance, credentialService, platformLoginService)
       await diagnosisRoutes(instance, diagnosisService, diagnosisRepo)
-      await uploadRoutes(instance, env.DATA_DIR)
+      await uploadRoutes(instance, env.DATA_DIR, db)
     },
     { prefix: '/api/v1' }
   )

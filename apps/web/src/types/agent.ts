@@ -1,3 +1,5 @@
+import type { UploadedFile } from '@/api/resources'
+
 export type UiBlockType =
   | 'answer'
   | 'tool_status'
@@ -74,7 +76,7 @@ export type ChatMessage = {
   blocks: UiBlock[]
   /** 按事件到达顺序排列的文本片段与卡片，保证渲染顺序与模型输出一致。 */
   parts?: ChatMessagePart[]
-  attachments?: import('@/api/resources').UploadedFile[]
+  attachments?: UploadedFile[]
   tools: ToolTrace[]
   error: ApiErrorBody | null
 }

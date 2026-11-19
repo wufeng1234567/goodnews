@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { createReadStream, existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { extname, join } from 'node:path'
 import type { FastifyInstance } from 'fastify'
+import type { Db } from '../../infra/db/connection.js'
 import { parseDocument } from '../../services/documents/service.js'
 
 const IMAGE_TYPES: Record<string, { ext: string }> = {
@@ -31,9 +32,41 @@ export type UploadedFile = {
   images?: UploadedFile[]
 }
 
-export async function uploadRoutes(app: FastifyInstance, dataDir: string): Promise<void> {
+export async function uploadRoutes(
+  app: FastifyInstance,
+  dataDir: string,
+  db: Db
+): Promise<void> {
   const dir = join(dataDir, 'uploads')
   mkdirSync(dir, { recursive: true })
+
+  function registerFile(
+    sessionId: string | undefined,
+    file: UploadedFile,
+    source: string,
+    description: string
+  ): void {
+    if (!sessionId) return
+
+    db.prepare(
+      `INSERT OR REPLACE INTO session_files
+       (id, session_id, upload_id, kind, name, mime, size, url, doc_kind, description, source, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      randomUUID(),
+      sessionId,
+      file.id,
+      file.kind,
+      file.name,
+      file.mime,
+      file.size,
+      file.url,
+      file.docKind ?? null,
+      description.slice(0, 500),
+      source,
+      file.createdAt
+    )
+  }
 
   function saveImage(buffer: Buffer, ext: string, mime: string, name: string): UploadedFile {
     const id = randomUUID()
@@ -50,7 +83,12 @@ export async function uploadRoutes(app: FastifyInstance, dataDir: string): Promi
   }
 
   app.post('/uploads', { bodyLimit: 30 * 1024 * 1024 }, async (request, reply) => {
-    const body = request.body as { name?: unknown; mime?: unknown; data?: unknown } | null
+    const body = request.body as {
+      name?: unknown
+      mime?: unknown
+      data?: unknown
+      sessionId?: unknown
+    } | null
     const mime = typeof body?.mime === 'string' ? body.mime : ''
     const name = typeof body?.name === 'string' && body.name.trim() ? body.name.trim() : 'file'
     const ext = extname(name).toLowerCase()
@@ -61,12 +99,19 @@ export async function uploadRoutes(app: FastifyInstance, dataDir: string): Promi
       return reply.code(400).send({ code: 'INVALID_UPLOAD', message: '文件数据为空' })
     }
 
+    const sessionId =
+      typeof body?.sessionId === 'string' && ID_PATTERN.test(body.sessionId)
+        ? body.sessionId
+        : undefined
+
     const imageType = IMAGE_TYPES[mime]
     if (imageType) {
       if (buffer.length > MAX_IMAGE_BYTES) {
         return reply.code(413).send({ code: 'PAYLOAD_TOO_LARGE', message: '图片不能超过 8MB' })
       }
-      return saveImage(buffer, imageType.ext, mime, name.slice(0, 120))
+      const image = saveImage(buffer, imageType.ext, mime, name.slice(0, 120))
+      registerFile(sessionId, image, 'upload', `用户单独上传的图片：${image.name}`)
+      return image
     }
 
     if (!DOC_EXTS.has(ext)) {
@@ -95,6 +140,10 @@ export async function uploadRoutes(app: FastifyInstance, dataDir: string): Promi
       saveImage(image.data, IMAGE_TYPES[image.mime]?.ext ?? 'png', image.mime, `${name}-图${index + 1}`)
     )
 
+    for (const image of images) {
+      registerFile(sessionId, image, `document:${name}`, `来自文档《${name}》的内嵌图片`)
+    }
+
     const uploaded: UploadedFile = {
       id,
       name: name.slice(0, 120),
@@ -107,6 +156,13 @@ export async function uploadRoutes(app: FastifyInstance, dataDir: string): Promi
       text: parsed.text.slice(0, TEXT_PREVIEW_LIMIT),
       images
     }
+
+    registerFile(
+      sessionId,
+      uploaded,
+      'upload',
+      parsed.text ? parsed.text.slice(0, 200) : `用户上传的文档：${name}`
+    )
 
     return uploaded
   })

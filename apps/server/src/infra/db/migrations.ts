@@ -322,5 +322,26 @@ CREATE TABLE IF NOT EXISTS agent_messages (
 );
 CREATE INDEX IF NOT EXISTS idx_agent_messages_session ON agent_messages(session_id, created_at);
 `
+  },
+  {
+    version: 6,
+    name: 'session_files',
+    sql: `
+CREATE TABLE IF NOT EXISTS session_files (
+  id          TEXT PRIMARY KEY,
+  session_id  TEXT NOT NULL REFERENCES agent_sessions(id) ON DELETE CASCADE,
+  upload_id   TEXT NOT NULL,
+  kind        TEXT NOT NULL,
+  name        TEXT NOT NULL,
+  mime        TEXT NOT NULL,
+  size        INTEGER NOT NULL,
+  url         TEXT NOT NULL,
+  doc_kind    TEXT,
+  description TEXT,
+  source      TEXT NOT NULL DEFAULT 'upload',
+  created_at  TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_session_files_session ON session_files(session_id, created_at);
+`
   }
 ]

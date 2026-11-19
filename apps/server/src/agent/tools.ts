@@ -23,6 +23,7 @@ export type ToolName =
   | 'export_report'
   | 'history_query'
   | 'recall_conversation'
+  | 'list_session_files'
   | 'model_config'
   | 'analyze_information'
 
@@ -44,6 +45,16 @@ export type ToolContext = {
   sessionId?: string
   /** 读取当前会话最近消息，由 AgentRuntime 注入。 */
   recall?: (limit: number) => Array<{ role: string; content: string; createdAt: string }>
+  /** 读取当前会话上传的文件索引，由 AgentRuntime 注入。 */
+  listFiles?: (limit: number) => Array<{
+    id: string
+    name: string
+    kind: string
+    source: string
+    description: string | null
+    createdAt: string
+    url: string
+  }>
 }
 
 export type ToolOutcome = {
@@ -108,6 +119,10 @@ const historySchema = z.object({
 
 const recallSchema = z.object({
   limit: z.number().int().min(1).max(20).default(10)
+})
+
+const listFilesSchema = z.object({
+  limit: z.number().int().min(1).max(50).default(20)
 })
 
 const modelSchema = z.object({
@@ -344,6 +359,36 @@ export const TOOLS: ToolDefinition[] = [
             type: 'source_list',
             version: 1,
             payload: { title: '当前会话记录', total: items.length, items },
+            actions: []
+          }
+        ]
+      }
+    }
+  },
+  {
+    name: 'list_session_files',
+    label: '查看会话文件',
+    description: '列出当前会话上传过的图片与文档，含来源（用户上传/文档内嵌）与时间；用于回答“我刚才传了什么”',
+    schema: listFilesSchema,
+    async execute(args, ctx) {
+      const input = listFilesSchema.parse(args)
+      const files = ctx.listFiles?.(input.limit) ?? []
+
+      const items = files.map((file) => ({
+        id: file.id,
+        title: `${file.kind === 'image' ? '图片' : '文档'}：${file.name}`,
+        platform: file.source.startsWith('document:') ? '文档内嵌' : '用户上传',
+        createdAt: file.createdAt
+      }))
+
+      return {
+        ok: true,
+        summary: `当前会话共 ${items.length} 个文件`,
+        blocks: [
+          {
+            type: 'source_list',
+            version: 1,
+            payload: { title: '当前会话文件', total: items.length, items },
             actions: []
           }
         ]
