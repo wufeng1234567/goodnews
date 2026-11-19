@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { computed } from 'vue'
 import CollapsibleCard from '@/components/CollapsibleCard.vue'
 import {
   DIAGNOSIS_REVIEWER_LABELS,
@@ -6,17 +7,26 @@ import {
   type DiagnosisReview
 } from '@/api/resources'
 
-defineProps<{
+const props = defineProps<{
   reviews: DiagnosisReview[]
 }>()
+
+const summaryText = computed(() => {
+  const findings = props.reviews.flatMap((review) => review.findings)
+  const completed = props.reviews.filter((review) => !review.degraded).length
+  const blocker = findings.filter((finding) => finding.severity === 'blocker').length
+  const warning = findings.filter((finding) => finding.severity === 'warning').length
+
+  const parts = [`${completed}/${props.reviews.length} 位专家完成审查`]
+  if (blocker > 0) parts.push(`${blocker} 条阻断`)
+  if (warning > 0) parts.push(`${warning} 条警告`)
+
+  return parts.join(' · ')
+})
 </script>
 
 <template>
-  <CollapsibleCard
-    title="专家审查"
-    :subtitle="`${reviews.filter((review) => !review.degraded).length}/${reviews.length} 位专家完成审查`"
-    :default-open="true"
-  >
+  <CollapsibleCard title="专家审查" :subtitle="summaryText" :default-open="true">
     <div class="review">
       <article v-for="review in reviews" :key="review.reviewerId" class="review__item">
         <header class="review__head">

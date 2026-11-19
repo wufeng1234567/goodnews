@@ -27,7 +27,13 @@ const TOPIC_LABELS: Record<DiagnosisTopic, string> = {
   tech: '科技',
   policy: '政策',
   finance: '财经',
+  education: '教育',
   general: '综合'
+}
+
+export type DomainQuery = {
+  text: string
+  claimIndex?: number
 }
 
 /** 为当前问题领域内的每个域分配检索式：同 channel 按顺序分配，不够时回退规则检索式。 */
@@ -36,7 +42,7 @@ export function buildDomainQueries(
   profile: DiagnosisEntityProfile,
   zhQuery: string,
   domains: DomainDefinition[]
-): Map<DiagnosisDomainKey, string> {
+): Map<DiagnosisDomainKey, DomainQuery> {
   const byChannel = new Map<SearchChannel, PlannedQuery[]>()
   for (const query of planned) {
     const list = byChannel.get(query.channel) ?? []
@@ -45,7 +51,7 @@ export function buildDomainQueries(
   }
 
   const cursor = new Map<SearchChannel, number>()
-  const result = new Map<DiagnosisDomainKey, string>()
+  const result = new Map<DiagnosisDomainKey, DomainQuery>()
 
   for (const domain of domains) {
     const channel = domain.channel
@@ -60,7 +66,10 @@ export function buildDomainQueries(
         ? `${base} ${domain.site}`.trim()
         : base
 
-    result.set(domain.key, restricted)
+    result.set(domain.key, {
+      text: restricted,
+      ...(picked?.claimIndex === undefined ? {} : { claimIndex: picked.claimIndex })
+    })
   }
 
   return result
@@ -68,7 +77,7 @@ export function buildDomainQueries(
 
 async function runDomain(
   domain: DomainDefinition,
-  query: string | undefined,
+  query: DomainQuery | undefined,
   deps: StageDeps,
   config: ResolvedModelConfig,
   now: Date,
@@ -89,7 +98,7 @@ async function runDomain(
 
   try {
     const result = await searchWithChain({
-      query,
+      query: query.text,
       limit: HITS_PER_DOMAIN,
       signal: AbortSignal.any([signal, AbortSignal.timeout(domain.timeoutMs)]),
       config,
@@ -97,7 +106,11 @@ async function runDomain(
       now
     })
 
-    const hits = result.hits.map((hit) => ({ domain: domain.key, ...hit }))
+    const hits = result.hits.map((hit) => ({
+      domain: domain.key,
+      ...hit,
+      ...(query.claimIndex === undefined ? {} : { claimIndex: query.claimIndex })
+    }))
 
     return {
       key: domain.key,

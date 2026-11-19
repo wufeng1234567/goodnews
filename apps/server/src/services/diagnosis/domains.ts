@@ -14,6 +14,8 @@ export type DomainHit = {
   snippet: string
   sourceName: string
   publishedAt: string | null
+  /** 该命中来自哪条原子陈述的检索式。 */
+  claimIndex?: number
 }
 
 export type DomainRun = {
@@ -57,6 +59,16 @@ export const DOMAINS: DomainDefinition[] = [
     language: 'en',
     channel: 'official',
     topics: ['health'],
+    strictSite: true
+  },
+  {
+    key: 'edu_official',
+    label: '教育部与高校官网',
+    site: '(site:moe.gov.cn OR site:edu.cn OR site:gov.cn)',
+    timeoutMs: 15_000,
+    language: 'zh',
+    channel: 'official',
+    topics: ['education'],
     strictSite: true
   },
   {
@@ -126,7 +138,7 @@ export const DOMAINS: DomainDefinition[] = [
     timeoutMs: 12_000,
     language: 'en',
     channel: 'factcheck',
-    topics: ['health', 'science', 'policy', 'general'],
+    topics: ['health', 'science', 'policy', 'education', 'general'],
     strictSite: true
   }
 ]

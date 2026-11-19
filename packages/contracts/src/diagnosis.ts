@@ -80,6 +80,7 @@ export type DiagnosisTopic =
   | 'tech'
   | 'policy'
   | 'finance'
+  | 'education'
   | 'general'
 
 export type DiagnosisEntityProfile = {
@@ -97,6 +98,7 @@ export type DiagnosisEntityProfile = {
 export type DiagnosisDomainKey =
   | 'gov_cn'
   | 'health_official'
+  | 'edu_official'
   | 'academic'
   | 'bing_zh'
   | 'reuters'
@@ -134,6 +136,8 @@ export type DiagnosisPoint = {
   relation: DiagnosisEvidenceRelation
   stance: 'claim_a' | 'claim_b' | null
   excerpt: string
+  /** 该观点对应的原子陈述下标（从 0 开始）。 */
+  claimIndex?: number
   /** 专家审查判定为 blocker 的意见，按观点 id 聚合，用于卡片角标。 */
   reviewBlockers?: string[]
 }

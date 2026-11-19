@@ -25,6 +25,8 @@ export type PlannedQuery = {
   text: string
   language: 'zh' | 'en'
   channel: SearchChannel
+  /** 该检索式对应的原子陈述下标（从 0 开始）；整段检索时为空。 */
+  claimIndex?: number
 }
 
 export type ProviderAvailability = {

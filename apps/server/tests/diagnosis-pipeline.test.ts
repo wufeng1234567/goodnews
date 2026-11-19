@@ -9,6 +9,7 @@ import type { ModelConfigService } from '../src/services/model-config/service.js
 import { DIAGNOSIS_STAGES, runDiagnosisPipeline } from '../src/services/diagnosis/pipeline/run.js'
 import {
   buildZhQuery,
+  filterQueriesByEntities,
   parsePlannedQueries,
   planQueries
 } from '../src/services/diagnosis/pipeline/plan.js'
@@ -262,6 +263,65 @@ describe('search planning', () => {
     expect(detectTopic('2025 年中国新能源汽车产量达到 1600 万辆')).toBe('tech')
   })
 
+  it('detects the education topic and uses official education domains', () => {
+    expect(detectTopic('蓝桥杯是否在教育部的白皮书里面 教育部是否给报销')).toBe('education')
+
+    const domains = domainsForTopic('education').map((domain) => domain.key)
+    expect(domains).toContain('edu_official')
+    expect(domains).not.toContain('reuters')
+    expect(domains).not.toContain('ap')
+  })
+
+  it('drops queries that never mention the entity', () => {
+    const queries = filterQueriesByEntities(
+      [
+        { text: '蓝 字 含义', language: 'zh', channel: 'general' },
+        { text: '蓝色 象征', language: 'zh', channel: 'general' },
+        { text: '蓝桥杯 教育部 白名单', language: 'zh', channel: 'official' },
+        { text: 'Lanqiao Cup official', language: 'en', channel: 'official' }
+      ],
+      [{ name: '蓝桥杯', type: 'organization' }]
+    )
+
+    expect(queries.map((item) => item.text)).toEqual([
+      '蓝桥杯 教育部 白名单',
+      'Lanqiao Cup official'
+    ])
+  })
+
+  it('parses and bounds claimIndex', () => {
+    const planned = parsePlannedQueries(
+      JSON.stringify({
+        queries: [
+          { text: 'a', language: 'zh', channel: 'official', claimIndex: 0 },
+          { text: 'b', language: 'zh', channel: 'official', claimIndex: '1' },
+          { text: 'c', language: 'zh', channel: 'official', claimIndex: -1 },
+          { text: 'd', language: 'zh', channel: 'official', claimIndex: 1.5 },
+          { text: 'e', language: 'zh', channel: 'official', claimIndex: 1000000000 }
+        ]
+      })
+    )
+
+    expect(planned.map((item) => item.claimIndex)).toEqual([
+      0,
+      1,
+      undefined,
+      undefined,
+      undefined
+    ])
+  })
+
+  it('carries claimIndex into the domain query', () => {
+    const queries = buildDomainQueries(
+      [{ text: '蓝桥杯 白名单', language: 'zh', channel: 'official', claimIndex: 0 }],
+      profile,
+      '蓝桥杯',
+      domainsForTopic('education')
+    )
+
+    expect(queries.get('edu_official')).toMatchObject({ claimIndex: 0 })
+  })
+
   it('maps planned queries to the topic domains', () => {
     const queries = buildDomainQueries(
       [
@@ -275,12 +335,12 @@ describe('search planning', () => {
     )
 
     expect(queries.size).toBe(6)
-    expect(queries.get('gov_cn')).toContain('国家统计局 通报')
-    expect(queries.get('gov_cn')).toContain('site:gov.cn')
-    expect(queries.get('reuters')).toBe('china nevs output site:reuters.com')
-    expect(queries.get('ap')).toBe('china nevs output site:apnews.com')
-    expect(queries.get('fact_check')).toContain('nevs fact check')
-    expect(queries.get('bing_zh')).toBe('国家统计局')
+    expect(queries.get('gov_cn')?.text).toContain('国家统计局 通报')
+    expect(queries.get('gov_cn')?.text).toContain('site:gov.cn')
+    expect(queries.get('reuters')?.text).toBe('china nevs output site:reuters.com')
+    expect(queries.get('ap')?.text).toBe('china nevs output site:apnews.com')
+    expect(queries.get('fact_check')?.text).toContain('nevs fact check')
+    expect(queries.get('bing_zh')?.text).toBe('国家统计局')
   })
 
   it('returns an empty plan for invalid JSON', () => {

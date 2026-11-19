@@ -35,6 +35,12 @@ function formatTime(value: string | null): string {
         {{ DIAGNOSIS_RELATION_LABELS[point.relation] }}
       </span>
       <span
+        v-if="Number.isInteger(point.claimIndex) && (point.claimIndex ?? -1) >= 0"
+        class="point__claim"
+      >
+        陈述 #{{ (point.claimIndex ?? 0) + 1 }}
+      </span>
+      <span
         v-if="point.reviewBlockers && point.reviewBlockers.length > 0"
         class="point__blocker"
         :title="point.reviewBlockers.join('；')"
@@ -131,6 +137,11 @@ function formatTime(value: string | null): string {
   color: var(--os-text-4);
   font-size: 11.5px;
   text-decoration: none;
+}
+
+.point__claim {
+  color: var(--os-text-4);
+  font-size: 11px;
 }
 
 .point__self-check:hover {

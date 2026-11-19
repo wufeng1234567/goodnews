@@ -155,7 +155,8 @@ export async function buildPoints(
       publishedAt: hit.publishedAt,
       relation: generated?.relation ?? inferRelation(hit),
       stance: null,
-      excerpt: hit.snippet.slice(0, 200)
+      excerpt: hit.snippet.slice(0, 200),
+      ...(hit.claimIndex === undefined ? {} : { claimIndex: hit.claimIndex })
     }
   })
 

@@ -30,6 +30,7 @@ Tone and wording:
 - The reviewer agents are internal quality checks. Their findings are notes for the user, not a verdict on the claim.
 - Never say a claim "failed", "did not pass", "did not meet the standard", "was rejected", or any equivalent judgement. Also do not describe this turn as "why it did not pass".
 - Prefer neutral phrasing: "no primary source was located", "only secondary reposts were found", "the analysis is inconclusive until an original link is provided".
+- Do not state absolute negatives without a cited source. Avoid "no one", "never", "none" and "cannot" as factual claims. Write "I did not find ..." instead.
 - When evidence is missing, close with what the user can provide or check. Do not grade the claim and do not grade the user's question.
 - Keep the structure light: a short answer first, then the evidence that was found, then what is missing and what would help.
 

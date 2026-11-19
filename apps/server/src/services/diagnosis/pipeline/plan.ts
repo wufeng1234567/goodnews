@@ -10,6 +10,7 @@ import type { Stage } from './types.js'
 const PARSE_TIMEOUT_MS = 20_000
 const QUERY_PLAN_TIMEOUT_MS = 15_000
 const MAX_QUERIES = 6
+const MAX_CLAIM_INDEX = 7
 
 const SEARCH_CHANNELS: SearchChannel[] = [
   'official',
@@ -63,10 +64,40 @@ export function parsePlannedQueries(raw: string): PlannedQuery[] {
       ? (record.channel as SearchChannel)
       : 'general'
     const language = record.language === 'en' ? 'en' : 'zh'
-    planned.push({ text, language, channel })
+    const rawIndex = record.claimIndex
+    const numericIndex =
+      typeof rawIndex === 'number'
+        ? rawIndex
+        : typeof rawIndex === 'string' && /^\d+$/.test(rawIndex)
+          ? Number(rawIndex)
+          : Number.NaN
+    const claimIndex =
+      Number.isInteger(numericIndex) && numericIndex >= 0 && numericIndex <= MAX_CLAIM_INDEX
+        ? numericIndex
+        : undefined
+    planned.push({ text, language, channel, ...(claimIndex === undefined ? {} : { claimIndex }) })
   }
 
   return planned.slice(0, MAX_QUERIES)
+}
+
+/**
+ * 实体保护：丢弃与原文实体完全无关的检索式（例如把「蓝桥杯」拆成「蓝 字 含义」）。
+ * 英文检索式保留，因为中文实体在英文 query 里不会原样出现。
+ */
+export function filterQueriesByEntities(
+  queries: PlannedQuery[],
+  entities: Array<{ name: string; type: string }>
+): PlannedQuery[] {
+  const names = entities
+    .filter((entity) => entity.type !== 'time' && entity.name.trim().length >= 2)
+    .map((entity) => entity.name.trim())
+
+  if (names.length === 0) return queries
+
+  return queries.filter(
+    (query) => query.language === 'en' || names.some((name) => query.text.includes(name))
+  )
 }
 
 export async function planQueries(
@@ -145,6 +176,14 @@ export const planStage: Stage = {
     ctx.parsed = parsed
     ctx.profile = profile
     ctx.query = buildZhQuery(parsed, profile)
+    queries = filterQueriesByEntities(queries, parsed.entities)
+    // claimIndex 越界时丢弃归属，避免卡片显示不存在的陈述编号
+    const claimCount = parsed.claims.length
+    queries = queries.map((query) =>
+      query.claimIndex !== undefined && query.claimIndex >= claimCount
+        ? { text: query.text, language: query.language, channel: query.channel }
+        : query
+    )
     ctx.queries = queries
 
     const warnings: string[] = []

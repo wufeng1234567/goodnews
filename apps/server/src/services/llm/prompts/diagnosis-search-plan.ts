@@ -3,11 +3,14 @@ import { LANGUAGE_RULE } from './language-rule.js'
 export const DIAGNOSIS_SEARCH_PLAN_PROMPT = `You are an information-analysis assistant. Turn the user's message into a small set of web search queries that can locate the original source and independent reporting.
 
 Output JSON only. No explanation, no Markdown fences.
-{"queries":[{"text":"...","language":"zh|en","channel":"official|media|wire|factcheck|academic|social|general"}]}
+{"queries":[{"text":"...","language":"zh|en","channel":"official|media|wire|factcheck|academic|social|general","claimIndex":0}]}
 
 Rules:
 - Produce 3 to 6 queries. Do not repeat the same query twice.
 - Keep proper nouns, organization names, policy names and numbers verbatim in their original language. Do not translate them.
+- Never split a proper noun into characters and never expand it into word meanings, synonyms or unrelated concepts. For a competition name, query the competition itself, not the colour or the characters in its name.
+- Every query must target the entity or claim in the message. Drop any query that is only about a general word meaning.
+- If the message contains several atomic claims, add claimIndex to each query using the 0-based claim order. Omit claimIndex only when a query covers the whole message.
 - channel definitions:
   - official: government sites, regulators, courts or the primary document itself.
   - wire: international wire services and their local reposts.

@@ -69,6 +69,26 @@ const HEALTH_HINTS = [
   /\b(health|diet|cancer|coffee|sleep|vaccine|disease|medical)\b/i
 ]
 
+const EDUCATION_HINTS = [
+  /教育/,
+  /高校/,
+  /大学/,
+  /学院/,
+  /学校/,
+  /竞赛/,
+  /学科/,
+  /招生/,
+  /学历/,
+  /学位/,
+  /留学/,
+  /考试/,
+  /白皮书/,
+  /蓝桥杯/,
+  /挑战杯/,
+  /双一流/,
+  /\b(education|university|college|school|student|curriculum)\b/i
+]
+
 const SCIENCE_HINTS = [
   /研究/,
   /论文/,
@@ -126,6 +146,7 @@ const POLICY_HINTS = [
 /** 问题领域识别：决定检索域，避免健康类问题去政府网或通讯社找。 */
 export function detectTopic(text: string): DiagnosisTopic {
   if (HEALTH_HINTS.some((pattern) => pattern.test(text))) return 'health'
+  if (EDUCATION_HINTS.some((pattern) => pattern.test(text))) return 'education'
   if (SCIENCE_HINTS.some((pattern) => pattern.test(text))) return 'science'
   if (FINANCE_HINTS.some((pattern) => pattern.test(text))) return 'finance'
   if (TECH_HINTS.some((pattern) => pattern.test(text))) return 'tech'

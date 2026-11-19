@@ -358,7 +358,7 @@ export type DiagnosisEntityProfile = {
   speechType: string | null
   occasion: string | null
   englishQuery: string | null
-  topic?: 'health' | 'science' | 'tech' | 'policy' | 'finance' | 'general'
+  topic?: 'health' | 'science' | 'tech' | 'policy' | 'finance' | 'education' | 'general'
 }
 
 export type DiagnosisDomainStatus = {
@@ -388,6 +388,7 @@ export type DiagnosisPoint = {
   relation: 'supports' | 'refutes' | 'context' | 'unknown'
   stance: 'claim_a' | 'claim_b' | null
   excerpt: string
+  claimIndex?: number
   reviewBlockers?: string[]
 }
 
