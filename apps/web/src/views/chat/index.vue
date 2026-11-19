@@ -6,6 +6,7 @@ import OsIcon from '@/components/OsIcon.vue'
 import ImagePreview from '@/components/ImagePreview.vue'
 import { useAgentChat } from '@/composables/useAgentChat'
 import { useImagePreview } from '@/composables/useImagePreview'
+import { alertAction } from '@/composables/useDialog'
 import {
   activateModelProfile,
   createExport,
@@ -131,13 +132,16 @@ async function handleAction(actionId: string, block: UiBlock) {
           return
         }
         if (view.status === 'failed') {
-          window.alert(view.error ?? '导出失败')
+          await alertAction({ title: '导出失败', description: view.error ?? '未知错误' })
           return
         }
       }
     }
   } catch (error) {
-    window.alert(error instanceof Error ? error.message : '操作失败')
+    await alertAction({
+      title: '操作失败',
+      description: error instanceof Error ? error.message : '请稍后重试'
+    })
   }
 }
 

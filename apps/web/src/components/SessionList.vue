@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import OsIcon from './OsIcon.vue'
 import { deleteAgentSession, type AgentSession } from '@/api/resources'
+import { confirmAction } from '@/composables/useDialog'
 
 const props = defineProps<{
   sessions: AgentSession[]
@@ -68,7 +69,14 @@ async function removeSession() {
   const id = menu.value?.id
   if (!id) return
   closeMenu()
-  if (!window.confirm('删除后无法恢复，确定删除这个会话？')) return
+
+  const confirmed = await confirmAction({
+    title: '删除会话',
+    description: '删除后无法恢复，确定删除这个会话？',
+    confirmText: '删除',
+    tone: 'danger'
+  })
+  if (!confirmed) return
 
   try {
     await deleteAgentSession(id)

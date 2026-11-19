@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import AppSidebar from '@/components/AppSidebar.vue'
+import AppDialog from '@/components/AppDialog.vue'
 import OsIcon from '@/components/OsIcon.vue'
 
 const route = useRoute()
@@ -67,6 +68,8 @@ onBeforeUnmount(() => {
         <RouterView />
       </main>
     </div>
+
+    <AppDialog />
   </div>
 </template>
 
