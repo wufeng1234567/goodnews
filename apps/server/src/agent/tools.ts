@@ -55,6 +55,8 @@ export type ToolContext = {
     createdAt: string
     url: string
   }>
+  /** 用户本条消息是否在询问会话文件；false 时 list_session_files 拒绝执行。 */
+  isSessionFilesRequest?: boolean
 }
 
 export type ToolOutcome = {
@@ -368,9 +370,18 @@ export const TOOLS: ToolDefinition[] = [
   {
     name: 'list_session_files',
     label: '查看会话文件',
-    description: '列出当前会话上传过的图片与文档，含来源（用户上传/文档内嵌）与时间；用于回答“我刚才传了什么”',
+    description:
+      '仅在用户明确询问本会话上传过哪些文件、或要求回看之前上传的图片/文档时调用；用户只是随消息附带文件时不要调用',
     schema: listFilesSchema,
     async execute(args, ctx) {
+      if (ctx.isSessionFilesRequest === false) {
+        return {
+          ok: false,
+          summary: '用户没有询问本会话文件，未执行',
+          blocks: []
+        }
+      }
+
       const input = listFilesSchema.parse(args)
       const files = ctx.listFiles?.(input.limit) ?? []
 

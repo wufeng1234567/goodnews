@@ -142,9 +142,9 @@ export function useAgentChat() {
     const hasImage = attachments.some((item) => item.kind === 'image')
     const attachmentBlock =
       attachments.length > 0
-        ? `${docBlocks ? `\n\n${docBlocks}` : ''}\n\n[附件]\n${attachments
+        ? `${docBlocks ? `\n\n${docBlocks}` : ''}\n\n[本条消息附带的文件]\n${attachments
             .map((item, index) => `${index + 1}. ${item.name}：${item.url}`)
-            .join('\n')}${hasImage ? '\n\n（图片内容暂无法直接读取，如需分析请补充文字说明。）' : ''}`
+            .join('\n')}${hasImage ? '\n\n（当前模型无法读取图片内容，请不要描述画面；如需分析请让用户补充文字或原始链接。）' : ''}`
         : ''
 
     try {

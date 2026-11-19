@@ -8,7 +8,7 @@ import type { LlmMessage, LlmToolCall, LlmToolDefinition } from '../services/llm
 import type { AgentEvent, AgentEventSink } from './events.js'
 import { detectPlatformByUrl, extractFirstUrl } from '../collectors/url.js'
 import { getPrompt } from '../services/llm/prompts/index.js'
-import { readSessionFiles } from './session-files.js'
+import { readSessionFiles, shouldListSessionFiles } from './session-files.js'
 
 export type RunInput = {
   sessionId?: string
@@ -218,7 +218,8 @@ export class AgentRuntime {
             signal: controller.signal,
             sessionId,
             recall: (limit: number) => this.loadRecentMessages(sessionId, limit),
-            listFiles: (limit: number) => readSessionFiles(this.db, sessionId, limit)
+            listFiles: (limit: number) => readSessionFiles(this.db, sessionId, limit),
+            isSessionFilesRequest: shouldListSessionFiles(input.message)
           }),
           step === 'collect_comments' ? COLLECT_TIMEOUT_MS : TOOL_TIMEOUT_MS,
           controller.signal,
@@ -329,7 +330,7 @@ export class AgentRuntime {
 
       for (const call of turn.toolCalls) {
         if (signal.aborted) return { mode: 'handled', text: lastText }
-        const result = await this.executeToolCall(call, sessionId, context, send, signal)
+        const result = await this.executeToolCall(call, sessionId, input.message, context, send, signal)
         executed += 1
         messages.push({ role: 'tool', toolCallId: call.id, content: result })
       }
@@ -379,6 +380,7 @@ export class AgentRuntime {
   private async executeToolCall(
     call: LlmToolCall,
     sessionId: string,
+    userMessage: string,
     context: StepContext,
     send: AgentEventSink,
     signal: AbortSignal
@@ -403,6 +405,7 @@ export class AgentRuntime {
           sessionId,
           recall: (limit: number) => this.loadRecentMessages(sessionId, limit),
           listFiles: (limit: number) => readSessionFiles(this.db, sessionId, limit),
+          isSessionFilesRequest: shouldListSessionFiles(userMessage),
           onProgress: (message: string) =>
             send({ type: 'status', stage: 'tool_progress', message }),
           onReview: (review: DiagnosisReview) =>
