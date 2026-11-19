@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed } from 'vue'
 import BlockRenderer from './BlockRenderer.vue'
 import ReasoningBlock from './ReasoningBlock.vue'
 import MarkdownBody from './MarkdownBody.vue'
-import ImagePreview from '@/components/ImagePreview.vue'
+import ChatAttachmentList from '@/components/ChatAttachmentList.vue'
 import CopyButton from '@/components/CopyButton.vue'
+import type { UploadedFile } from '@/api/resources'
 import type { ChatMessage, ChatMessagePart, UiBlock } from '@/types/agent'
 
 const props = defineProps<{
@@ -12,17 +13,11 @@ const props = defineProps<{
 }>()
 
 const orderedParts = computed<ChatMessagePart[]>(() => props.message.parts ?? [])
-const previewSrc = ref('')
-const previewOpen = ref(false)
-
-function openPreview(url: string) {
-  previewSrc.value = url
-  previewOpen.value = true
-}
 
 const emit = defineEmits<{
   (event: 'action', actionId: string, block: UiBlock): void
   (event: 'retry'): void
+  (event: 'preview', item: UploadedFile): void
 }>()
 </script>
 
@@ -35,27 +30,20 @@ const emit = defineEmits<{
         :secs="message.reasoningSecs"
       />
 
-      <p v-if="message.role === 'user' && message.text" class="message-text">{{ message.text }}</p>
+      <template v-if="message.role === 'user'">
+        <p v-if="message.text" class="message-text">{{ message.text }}</p>
 
-      <div
-        v-if="message.role === 'user' && message.attachments?.length"
-        class="message-attachments"
-      >
-        <template v-for="item in message.attachments" :key="item.id">
-          <img
-            v-if="item.kind === 'image'"
-            :src="item.url"
-            :alt="item.name"
-            @click="openPreview(item.url)"
-          />
-          <div v-else class="message-attachment-doc">
-            <span>{{ item.docKind ?? '文档' }}</span>
-            <strong>{{ item.name }}</strong>
-          </div>
-        </template>
-      </div>
+        <ChatAttachmentList
+          v-if="message.attachments?.length"
+          class="message-attachments"
+          :attachments="message.attachments"
+          align="end"
+          size="lg"
+          @preview="emit('preview', $event)"
+        />
+      </template>
 
-      <template v-else-if="message.role === 'assistant'">
+      <template v-else>
         <details v-if="message.tools.length > 0" class="msg-tools">
           <summary>工具调用 {{ message.tools.length }} 次</summary>
           <ul>
@@ -109,8 +97,6 @@ const emit = defineEmits<{
     <div v-if="message.text" class="message-actions">
       <CopyButton :text="message.text" label="复制" />
     </div>
-
-    <ImagePreview :src="previewSrc" :open="previewOpen" @close="previewOpen = false" />
   </article>
 </template>
 
@@ -130,46 +116,7 @@ const emit = defineEmits<{
 }
 
 .message-attachments {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  gap: 6px;
   margin-top: 6px;
-}
-
-.message-attachments img {
-  width: 120px;
-  height: 120px;
-  object-fit: cover;
-  border: 1px solid var(--os-border);
-  border-radius: 10px;
-  cursor: zoom-in;
-}
-
-.message-attachment-doc {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  width: 140px;
-  padding: 8px 10px;
-  border: 1px solid var(--os-border);
-  border-radius: 10px;
-  background: var(--os-bg-subtle);
-}
-
-.message-attachment-doc span {
-  color: var(--os-text-4);
-  font-size: 10.5px;
-  text-transform: uppercase;
-}
-
-.message-attachment-doc strong {
-  overflow: hidden;
-  color: var(--os-text-2);
-  font-size: 11.5px;
-  font-weight: 500;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .message--assistant {

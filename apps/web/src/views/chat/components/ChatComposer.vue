@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import OsIcon from '@/components/OsIcon.vue'
-import ImagePreview from '@/components/ImagePreview.vue'
+import ChatAttachmentList from '@/components/ChatAttachmentList.vue'
 import { uploadFile, type ModelProfile, type UploadedFile } from '@/api/resources'
 
 const props = defineProps<{
@@ -9,12 +9,14 @@ const props = defineProps<{
   model: string
   profiles: ModelProfile[]
   activeProfile: string
+  sessionId?: string
 }>()
 
 const emit = defineEmits<{
   (event: 'send', text: string, attachments: UploadedFile[]): void
   (event: 'stop'): void
   (event: 'select-profile', id: string): void
+  (event: 'preview', item: UploadedFile): void
 }>()
 
 const draft = ref('')
@@ -24,15 +26,11 @@ const menuRoot = ref<HTMLElement | null>(null)
 const fileInput = ref<HTMLInputElement | null>(null)
 const attachments = ref<UploadedFile[]>([])
 const uploading = ref(false)
-const previewOpen = ref(false)
-const previewIndex = ref(0)
 
 const activeLabel = computed(() => {
   const active = props.profiles.find((profile) => profile.id === props.activeProfile)
   return active?.label ?? (props.model || '选择模型')
 })
-
-const previewSrc = computed(() => attachments.value[previewIndex.value]?.url ?? '')
 
 function toggleMenu() {
   menuOpen.value = !menuOpen.value
@@ -67,7 +65,7 @@ async function addFiles(files: File[]) {
   uploading.value = true
   try {
     for (const file of filesToUpload) {
-      attachments.value.push(await uploadFile(file))
+      attachments.value.push(await uploadFile(file, props.sessionId))
     }
   } finally {
     uploading.value = false
@@ -90,14 +88,10 @@ function onPaste(event: ClipboardEvent) {
   void addFiles(files)
 }
 
-function removeAttachment(index: number) {
-  attachments.value.splice(index, 1)
+function removeAttachment(id: string) {
+  attachments.value = attachments.value.filter((item) => item.id !== id)
 }
 
-function openPreview(index: number) {
-  previewIndex.value = index
-  previewOpen.value = true
-}
 
 function submit() {
   const text = draft.value.trim()
@@ -140,29 +134,15 @@ function clearDraft() {
         @paste="onPaste"
       />
 
-      <div v-if="attachments.length > 0" class="attachments">
-        <div v-for="(item, index) in attachments" :key="item.id" class="attachment">
-          <img
-            v-if="item.kind === 'image'"
-            :src="item.url"
-            :alt="item.name"
-            @click="openPreview(index)"
-          />
-          <div v-else class="attachment__doc" :title="item.name">
-            <span class="attachment__doc-kind">{{ item.docKind ?? '文档' }}</span>
-            <span class="attachment__doc-name">{{ item.name }}</span>
-          </div>
-          <button
-            type="button"
-            class="attachment__remove"
-            :aria-label="`移除 ${item.name}`"
-            @click="removeAttachment(index)"
-          >
-            ✕
-          </button>
-        </div>
-        <span v-if="uploading" class="attachments__hint">文件上传中…</span>
-      </div>
+      <ChatAttachmentList
+        v-if="attachments.length > 0"
+        class="attachments-row"
+        :attachments="attachments"
+        removable
+        @remove="(item) => removeAttachment(item.id)"
+        @preview="emit('preview', $event)"
+      />
+      <span v-if="uploading" class="attachments-hint">文件上传中…</span>
 
       <div class="input-bottom">
         <div class="input-bottom-left">
@@ -241,78 +221,18 @@ function clearDraft() {
         </div>
       </div>
     </div>
-
-    <ImagePreview :src="previewSrc" :open="previewOpen" @close="previewOpen = false" />
   </div>
 </template>
 
 <style scoped>
-.attachments {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
+.attachments-row {
   padding: 8px 2px 2px;
 }
 
-.attachments__hint {
+.attachments-hint {
   align-self: center;
   color: var(--os-text-4);
   font-size: 11.5px;
-}
-
-.attachment {
-  position: relative;
-}
-
-.attachment img {
-  width: 64px;
-  height: 64px;
-  object-fit: cover;
-  border: 1px solid var(--os-border);
-  border-radius: 10px;
-  cursor: zoom-in;
-}
-
-.attachment__doc {
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  gap: 2px;
-  width: 120px;
-  height: 64px;
-  padding: 6px 8px;
-  border: 1px solid var(--os-border);
-  border-radius: 10px;
-  background: var(--os-bg-subtle);
-}
-
-.attachment__doc-kind {
-  color: var(--os-text-4);
-  font-size: 10.5px;
-  text-transform: uppercase;
-}
-
-.attachment__doc-name {
-  overflow: hidden;
-  color: var(--os-text-2);
-  font-size: 11.5px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.attachment__remove {
-  position: absolute;
-  top: -6px;
-  right: -6px;
-  width: 18px;
-  height: 18px;
-  border: none;
-  border-radius: 999px;
-  background: rgb(0 0 0 / 62%);
-  color: #fff;
-  font-size: 10px;
-  line-height: 1;
-  cursor: pointer;
 }
 
 .file-input {

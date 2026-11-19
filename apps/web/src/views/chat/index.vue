@@ -3,7 +3,9 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import MessageBubble from './components/MessageBubble.vue'
 import ChatComposer from './components/ChatComposer.vue'
 import OsIcon from '@/components/OsIcon.vue'
+import ImagePreview from '@/components/ImagePreview.vue'
 import { useAgentChat } from '@/composables/useAgentChat'
+import { useImagePreview } from '@/composables/useImagePreview'
 import {
   activateModelProfile,
   createExport,
@@ -16,12 +18,24 @@ import {
 } from '@/api/resources'
 import type { UiBlock } from '@/types/agent'
 
-const { messages, running, stage, elapsed, hasMessages, send, stop, reset, loadSession, retry } =
-  useAgentChat()
+const {
+  messages,
+  running,
+  stage,
+  elapsed,
+  sessionId,
+  hasMessages,
+  send,
+  stop,
+  reset,
+  loadSession,
+  retry
+} = useAgentChat()
 const scroller = ref<HTMLElement | null>(null)
 const modelName = ref('')
 const profiles = ref<ModelProfile[]>([])
 const activeProfile = ref<'local' | 'deepseek' | 'custom'>('custom')
+const { previewSrc, previewOpen, openPreview, closePreview } = useImagePreview()
 
 async function loadProfiles() {
   try {
@@ -194,6 +208,7 @@ onBeforeUnmount(() => {
           :message="message"
           @action="handleAction"
           @retry="retry(message.id)"
+          @preview="openPreview"
         />
 
         <div v-if="stage" class="run-status">
@@ -208,11 +223,15 @@ onBeforeUnmount(() => {
         :model="modelName"
         :profiles="profiles"
         :active-profile="activeProfile"
+        :session-id="sessionId ?? undefined"
         @send="handleSend"
         @stop="stop"
         @select-profile="handleSelectProfile"
+        @preview="openPreview"
       />
     </div>
+
+    <ImagePreview :src="previewSrc" :open="previewOpen" @close="closePreview" />
   </section>
 </template>
 
