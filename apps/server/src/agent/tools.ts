@@ -3,6 +3,8 @@ import type { ApiError, DiagnosisReview, ErrorCode } from '@goodnews/contracts'
 import { ERROR_META, evaluationInputSchema } from '@goodnews/contracts'
 import type { CommentService } from '../services/comments/service.js'
 import type { HotService } from '../services/hot/service.js'
+import { filterHotItems } from '../services/hot/service.js'
+import { semanticFilter } from '../services/hot/classify.js'
 import type { ExportService } from '../services/export/service.js'
 import type { ModelConfigService } from '../services/model-config/service.js'
 import type { LlmClient } from '../services/llm/client.js'
@@ -200,23 +202,42 @@ export const TOOLS: ToolDefinition[] = [
     name: 'fetch_hot',
     label: '获取热点',
     description:
-      '按关键词查询今日头条/百度实时热搜。关键词未命中时直接说明热榜没有该话题，不要换关键词反复查询',
+      '按主题查询今日头条/百度/B站实时热搜，按内容判断是否相关，不要求标题包含关键词；没有相关话题时直接说明，不要换词重试',
     schema: hotSchema,
     async execute(args, ctx) {
       const input = hotSchema.parse(args)
       try {
-        const result = await ctx.hot.fetch(input.keyword, input.limit)
-        const missed = result.warnings.includes('keyword_not_in_hot_board')
+        // 先取多源全量榜单；字面匹配不到时，再用 LLM 按内容判断
+        const board = await ctx.hot.fetch('', Math.max(input.limit * 4, 40))
+        const literal = filterHotItems(board.items, input.keyword)
+        let items = literal.items.slice(0, input.limit)
+        let semantic = false
+
+        if (items.length === 0 && ctx.llm) {
+          const selected = await semanticFilter(board.items, input.keyword, ctx.llm, ctx.signal)
+          if (selected && selected.length > 0) {
+            items = selected.slice(0, input.limit)
+            semantic = true
+          }
+        }
+
+        const missed = items.length === 0
+        const warnings = [...board.warnings]
+        if (missed) warnings.push('keyword_not_in_hot_board')
+        else if (semantic) warnings.push('semantic_match')
+
         return {
           ok: true,
           summary: missed
             ? `当前热搜没有与「${input.keyword}」相关的内容；不要换关键词重复查询，直接告诉用户热榜没有该话题`
-            : `找到 ${result.items.length} 条与「${input.keyword}」相关的热搜`,
+            : semantic
+              ? `热榜里有 ${items.length} 条属于「${input.keyword}」的话题（按内容判断，不要求标题含关键词）`
+              : `找到 ${items.length} 条与「${input.keyword}」相关的热搜`,
           blocks: [
             {
               type: 'hot_list',
               version: 1,
-              payload: { keyword: input.keyword, items: result.items, warnings: result.warnings },
+              payload: { keyword: input.keyword, items, warnings },
               actions: []
             }
           ]

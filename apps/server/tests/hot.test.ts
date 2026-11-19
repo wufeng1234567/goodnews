@@ -7,6 +7,8 @@ import {
   parseBilibiliItems,
   type HotItem
 } from '../src/services/hot/service.js'
+import { semanticFilter } from '../src/services/hot/classify.js'
+import type { LlmClient } from '../src/services/llm/client.js'
 import { TOOLS, type ToolContext } from '../src/agent/tools.js'
 
 function item(title: string, summary: string, url: string): HotItem {
@@ -143,5 +145,78 @@ describe('merge helpers', () => {
 
   it('drops duplicate titles across sources', () => {
     expect(dedupeByTitle([items[0]!, { ...items[0]! }])).toHaveLength(1)
+  })
+})
+function fakeLlm(reply: string, hasApiKey = true): LlmClient {
+  return { hasApiKey: () => hasApiKey, complete: async () => reply } as unknown as LlmClient
+}
+
+describe('semanticFilter', () => {
+  it('picks items by meaning even when the title has no keyword', async () => {
+    const picked = await semanticFilter(
+      [item('某芯片发布会', '', 'https://a'), item('中俄元首会晤', '', 'https://b')],
+      '科技',
+      fakeLlm('{"matches":[0]}')
+    )
+
+    expect(picked).toHaveLength(1)
+    expect(picked?.[0]?.title).toContain('芯片')
+  })
+
+  it('drops out-of-range indexes', async () => {
+    const picked = await semanticFilter([items[0]!], '科技', fakeLlm('{"matches":[0,9]}'))
+
+    expect(picked).toHaveLength(1)
+  })
+
+  it('returns null when the model has no key', async () => {
+    expect(await semanticFilter([items[0]!], '科技', fakeLlm('', false))).toBeNull()
+  })
+})
+
+describe('fetch_hot semantic path', () => {
+  const tool = TOOLS.find((entry) => entry.name === 'fetch_hot')
+
+  it('falls back to content matching when the keyword is absent', async () => {
+    const outcome = await tool!.execute(
+      { keyword: '科技', limit: 10 },
+      {
+        hot: {
+          fetch: async () => ({
+            items: [
+              item('某芯片发布会', '', 'https://a'),
+              item('中俄元首会晤', '', 'https://b')
+            ],
+            warnings: []
+          })
+        },
+        llm: fakeLlm('{"matches":[0]}')
+      } as unknown as ToolContext
+    )
+
+    expect(outcome.summary).toContain('按内容判断')
+
+    const block = outcome.blocks[0] as unknown as {
+      payload: { items: unknown[]; warnings: string[] }
+    }
+    expect(block.payload.items).toHaveLength(1)
+    expect(block.payload.warnings).toContain('semantic_match')
+  })
+
+  it('reports a miss when neither literal nor semantic matching finds anything', async () => {
+    const outcome = await tool!.execute(
+      { keyword: '科技', limit: 10 },
+      {
+        hot: {
+          fetch: async () => ({
+            items: [item('中俄元首会晤', '', 'https://b')],
+            warnings: []
+          })
+        },
+        llm: fakeLlm('{"matches":[]}')
+      } as unknown as ToolContext
+    )
+
+    expect(outcome.summary).toContain('没有与「科技」相关')
   })
 })
