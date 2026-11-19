@@ -82,3 +82,25 @@ $ rg "观点卡片|专家审查|条意见|阻断问题|检索轨迹|检测器状
 
 - 模型推理仍可能是英文（用户明确表示不用管，属模型侧限制）；
 - 旧会话的卡片 headline 存在 `card_json` 里，不会回溯改写，只对新分析生效。
+## 9. 正式回复规则（prompt）
+
+在 `agent.ts` 的 Tone and wording 增加两条：
+
+- 开门见山给答案；不允许先写一个「结论」标题，然后只说没查到；
+- 回复最多四段，禁止复述卡片内容或工具摘要。
+
+提示词快照已更新：
+
+```
+$ pnpm exec vitest run apps/server/tests/prompts.test.ts -u
+Snapshots  4 updated
+Tests  8 passed (8)
+```
+
+全量复跑：
+
+```
+$ pnpm exec vitest run
+Test Files  35 passed (35)
+     Tests  233 passed (233)
+```

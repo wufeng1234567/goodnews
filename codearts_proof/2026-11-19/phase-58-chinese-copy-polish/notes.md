@@ -22,6 +22,7 @@
 | `apps/web/src/router/index.ts` | 导航提示 |
 | `apps/web/src/views/diagnose/composables/useDiagnosis.ts` | 错误兜底文案 |
 | `apps/server/tests/diagnosis-pipeline.test.ts` 等 | 同步新文案断言 |
+| `apps/server/src/services/llm/prompts/agent.ts` | 正式回复规则：开门见山给答案、最多四段、不复述卡片内容 |
 
 ## 二、为什么一次性统一而不是逐条改
 
