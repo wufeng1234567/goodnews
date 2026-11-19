@@ -75,6 +75,15 @@ export function uploadFile(file: File, sessionId?: string): Promise<UploadedFile
 
 export const uploadImage = uploadFile
 
+/** 对已上传的图片补做 OCR；识别不出时返回空字符串。 */
+export async function recognizeUpload(id: string): Promise<string> {
+  const result = await apiFetch<{ ocrText?: string }>(`/uploads/${id}/ocr`, {
+    method: 'POST',
+    body: '{}'
+  })
+  return result.ocrText ?? ''
+}
+
 export type ModelProfile = {
   id: 'local' | 'deepseek'
   label: string

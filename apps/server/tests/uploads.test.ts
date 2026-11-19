@@ -148,4 +148,51 @@ describe('uploads', () => {
       rmSync(dataDir, { recursive: true, force: true })
     }
   })
+
+  it('returns empty ocr text when ocr is disabled', async () => {
+    const { app, db, dataDir } = createApp()
+
+    try {
+      const upload = await app.inject({
+        method: 'POST',
+        url: '/api/v1/uploads',
+        headers: { origin: 'http://localhost:5173' },
+        payload: { name: 'a.png', mime: 'image/png', data: PNG }
+      })
+      const id = (upload.json() as { id: string }).id
+
+      const response = await app.inject({
+        method: 'POST',
+        url: `/api/v1/uploads/${id}/ocr`,
+        headers: { origin: 'http://localhost:5173' },
+        payload: {}
+      })
+
+      expect(response.statusCode).toBe(200)
+      expect((response.json() as { ocrText: string }).ocrText).toBe('')
+    } finally {
+      await app.close()
+      db.close()
+      rmSync(dataDir, { recursive: true, force: true })
+    }
+  })
+
+  it('rejects malformed ids on the ocr route', async () => {
+    const { app, db, dataDir } = createApp()
+
+    try {
+      const response = await app.inject({
+        method: 'POST',
+        url: '/api/v1/uploads/not-a-uuid/ocr',
+        headers: { origin: 'http://localhost:5173' },
+        payload: {}
+      })
+
+      expect(response.statusCode).toBe(400)
+    } finally {
+      await app.close()
+      db.close()
+      rmSync(dataDir, { recursive: true, force: true })
+    }
+  })
 })

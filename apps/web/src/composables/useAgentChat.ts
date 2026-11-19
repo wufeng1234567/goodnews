@@ -1,6 +1,6 @@
 import { computed, onScopeDispose, ref } from 'vue'
 import { streamAgentRun } from '@/api/agent'
-import { getAgentSession, type UploadedFile } from '@/api/resources'
+import { getAgentSession, recognizeUpload, type UploadedFile } from '@/api/resources'
 import type { AgentEvent, AgentStage, ChatMessage, ToolTrace } from '@/types/agent'
 
 let counter = 0
@@ -123,6 +123,21 @@ export function useAgentChat() {
     }
   }
 
+  async function ensureOcr(attachments: UploadedFile[]): Promise<void> {
+    await Promise.all(
+      attachments
+        .filter((item) => item.kind === 'image' && !item.ocrText)
+        .map(async (item) => {
+          try {
+            const text = await recognizeUpload(item.id)
+            if (text) item.ocrText = text
+          } catch {
+            // 补识别失败不影响发送
+          }
+        })
+    )
+  }
+
   async function send(text: string, attachments: UploadedFile[] = []): Promise<void> {
     const trimmed = text.trim()
     if ((!trimmed && attachments.length === 0) || running.value) return
@@ -133,6 +148,8 @@ export function useAgentChat() {
     stage.value = { stage: 'understanding', message: '正在理解问题' }
     startClock()
     controller = new AbortController()
+
+    await ensureOcr(attachments)
 
     const docBlocks = attachments
       .filter((item) => item.kind === 'document' && item.text)

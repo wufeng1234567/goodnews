@@ -212,4 +212,28 @@ export async function uploadRoutes(
 
     return reply.code(404).send({ code: 'NOT_FOUND', message: '文件不存在' })
   })
+
+  app.post('/uploads/:id/ocr', async (request, reply) => {
+    const id = String((request.params as { id: string }).id)
+    if (!ID_PATTERN.test(id)) {
+      return reply.code(400).send({ code: 'INVALID_UPLOAD_ID', message: '非法文件 id' })
+    }
+    if (!enableOcr) return { id, ocrText: '' }
+
+    for (const info of Object.values(IMAGE_TYPES)) {
+      const file = join(dir, `${id}.${info.ext}`)
+      if (!existsSync(file)) continue
+
+      const ocrText = await recognizeImage(file, { dataDir })
+      if (ocrText) {
+        db.prepare('UPDATE session_files SET description = ? WHERE upload_id = ?').run(
+          `图片文字：${ocrText.slice(0, 200)}`,
+          id
+        )
+      }
+      return { id, ocrText }
+    }
+
+    return reply.code(404).send({ code: 'NOT_FOUND', message: '图片不存在' })
+  })
 }
