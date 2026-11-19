@@ -118,16 +118,16 @@ async function runDomain(
       status: hits.length > 0 ? 'ok' : 'empty',
       hits,
       durationMs: Date.now() - started,
-      message: hits.length > 0 ? null : `${result.provider} 未返回结果`
+      message: hits.length > 0 ? null : '这类来源没有找到相关页面'
     }
-  } catch (error) {
+  } catch {
     return {
       key: domain.key,
       label: domain.label,
       status: 'failed',
       hits: [],
       durationMs: Date.now() - started,
-      message: `该域检索失败：${error instanceof Error ? error.message : '检索失败'}`
+      message: '这类来源这次没有搜到'
     }
   }
 }
@@ -162,14 +162,16 @@ export const searchStage: Stage = {
         key: 'source_retrieval',
         status: 'skipped',
         durationMs: Date.now() - started,
-        message: allReused ? '本次问题与上一轮相同，复用已有证据' : '本次问题属于组织内部规定，未做外部检索'
+        message: allReused
+          ? '这次问的是同一个问题，沿用上次的搜索结果'
+          : '这是组织内部规定，公开渠道查不到'
       })
       return {
         status: 'skipped',
         warnings: [
           allReused
-            ? '本次问题与上一轮相同，已复用已有证据'
-            : '本次问题属于组织内部规定，公开检索无法确认'
+            ? '这次问的是同一个问题，已沿用上次的搜索结果'
+            : '这是组织内部规定，公开渠道查不到'
         ]
       }
     }
@@ -184,7 +186,7 @@ export const searchStage: Stage = {
 
     const total = domains.length
     let finished = 0
-    ctx.progress?.(`正在并行检索 ${total} 个${TOPIC_LABELS[topic]}类来源域（0/${total}）`)
+    ctx.progress?.(`正在同时搜索 ${total} 类${TOPIC_LABELS[topic]}来源（0/${total}）`)
 
     try {
       runs = await withTimeout(
@@ -200,19 +202,19 @@ export const searchStage: Stage = {
                 signal
               )
               finished += 1
-              ctx.progress?.(`正在检索来源（${finished}/${total} 个域已返回）`)
+              ctx.progress?.(`正在搜索来源（已返回 ${finished}/${total} 类）`)
               return run
             })
           ),
         SEARCH_TIMEOUT_MS,
-        '多域检索'
+        '来源搜索'
       )
       const okCount = runs.filter((run) => run.status === 'ok').length
       status = okCount > 0 ? 'ok' : 'degraded'
-      message = `已检索 ${runs.length} 域，成功 ${okCount} 域`
-    } catch (error) {
+      message = `已搜索 ${runs.length} 类来源，${okCount} 类找到结果`
+    } catch {
       status = 'failed'
-      message = error instanceof Error ? error.message : '多域检索失败'
+      message = '来源搜索失败，已跳过'
     }
 
     ctx.runs = runs

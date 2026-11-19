@@ -37,7 +37,7 @@ export const fetchStage: Stage = {
     const uniqueHits = [...deduped.values()].slice(0, MAX_HITS)
 
     const excerptTotal = Math.min(uniqueHits.length, MAX_EXCERPTS)
-    if (excerptTotal > 0) ctx.progress?.(`正在抓取正文（0/${excerptTotal}）`)
+    if (excerptTotal > 0) ctx.progress?.(`正在读取原文（0/${excerptTotal}）`)
     let fetched = 0
 
     const enriched = await Promise.all(
@@ -50,7 +50,7 @@ export const fetchStage: Stage = {
         ).catch(() => null)
 
         fetched += 1
-        ctx.progress?.(`正在抓取正文（${fetched}/${excerptTotal}）`)
+        ctx.progress?.(`正在读取原文（${fetched}/${excerptTotal}）`)
 
         return detail
           ? { ...hit, snippet: detail.excerpt, publishedAt: detail.publishedAt ?? hit.publishedAt }

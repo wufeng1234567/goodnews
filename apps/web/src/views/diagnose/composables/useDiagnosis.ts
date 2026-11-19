@@ -75,7 +75,7 @@ export function useDiagnosis() {
       })
       pointFeedback.value = { ...pointFeedback.value, [pointId]: verdict }
     } catch (cause) {
-      error.value = cause instanceof Error ? cause.message : '观点反馈失败'
+      error.value = cause instanceof Error ? cause.message : '反馈提交失败'
     }
   }
 

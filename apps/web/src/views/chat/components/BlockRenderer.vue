@@ -142,10 +142,10 @@ function factLabel(status: string): string {
     <!-- hot list -->
     <CollapsibleCard
       v-else-if="block.type === 'hot_list'"
-      :title="`热点 · ${String(block.payload.keyword ?? '')}`"
+      :title="`热搜 · ${String(block.payload.keyword ?? '')}`"
     >
       <p v-if="hotMissing(block)" class="block__hint">
-        当前热榜没有与「{{ block.payload.keyword }}」相关的内容，已隐藏无关条目。
+        当前热搜没有与「{{ block.payload.keyword }}」相关的内容，已隐藏无关条目。
       </p>
       <template v-else>
         <ul class="block__list">
@@ -168,20 +168,20 @@ function factLabel(status: string): string {
     <!-- reviewer card -->
     <CollapsibleCard
       v-else-if="block.type === 'review_card'"
-      :title="`专家审查 · ${DIAGNOSIS_REVIEWER_LABELS[asReview(block.payload).reviewerId]}`"
+      :title="`复核 · ${DIAGNOSIS_REVIEWER_LABELS[asReview(block.payload).reviewerId]}`"
       :subtitle="
         asReview(block.payload).degraded
-          ? '本次未返回结果'
-          : `${asReview(block.payload).findings.length} 条意见`
+          ? '这次没有返回结果'
+          : `${asReview(block.payload).findings.length} 条提示`
       "
       :default-open="false"
     >
       <div class="review-block">
         <p v-if="asReview(block.payload).degraded" class="block__text">
-          该专家本次未返回结果，已跳过，不影响其他结论。
+          这一项这次没有返回结果，已跳过，不影响其他部分。
         </p>
         <p v-else-if="asReview(block.payload).findings.length === 0" class="block__text">
-          未发现问题。
+          没有发现问题。
         </p>
         <ul v-else class="review-block__list">
           <li v-for="(finding, index) in asReview(block.payload).findings" :key="index">
@@ -207,13 +207,13 @@ function factLabel(status: string): string {
       <div class="diag">
         <p class="block__text">{{ asDiagnosisCard(block.payload).understanding }}</p>
         <p class="diag__meta">
-          观点 {{ asDiagnosisCard(block.payload).points.length }} 条 · 来源
+          要点 {{ asDiagnosisCard(block.payload).points.length }} 条 · 来源
           {{ asDiagnosisCard(block.payload).evidence.length }} 条
           <span v-if="extraEvidence(block, 'reviewer') > 0">
-            · 含审查员补充 {{ extraEvidence(block, 'reviewer') }} 条
+            · 含补搜 {{ extraEvidence(block, 'reviewer') }} 条
           </span>
           <span v-if="extraEvidence(block, 'previous') > 0">
-            · 复用上一轮 {{ extraEvidence(block, 'previous') }} 条
+            · 沿用上次 {{ extraEvidence(block, 'previous') }} 条
           </span>
         </p>
         <ul class="diag__points">

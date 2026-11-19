@@ -55,23 +55,23 @@ export function buildHeadline(
 ): string {
   if (points.length === 0) {
     const extras: string[] = []
-    if (previousCount > 0) extras.push(`复用上一轮 ${previousCount} 条证据`)
-    if (supplementaryCount > 0) extras.push(`审查员补充 ${supplementaryCount} 条来源`)
+    if (previousCount > 0) extras.push(`沿用上次查到的 ${previousCount} 条`)
+    if (supplementaryCount > 0) extras.push(`补充搜索到 ${supplementaryCount} 条`)
 
     if (extras.length > 0) {
       const suffix =
         internalCount > 0
           ? `；另有 ${internalCount} 条属于组织内部规定，需要该组织提供依据`
-          : '，需核对原文'
-      return `本次未检索到新观点，${extras.join('，')}${suffix}`
+          : '，建议核对原文是否还有效'
+      return `这次没有搜到新的材料，${extras.join('，')}${suffix}`
     }
 
     return internalCount > 0
-      ? `其中 ${internalCount} 条属于组织内部规定，公开检索无法确认，需要该组织提供依据`
-      : '未检索到可追溯来源，需人工确认'
+      ? `其中 ${internalCount} 条属于组织内部规定，公开渠道查不到，需要该组织提供依据`
+      : '这次没有找到可追溯的来源，需要你补充线索'
   }
   if (contradictions.length > 0) {
-    return `找到 ${points.length} 条观点，存在相互矛盾的说法，需人工判断`
+    return `找到 ${points.length} 条相关说法，彼此不一致，需要人工判断`
   }
 
   const primary = points.filter(
@@ -79,9 +79,9 @@ export function buildHeadline(
   ).length
 
   if (primary > 0) {
-    return `找到 ${points.length} 条观点，其中 ${primary} 条来自一手/官方来源，仍需核对原文`
+    return `找到 ${points.length} 条相关材料，其中 ${primary} 条来自官方或原始文件，建议核对原文`
   }
-  return `找到 ${points.length} 条观点，但未见一手来源，建议继续核实`
+  return `找到 ${points.length} 条相关材料，但没有官方原文，建议继续核对`
 }
 
 /** 阶段 7：生成标签、理解句、未找到说明与待核实线索，组装并返回分析卡。 */
@@ -111,12 +111,12 @@ export const assembleStage: Stage = {
 
     const supplementary = (ctx.evidence ?? []).filter((item) => item.origin === 'reviewer')
     if (supplementary.length > 0) {
-      notFound.push(`审查员另外补充了 ${supplementary.length} 条来源，已计入证据列表，请核对原文`)
+      notFound.push(`另外补充搜索到 ${supplementary.length} 条，已放进来源列表，建议核对原文`)
     }
 
     const previousEvidence = (ctx.evidence ?? []).filter((item) => item.origin === 'previous')
     if (previousEvidence.length > 0) {
-      notFound.push(`已复用上一轮 ${previousEvidence.length} 条证据，请核对是否仍然有效`)
+      notFound.push(`沿用上次查到的 ${previousEvidence.length} 条来源，建议核对是否仍然有效`)
     }
 
     const blockerMap = new Map<string, string[]>()

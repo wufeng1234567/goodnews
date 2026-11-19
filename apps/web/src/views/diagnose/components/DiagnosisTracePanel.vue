@@ -7,33 +7,40 @@ defineProps<{
 }>()
 
 const STATUS_LABELS: Record<string, string> = {
-  ok: '已返回',
-  empty: '无结果',
-  failed: '失败',
-  skipped: '未检索'
+  ok: '有结果',
+  empty: '没有结果',
+  failed: '出错',
+  skipped: '未搜索'
+}
+
+const DETECTOR_LABELS: Record<string, string> = {
+  input_parse: '问题理解',
+  source_retrieval: '来源搜索',
+  image_reverse: '图片反查',
+  context_sampling: '评论抽样'
 }
 </script>
 
 <template>
-  <CollapsibleCard title="检索轨迹" subtitle="7 个检索域、检测器与输入拆解" :default-open="false">
+  <CollapsibleCard title="搜索过程" subtitle="来源类型、检查项与问题拆解" :default-open="false">
     <div class="trace">
       <ul class="trace__domains">
         <li v-for="domain in card.domains" :key="domain.key" :class="`is-${domain.status}`">
           <span class="trace__label">{{ domain.label }}</span>
           <span class="trace__meta">{{ STATUS_LABELS[domain.status] ?? domain.status }}</span>
-          <span class="trace__meta">{{ domain.resultCount }} 条 · {{ domain.durationMs }}ms</span>
+          <span class="trace__meta">{{ domain.resultCount }} 条</span>
           <em v-if="domain.message">{{ domain.message }}</em>
         </li>
       </ul>
 
-      <p class="trace__heading">实体</p>
+      <p class="trace__heading">提到的对象</p>
       <div class="trace__chips">
         <span v-for="entity in card.entities" :key="entity.id" class="trace__chip">
           {{ entity.name }}
         </span>
       </div>
 
-      <p class="trace__heading">原子陈述</p>
+      <p class="trace__heading">拆出的说法</p>
       <ol class="trace__list">
         <li v-for="claim in card.claims" :key="claim.id">
           {{ claim.text }}
@@ -47,10 +54,11 @@ const STATUS_LABELS: Record<string, string> = {
         </li>
       </ol>
 
-      <p class="trace__heading">检测器状态</p>
+      <p class="trace__heading">检查项</p>
       <ul class="trace__list">
         <li v-for="detector in card.detectors" :key="detector.key">
-          <code>{{ detector.key }}</code> · {{ detector.status }} · {{ detector.durationMs }}ms
+          {{ DETECTOR_LABELS[detector.key] ?? detector.key }} ·
+          {{ STATUS_LABELS[detector.status] ?? detector.status }}
           <span v-if="detector.message"> · {{ detector.message }}</span>
         </li>
       </ul>

@@ -13,7 +13,7 @@ export const router = createRouter({
       path: '/diagnose',
       name: 'diagnose',
       component: () => import('@/views/diagnose/index.vue'),
-      meta: { title: '信息分析', hint: '观点卡片 · 证据链 · 待核实' }
+      meta: { title: '信息分析', hint: '要点卡片 · 来源 · 待核实' }
     },
     {
       path: '/collect',

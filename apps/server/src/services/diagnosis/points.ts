@@ -8,7 +8,7 @@ import type {
   DiagnosisSearchLink,
   DiagnosisSourceIdentity
 } from '@goodnews/contracts'
-import { DIAGNOSIS_QUESTION_LABELS } from '@goodnews/contracts'
+
 import type { LlmClient } from '../llm/client.js'
 import { getPrompt } from '../llm/prompts/index.js'
 import type { DomainHit, DomainRun } from './domains.js'
@@ -173,12 +173,13 @@ export function buildUnderstanding(
     .slice(0, 4)
     .join('、')
 
-  const question = DIAGNOSIS_QUESTION_LABELS[profile.questionType]
   const time = profile.timeHint
-    ? `时间线索：${profile.timeHint}。`
-    : '未指定时间，已按多个时期分别检索。'
+    ? `文中提到的时间是 ${profile.timeHint}。`
+    : '你没有指定时间，我会优先查公开信息里最常见的时期。'
 
-  return `你在问「${question}」：${subjects || '未识别到明确对象'}。${time}`
+  return subjects
+    ? `这次要核实的是：${subjects}。${time}`
+    : `这次要核实的内容没有提取到明确对象。${time}`
 }
 
 export function buildNotFound(runs: DomainRun[], profile: DiagnosisEntityProfile): string[] {
@@ -187,21 +188,21 @@ export function buildNotFound(runs: DomainRun[], profile: DiagnosisEntityProfile
 
   const youtube = byKey.get('youtube')
   if (youtube && youtube.status !== 'ok') {
-    notFound.push('未找到相关视频原话（已检索 YouTube）')
+    notFound.push('没有找到相关的视频原话')
   }
 
   const factCheck = byKey.get('fact_check')
   if (factCheck && factCheck.status !== 'ok') {
-    notFound.push('未找到事实核查机构的相关条目（PolitiFact / Snopes / FactCheck.org）')
+    notFound.push('没有找到事实核查网站的相关条目')
   }
 
   const gov = byKey.get('gov_cn')
   if (gov && gov.status !== 'ok' && profile.region === 'domestic') {
-    notFound.push('未找到中国政府网/人民网/新华网的直接来源')
+    notFound.push('没有找到政府官网的直接来源')
   }
 
   if (runs.every((run) => run.status !== 'ok')) {
-    notFound.push('所有检索域均未返回结果')
+    notFound.push('这次搜索没有找到任何相关页面')
   }
 
   return notFound

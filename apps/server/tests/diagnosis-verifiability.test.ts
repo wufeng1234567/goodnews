@@ -83,11 +83,11 @@ describe('buildHeadline', () => {
   })
 
   it('reports reused evidence when points are empty', () => {
-    expect(buildHeadline([], [], 0, 0, 3)).toContain('复用上一轮 3 条证据')
+    expect(buildHeadline([], [], 0, 0, 3)).toContain('沿用上次查到的 3 条')
   })
 
   it('reports reviewer supplements when points are empty', () => {
-    expect(buildHeadline([], [], 0, 2)).toContain('审查员补充 2 条来源')
+    expect(buildHeadline([], [], 0, 2)).toContain('补充搜索到 2 条')
   })
 })
 

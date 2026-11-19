@@ -504,15 +504,15 @@ export const DIAGNOSIS_TAG_LABELS: Record<DiagnosisTag, string> = {
   ai_generated: 'AI 生成',
   misleading_image: '配图误导',
   speech_attribution: '言论归属',
-  unverified: '未找到一手来源',
+  unverified: '未找到原始来源',
   no_issue_found: '未见明显问题'
 }
 
 export const DIAGNOSIS_IDENTITY_LABELS: Record<DiagnosisSourceIdentity, string> = {
-  primary: '一手文件',
+  primary: '原始文件',
   wire: '国际通讯社',
   official_response: '官方回应',
-  fact_check: '事实核查机构',
+  fact_check: '事实核查网站',
   media: '一般媒体',
   personal: '个人观点'
 }
@@ -521,11 +521,11 @@ export const DIAGNOSIS_QUESTION_LABELS: Record<
   DiagnosisEntityProfile['questionType'],
   string
 > = {
-  statement: '言论核查',
-  verification: '真假核查',
+  statement: '言论核实',
+  verification: '事实核对',
   timeline: '时间线',
   price: '价格核实',
-  other: '综合核实'
+  other: '综合问题'
 }
 
 export const DIAGNOSIS_REVIEWER_LABELS: Record<DiagnosisReviewerId, string> = {

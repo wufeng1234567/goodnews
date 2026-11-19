@@ -29,11 +29,11 @@ const copyText = computed(() =>
 <template>
   <section class="block">
     <div class="block__head">
-      <h3>观点卡片（{{ points.length }}）</h3>
-      <CopyButton :text="copyText" label="复制观点" />
+      <h3>要点卡片（{{ points.length }}）</h3>
+      <CopyButton :text="copyText" label="复制要点" />
     </div>
 
-    <p v-if="points.length === 0" class="muted">未检索到可展示的观点。</p>
+    <p v-if="points.length === 0" class="muted">这次没有找到可以展示的要点。</p>
 
     <PointCard
       v-for="point in visiblePoints"

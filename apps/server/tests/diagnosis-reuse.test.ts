@@ -144,7 +144,7 @@ describe('diagnosis evidence reuse', () => {
 
       expect(state.searches).toBe(searchesAfterFirst)
       expect(second.evidence.some((item) => item.origin === 'previous')).toBe(true)
-      expect(second.headline).toContain('复用上一轮')
+      expect(second.headline).toContain('沿用上次')
 
       const retrieval = second.detectors.find((item) => item.key === 'source_retrieval')
       expect(retrieval?.status).toBe('skipped')

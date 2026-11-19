@@ -203,7 +203,7 @@ describe('diagnosis pipeline', () => {
     const retrieval = card.detectors.find((detector) => detector.key === 'source_retrieval')
 
     expect(retrieval?.status).toBe('ok')
-    expect(retrieval?.message).toBe('已检索 4 域，成功 4 域')
+    expect(retrieval?.message).toBe('已搜索 4 类来源，4 类找到结果')
     expect(card.searchLinks).toBe(card.nextSteps)
     expect(card.domains[0]).toMatchObject({ key: 'bing_zh', resultCount: 1 })
     const claimIds = new Set(card.claims.map((claim) => claim.id))
@@ -223,11 +223,11 @@ describe('diagnosis pipeline', () => {
     expect(card.detectors[1]).toMatchObject({
       key: 'source_retrieval',
       status: 'degraded',
-      message: '已检索 4 域，成功 0 域'
+      message: '已搜索 4 类来源，0 类找到结果'
     })
     expect(card.domains.every((domain) => domain.status === 'failed')).toBe(true)
     expect(card.points).toHaveLength(0)
-    expect(card.headline).toBe('未检索到可追溯来源，需人工确认')
+    expect(card.headline).toBe('这次没有找到可追溯的来源，需要你补充线索')
     expect(saved).toHaveLength(1)
   })
 
@@ -431,14 +431,14 @@ describe('pipeline stage helpers', () => {
   })
 
   it('explains the headline for each outcome', () => {
-    expect(buildHeadline([], [])).toBe('未检索到可追溯来源，需人工确认')
+    expect(buildHeadline([], [])).toBe('这次没有找到可追溯的来源，需要你补充线索')
     expect(buildHeadline([{ sourceIdentity: 'primary' }], [{ label: '说法一' }])).toContain(
-      '存在相互矛盾的说法'
+      '彼此不一致'
     )
     expect(
       buildHeadline([{ sourceIdentity: 'primary' }, { sourceIdentity: 'media' }], [])
-    ).toContain('1 条来自一手/官方来源')
-    expect(buildHeadline([{ sourceIdentity: 'media' }], [])).toContain('未见一手来源')
+    ).toContain('1 条来自官方或原始文件')
+    expect(buildHeadline([{ sourceIdentity: 'media' }], [])).toContain('没有官方原文')
   })
 })
 function createKeyedDeps() {
@@ -641,15 +641,15 @@ describe('progress reporting', () => {
       { onProgress: (message) => messages.push(message) }
     )
 
-    expect(messages).toContain('正在整理输入')
-    expect(messages).toContain('正在解析消息并生成检索式')
-    expect(messages).toContain('正在并行检索 4 个科技类来源域（0/4）')
-    expect(messages).toContain('正在生成观点卡片')
-    expect(messages).toContain('正在为 4 条来源生成观点摘要')
+    expect(messages).toContain('正在整理你发来的内容')
+    expect(messages).toContain('正在拆解问题并准备搜索')
+    expect(messages).toContain('正在同时搜索 4 类科技来源（0/4）')
+    expect(messages).toContain('正在整理要点')
+    expect(messages).toContain('正在整理 4 条来源的要点')
     expect(messages).toContain('正在整理结论')
-    expect(messages.some((message) => message.includes('个域已返回'))).toBe(true)
-    expect(messages.some((message) => message.includes('正在抓取正文（'))).toBe(true)
-    expect(messages.some((message) => message.startsWith('专家审查中'))).toBe(true)
+    expect(messages.some((message) => message.includes('已返回'))).toBe(true)
+    expect(messages.some((message) => message.includes('正在读取原文（'))).toBe(true)
+    expect(messages.some((message) => message.startsWith('正在复核'))).toBe(true)
   })
 
   it('emits each review as soon as it finishes', async () => {

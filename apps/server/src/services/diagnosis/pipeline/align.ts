@@ -11,12 +11,12 @@ export const alignStage: Stage = {
   name: 'align',
   async run(ctx, deps) {
     const hitCount = ctx.hits?.length ?? 0
-    if (hitCount > 0) ctx.progress?.(`正在为 ${hitCount} 条来源生成观点摘要`)
+    if (hitCount > 0) ctx.progress?.(`正在整理 ${hitCount} 条来源的要点`)
 
     const { points, contradictions } = await withTimeout(
       (signal) => buildPoints(ctx.hits ?? [], ctx.text, deps.llm, signal),
       POINTS_TIMEOUT_MS,
-      '观点生成'
+      '要点整理'
     )
 
     const claims = ctx.parsed?.claims ?? []

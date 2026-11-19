@@ -26,13 +26,13 @@ const summaryText = computed(() => {
 </script>
 
 <template>
-  <CollapsibleCard title="专家审查" :subtitle="summaryText" :default-open="true">
+  <CollapsibleCard title="复核" :subtitle="summaryText" :default-open="true">
     <div class="review">
       <article v-for="review in reviews" :key="review.reviewerId" class="review__item">
         <header class="review__head">
           <strong>{{ DIAGNOSIS_REVIEWER_LABELS[review.reviewerId] }}</strong>
           <span class="review__state" :class="review.degraded ? 'is-failed' : ''">
-            {{ review.degraded ? '审查失败' : `${review.findings.length} 条意见` }}
+            {{ review.degraded ? '这次没有返回' : `${review.findings.length} 条提示` }}
           </span>
           <em>{{ review.durationMs }}ms</em>
         </header>

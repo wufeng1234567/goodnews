@@ -340,25 +340,25 @@ export const reviewStage: Stage = {
     ctx.reviews = []
 
     if (!isReviewEnabled()) {
-      return { status: 'skipped', warnings: ['专家审查已关闭（DIAGNOSIS_REVIEW=off）'] }
+      return { status: 'skipped', warnings: ['复核功能已关闭'] }
     }
     if (!deps.llm.hasApiKey()) {
-      return { status: 'skipped', warnings: ['模型未配置，跳过专家审查'] }
+      return { status: 'skipped', warnings: ['模型未配置，跳过复核'] }
     }
     if ((ctx.points ?? []).length === 0) {
-      return { status: 'skipped', warnings: ['没有观点可审查'] }
+      return { status: 'skipped', warnings: ['没有要点需要复核'] }
     }
 
     const total = REVIEWERS.length
     let finished = 0
-    ctx.progress?.(`专家审查中（0/${total}）`)
+    ctx.progress?.(`正在复核（0/${total}）`)
 
     const reviews = await Promise.all(
       REVIEWERS.map(async (reviewer) => {
         const review = await reviewOnce(deps, reviewer, ctx)
         ctx.onReview?.(review)
         finished += 1
-        ctx.progress?.(`专家审查中（${finished}/${total}）`)
+        ctx.progress?.(`正在复核（${finished}/${total}）`)
         return review
       })
     )
@@ -371,14 +371,14 @@ export const reviewStage: Stage = {
     }
 
     const okCount = reviews.filter((review) => !review.degraded).length
-    if (okCount === 0) return { status: 'degraded', warnings: ['全部专家审查失败'] }
+    if (okCount === 0) return { status: 'degraded', warnings: ['复核没有完成'] }
 
     const blockers = reviews.flatMap((review) =>
       review.findings.filter((finding) => finding.severity === 'blocker')
     )
     const warnings: string[] = []
-    if (blockers.length > 0) warnings.push(`专家审查发现 ${blockers.length} 个阻断问题`)
-    if (extra.length > 0) warnings.push(`审查员补充了 ${extra.length} 条来源`)
+    if (blockers.length > 0) warnings.push(`复核发现 ${blockers.length} 个需要注意的问题`)
+    if (extra.length > 0) warnings.push(`补充搜索到 ${extra.length} 条来源`)
 
     return { status: 'ok', warnings }
   }

@@ -30,7 +30,7 @@ function okCount(): number {
 <template>
   <CollapsibleCard title="百科词条" :subtitle="`${okCount()} 条可用`" :default-open="true">
     <div class="wiki">
-      <p class="wiki__note">百科内容由网友共同编辑，仅作背景参考，不作为一手来源。</p>
+      <p class="wiki__note">百科内容由网友共同编辑，仅作背景参考，不作为原始来源。</p>
       <article v-for="entry in entries()" :key="entry.source" class="wiki__item">
         <header class="wiki__head">
           <strong>{{ entry.title }}</strong>

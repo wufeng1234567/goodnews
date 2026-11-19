@@ -249,9 +249,9 @@ export const DIAGNOSIS_IDENTITY_LABELS: Record<DiagnosisSourceIdentity, string> 
 }
 
 export const DIAGNOSIS_QUESTION_LABELS: Record<DiagnosisQuestionType, string> = {
-  statement: '言论核查',
-  verification: '真假核查',
+  statement: '言论核实',
+  verification: '事实核对',
   timeline: '时间线',
   price: '价格核实',
-  other: '综合核实'
+  other: '综合问题'
 }

@@ -36,9 +36,9 @@ const TAG_CLASS: Record<string, string> = {
 
 const DOMAIN_STATUS_LABELS: Record<string, string> = {
   ok: '已返回',
-  empty: '无结果',
-  failed: '失败',
-  skipped: '未检索'
+  empty: '没有结果',
+  failed: '出错',
+  skipped: '未搜索'
 }
 
 
@@ -61,7 +61,7 @@ function formatTime(value: string): string {
     <header class="diagnose__head">
       <h1>信息分析</h1>
       <p>
-        贴一条消息，goodnews 会拆出实体与原子陈述、并行检索国内外来源，输出“谁说了什么”的观点卡片。不做真假二元判断，结论保留“需人工确认”。
+        贴一条消息，goodnews 会拆出里面的人和事，同时查国内外的公开来源，整理成“谁说了什么”的要点卡片。不做真假二元判断，结论需要你自己确认。
       </p>
     </header>
 
@@ -87,7 +87,7 @@ function formatTime(value: string): string {
               {{ loading ? '诊断中…' : '开始诊断' }}
             </button>
             <span v-if="loading" class="diagnose__hint">
-              正在抽取实体、并行检索多个域并生成观点卡片，通常 8–20 秒
+              正在拆解问题、搜索多个来源并整理要点，通常 8–20 秒
             </span>
           </div>
         </form>

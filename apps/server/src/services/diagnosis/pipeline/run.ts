@@ -16,12 +16,12 @@ export type PipelineOptions = {
 }
 
 const STAGE_LABELS: Record<StageName, string> = {
-  normalize: '正在整理输入',
-  plan: '正在解析消息并生成检索式',
-  search: '正在检索来源',
-  fetch: '正在抓取正文',
-  align: '正在生成观点卡片',
-  review: '专家审查中',
+  normalize: '正在整理你发来的内容',
+  plan: '正在拆解问题并准备搜索',
+  search: '正在搜索来源',
+  fetch: '正在读取原文',
+  align: '正在整理要点',
+  review: '正在复核',
   assemble: '正在整理结论'
 }
 
