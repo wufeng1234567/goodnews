@@ -72,6 +72,11 @@ function asDiagnosisCard(payload: Record<string, unknown>): DiagnosisCardPayload
   return payload.card as DiagnosisCardPayload
 }
 
+function hotSourcePartial(block: UiBlock): boolean {
+  const warnings = (block.payload.warnings as string[] | undefined) ?? []
+  return warnings.includes('hot_source_partial')
+}
+
 function extraEvidence(block: UiBlock, origin: 'reviewer' | 'previous'): number {
   return asDiagnosisCard(block.payload).evidence.filter((item) => item.origin === origin).length
 }
@@ -159,8 +164,8 @@ function factLabel(status: string): string {
             <p>{{ item.source }} · {{ item.publishedAt ?? '时间未知' }}</p>
           </li>
         </ul>
-        <p v-if="((block.payload.warnings as string[]) ?? []).length > 0" class="block__hint">
-          部分链接未解析为源站，请以原文为准。
+        <p v-if="hotSourcePartial(block)" class="block__hint">
+          部分来源这次没有获取到，以下只展示已取到的榜单。
         </p>
       </template>
     </CollapsibleCard>

@@ -103,6 +103,73 @@ async function fetchBaidu(signal: AbortSignal): Promise<HotItem[]> {
   return items
 }
 
+const BILIBILI_HOT_URL = 'https://s.search.bilibili.com/main/hotword'
+
+function formatHeat(value: unknown): string {
+  const num = Number(value)
+  if (!Number.isFinite(num) || num <= 0) return ''
+  return num >= 10_000 ? `热度 ${(num / 10_000).toFixed(1)} 万` : `热度 ${num}`
+}
+
+/** 解析 B 站热搜 JSON；导出以便单测。 */
+export function parseBilibiliItems(payload: unknown): HotItem[] {
+  const list = asArray(asRecord(payload).list)
+  const items: HotItem[] = []
+
+  for (const raw of list) {
+    const entry = asRecord(raw)
+    const title = asString(entry.show_name) || asString(entry.keyword)
+    if (!title) continue
+
+    items.push({
+      title,
+      summary: formatHeat(entry.heat_score),
+      source: 'B站热搜',
+      url: `https://search.bilibili.com/all?keyword=${encodeURIComponent(title)}`,
+      publishedAt: null,
+      provider: 'bilibili-hotword',
+      sourceLinkResolved: true
+    })
+  }
+
+  return items
+}
+
+async function fetchBilibili(signal: AbortSignal): Promise<HotItem[]> {
+  const response = await fetch(BILIBILI_HOT_URL, {
+    headers: { 'user-agent': UA, accept: 'application/json' },
+    signal: AbortSignal.any([signal, AbortSignal.timeout(SOURCE_TIMEOUT_MS)])
+  })
+  if (!response.ok) throw new Error(`B站热搜 HTTP ${response.status}`)
+
+  const body = await response.json().catch(() => null)
+  return parseBilibiliItems(body)
+}
+
+/** 各源按顺序交替，避免第一个源占满全部名额。 */
+export function interleave(lists: HotItem[][]): HotItem[] {
+  const result: HotItem[] = []
+  const longest = lists.reduce((max, list) => Math.max(max, list.length), 0)
+
+  for (let index = 0; index < longest; index += 1) {
+    for (const list of lists) {
+      const item = list[index]
+      if (item) result.push(item)
+    }
+  }
+  return result
+}
+
+export function dedupeByTitle(items: HotItem[]): HotItem[] {
+  const seen = new Set<string>()
+  return items.filter((item) => {
+    const key = item.title.replace(/\s+/g, '').toLowerCase()
+    if (seen.has(key)) return false
+    seen.add(key)
+    return true
+  })
+}
+
 const TRACKING_PARAMS = [
   'log_pb',
   'category_name',
@@ -133,6 +200,34 @@ export function cleanHotUrl(raw: string): string {
   }
 }
 
+const GENERIC_KEYWORD_TERMS = [
+  '热点',
+  '热搜',
+  '热榜',
+  '热门',
+  '新闻',
+  '资讯',
+  '今天',
+  '今日',
+  '现在',
+  '最近',
+  '当前',
+  '有啥',
+  '有什么'
+]
+
+/** 把「今天的热点」「科技热搜」这类泛词剥离，只保留真正要过滤的主题。 */
+export function normalizeHotKeyword(keyword: string): string {
+  let text = keyword
+  for (const term of GENERIC_KEYWORD_TERMS) {
+    text = text.split(term).join(' ')
+  }
+  return text
+    .replace(/[的了吗呢]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
 /**
  * 按关键词过滤热榜。未命中时返回空列表，而不是回退成全量热榜——
  * 回退会让模型误以为“找到 N 条热点”，进而在无关榜单上反复换关键词。
@@ -141,7 +236,7 @@ export function filterHotItems(
   items: HotItem[],
   keyword: string
 ): { items: HotItem[]; warnings: string[] } {
-  const text = keyword.trim()
+  const text = normalizeHotKeyword(keyword)
   if (!text) return { items, warnings: [] }
 
   const terms = text
@@ -166,23 +261,36 @@ export class HotService {
   async fetch(keyword: string, limit = 20): Promise<HotResult> {
     const warnings: string[] = []
     const errors: string[] = []
-    let items: HotItem[] = []
 
-    try {
-      items = await fetchToutiao(AbortSignal.timeout(SOURCE_TIMEOUT_MS + 2_000))
-    } catch (error) {
-      errors.push(`头条热榜：${errorText(error)}`)
-    }
-
-    if (items.length === 0) {
-      try {
-        items = await fetchBaidu(AbortSignal.timeout(SOURCE_TIMEOUT_MS + 2_000))
-      } catch (error) {
-        errors.push(`百度热搜：${errorText(error)}`)
+    const sources = [
+      {
+        name: '今日头条热榜',
+        load: () => fetchToutiao(AbortSignal.timeout(SOURCE_TIMEOUT_MS + 2_000))
+      },
+      {
+        name: '百度热搜',
+        load: () => fetchBaidu(AbortSignal.timeout(SOURCE_TIMEOUT_MS + 2_000))
+      },
+      {
+        name: 'B站热搜',
+        load: () => fetchBilibili(AbortSignal.timeout(SOURCE_TIMEOUT_MS + 2_000))
       }
-    }
+    ]
 
-    if (items.length === 0) {
+    const settled = await Promise.allSettled(sources.map((source) => source.load()))
+    const lists: HotItem[][] = []
+
+    settled.forEach((result, index) => {
+      if (result.status === 'fulfilled') {
+        lists.push(result.value)
+        return
+      }
+      errors.push(`${sources[index]!.name}：${errorText(result.reason)}`)
+      warnings.push('hot_source_partial')
+    })
+
+    const merged = dedupeByTitle(interleave(lists))
+    if (merged.length === 0) {
       throw collectorError(
         'NETWORK_TIMEOUT',
         `热点搜索失败，所有数据源均不可用${errors.length > 0 ? `：${errors.join('；')}` : ''}`
@@ -190,7 +298,7 @@ export class HotService {
     }
 
     const keywordText = keyword.trim()
-    const filtered = filterHotItems(items, keywordText)
+    const filtered = filterHotItems(merged, keywordText)
     warnings.push(...filtered.warnings)
 
     const result = filtered.items

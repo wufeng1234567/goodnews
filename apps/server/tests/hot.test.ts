@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest'
-import { cleanHotUrl, filterHotItems, type HotItem } from '../src/services/hot/service.js'
+import {
+  cleanHotUrl,
+  dedupeByTitle,
+  filterHotItems,
+  interleave,
+  parseBilibiliItems,
+  type HotItem
+} from '../src/services/hot/service.js'
 import { TOOLS, type ToolContext } from '../src/agent/tools.js'
 
 function item(title: string, summary: string, url: string): HotItem {
@@ -47,6 +54,18 @@ describe('filterHotItems', () => {
     expect(result.items).toHaveLength(1)
     expect(result.items[0]?.title).toContain('中俄')
   })
+
+  it('treats generic words as no keyword', () => {
+    expect(filterHotItems(items, '今天的热点').items).toHaveLength(2)
+    expect(filterHotItems(items, '热榜').items).toHaveLength(2)
+  })
+
+  it('strips the generic suffix but keeps the real topic', () => {
+    const result = filterHotItems(items, '科技热搜')
+
+    expect(result.items).toHaveLength(1)
+    expect(result.items[0]?.title).toContain('芯片')
+  })
 })
 
 describe('cleanHotUrl', () => {
@@ -93,5 +112,36 @@ describe('fetch_hot tool', () => {
     )
 
     expect(outcome.summary).toBe('找到 1 条与「芯片」相关的热搜')
+  })
+})
+describe('bilibili hot words', () => {
+  it('maps the hot word list', () => {
+    const parsed = parseBilibiliItems({
+      list: [
+        { show_name: '某科技发布会', heat_score: 12000 },
+        { keyword: '备用字段', heat_score: 8000 }
+      ]
+    })
+
+    expect(parsed).toHaveLength(2)
+    expect(parsed[0]?.source).toBe('B站热搜')
+    expect(parsed[0]?.summary).toBe('热度 1.2 万')
+    expect(parsed[0]?.url).toContain('search.bilibili.com')
+  })
+
+  it('ignores entries without a title', () => {
+    expect(parseBilibiliItems({ list: [{}] })).toEqual([])
+  })
+})
+
+describe('merge helpers', () => {
+  it('alternates sources so the first one does not take every slot', () => {
+    const merged = interleave([[items[0]!], [items[1]!]])
+
+    expect(merged.map((entry) => entry.title)).toEqual(['某芯片发布', '中俄元首会晤'])
+  })
+
+  it('drops duplicate titles across sources', () => {
+    expect(dedupeByTitle([items[0]!, { ...items[0]! }])).toHaveLength(1)
   })
 })
