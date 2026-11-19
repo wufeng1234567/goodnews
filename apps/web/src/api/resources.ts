@@ -42,10 +42,14 @@ export type UploadedFile = {
   mime: string
   size: number
   url: string
+  kind: 'image' | 'document'
   createdAt: string
+  text?: string
+  docKind?: string
+  images?: UploadedFile[]
 }
 
-export function uploadImage(file: File): Promise<UploadedFile> {
+export function uploadFile(file: File): Promise<UploadedFile> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader()
     reader.onload = () => {
@@ -57,10 +61,12 @@ export function uploadImage(file: File): Promise<UploadedFile> {
         .then(resolve)
         .catch(reject)
     }
-    reader.onerror = () => reject(new Error('读取图片失败'))
+    reader.onerror = () => reject(new Error('读取文件失败'))
     reader.readAsDataURL(file)
   })
 }
+
+export const uploadImage = uploadFile
 
 export type ModelProfile = {
   id: 'local' | 'deepseek'

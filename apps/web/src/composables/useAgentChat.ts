@@ -134,11 +134,17 @@ export function useAgentChat() {
     startClock()
     controller = new AbortController()
 
+    const docBlocks = attachments
+      .filter((item) => item.kind === 'document' && item.text)
+      .map((item) => `[文档：${item.name}]\n${item.text}`)
+      .join('\n\n')
+
+    const hasImage = attachments.some((item) => item.kind === 'image')
     const attachmentBlock =
       attachments.length > 0
-        ? `\n\n[附件]\n${attachments
+        ? `${docBlocks ? `\n\n${docBlocks}` : ''}\n\n[附件]\n${attachments
             .map((item, index) => `${index + 1}. ${item.name}：${item.url}`)
-            .join('\n')}\n\n（图片内容暂无法直接读取，如需分析请补充文字说明。）`
+            .join('\n')}${hasImage ? '\n\n（图片内容暂无法直接读取，如需分析请补充文字说明。）' : ''}`
         : ''
 
     try {

@@ -2,7 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import OsIcon from '@/components/OsIcon.vue'
 import ImagePreview from '@/components/ImagePreview.vue'
-import { uploadImage, type ModelProfile, type UploadedFile } from '@/api/resources'
+import { uploadFile, type ModelProfile, type UploadedFile } from '@/api/resources'
 
 const props = defineProps<{
   running: boolean
@@ -59,13 +59,15 @@ function resize() {
 }
 
 async function addFiles(files: File[]) {
-  const images = files.filter((file) => file.type.startsWith('image/'))
-  if (images.length === 0) return
+  const filesToUpload = files.filter(
+    (file) => file.type.startsWith('image/') || /\.(pdf|docx|md|markdown|txt)$/i.test(file.name)
+  )
+  if (filesToUpload.length === 0) return
 
   uploading.value = true
   try {
-    for (const file of images) {
-      attachments.value.push(await uploadImage(file))
+    for (const file of filesToUpload) {
+      attachments.value.push(await uploadFile(file))
     }
   } finally {
     uploading.value = false
@@ -140,7 +142,16 @@ function clearDraft() {
 
       <div v-if="attachments.length > 0" class="attachments">
         <div v-for="(item, index) in attachments" :key="item.id" class="attachment">
-          <img :src="item.url" :alt="item.name" @click="openPreview(index)" />
+          <img
+            v-if="item.kind === 'image'"
+            :src="item.url"
+            :alt="item.name"
+            @click="openPreview(index)"
+          />
+          <div v-else class="attachment__doc" :title="item.name">
+            <span class="attachment__doc-kind">{{ item.docKind ?? '文档' }}</span>
+            <span class="attachment__doc-name">{{ item.name }}</span>
+          </div>
           <button
             type="button"
             class="attachment__remove"
@@ -150,7 +161,7 @@ function clearDraft() {
             ✕
           </button>
         </div>
-        <span v-if="uploading" class="attachments__hint">图片上传中…</span>
+        <span v-if="uploading" class="attachments__hint">文件上传中…</span>
       </div>
 
       <div class="input-bottom">
@@ -161,7 +172,7 @@ function clearDraft() {
           <input
             ref="fileInput"
             type="file"
-            accept="image/*"
+            accept="image/*,.pdf,.docx,.md,.markdown,.txt"
             multiple
             class="file-input"
             @change="onFileChange"
@@ -260,6 +271,33 @@ function clearDraft() {
   border: 1px solid var(--os-border);
   border-radius: 10px;
   cursor: zoom-in;
+}
+
+.attachment__doc {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+  width: 120px;
+  height: 64px;
+  padding: 6px 8px;
+  border: 1px solid var(--os-border);
+  border-radius: 10px;
+  background: var(--os-bg-subtle);
+}
+
+.attachment__doc-kind {
+  color: var(--os-text-4);
+  font-size: 10.5px;
+  text-transform: uppercase;
+}
+
+.attachment__doc-name {
+  overflow: hidden;
+  color: var(--os-text-2);
+  font-size: 11.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .attachment__remove {

@@ -62,10 +62,37 @@ describe('uploads', () => {
         method: 'POST',
         url: '/api/v1/uploads',
         headers: { origin: 'http://localhost:5173' },
-        payload: { name: 'a.txt', mime: 'text/plain', data: 'aGVsbG8=' }
+        payload: { name: 'a.exe', mime: 'application/octet-stream', data: 'aGVsbG8=' }
       })
 
       expect(response.statusCode).toBe(400)
+    } finally {
+      await app.close()
+      db.close()
+      rmSync(dataDir, { recursive: true, force: true })
+    }
+  })
+
+  it('parses an uploaded markdown document', async () => {
+    const { app, db, dataDir } = createApp()
+
+    try {
+      const response = await app.inject({
+        method: 'POST',
+        url: '/api/v1/uploads',
+        headers: { origin: 'http://localhost:5173' },
+        payload: {
+          name: 'note.md',
+          mime: 'text/markdown',
+          data: Buffer.from('# 标题\n\n正文内容').toString('base64')
+        }
+      })
+
+      expect(response.statusCode).toBe(200)
+      const body = response.json() as { kind: string; docKind: string; text: string }
+      expect(body.kind).toBe('document')
+      expect(body.docKind).toBe('markdown')
+      expect(body.text).toContain('正文内容')
     } finally {
       await app.close()
       db.close()

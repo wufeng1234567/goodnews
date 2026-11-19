@@ -41,13 +41,18 @@ const emit = defineEmits<{
         v-if="message.role === 'user' && message.attachments?.length"
         class="message-attachments"
       >
-        <img
-          v-for="item in message.attachments"
-          :key="item.id"
-          :src="item.url"
-          :alt="item.name"
-          @click="openPreview(item.url)"
-        />
+        <template v-for="item in message.attachments" :key="item.id">
+          <img
+            v-if="item.kind === 'image'"
+            :src="item.url"
+            :alt="item.name"
+            @click="openPreview(item.url)"
+          />
+          <div v-else class="message-attachment-doc">
+            <span>{{ item.docKind ?? '文档' }}</span>
+            <strong>{{ item.name }}</strong>
+          </div>
+        </template>
       </div>
 
       <template v-else-if="message.role === 'assistant'">
@@ -139,6 +144,32 @@ const emit = defineEmits<{
   border: 1px solid var(--os-border);
   border-radius: 10px;
   cursor: zoom-in;
+}
+
+.message-attachment-doc {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 140px;
+  padding: 8px 10px;
+  border: 1px solid var(--os-border);
+  border-radius: 10px;
+  background: var(--os-bg-subtle);
+}
+
+.message-attachment-doc span {
+  color: var(--os-text-4);
+  font-size: 10.5px;
+  text-transform: uppercase;
+}
+
+.message-attachment-doc strong {
+  overflow: hidden;
+  color: var(--os-text-2);
+  font-size: 11.5px;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .message--assistant {
