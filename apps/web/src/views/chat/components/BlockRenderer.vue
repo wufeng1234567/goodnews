@@ -145,7 +145,7 @@ function factLabel(status: string): string {
       :title="`热搜 · ${String(block.payload.keyword ?? '')}`"
     >
       <p v-if="hotMissing(block)" class="block__hint">
-        当前热搜没有与「{{ block.payload.keyword }}」相关的内容，已隐藏无关条目。
+        当前热搜没有与「{{ block.payload.keyword }}」相关的内容。
       </p>
       <template v-else>
         <ul class="block__list">

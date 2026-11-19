@@ -103,6 +103,63 @@ async function fetchBaidu(signal: AbortSignal): Promise<HotItem[]> {
   return items
 }
 
+const TRACKING_PARAMS = [
+  'log_pb',
+  'category_name',
+  'event_type',
+  'entrance_hotspot',
+  'hot_board_cluster_id',
+  'hot_board_impr_id',
+  'jump_page',
+  'location',
+  'page_location',
+  'source',
+  'style_id',
+  'topic_id',
+  'rank'
+]
+
+/** 去掉热榜链接里的追踪参数；头条 trending 链接只保留可读的路径。 */
+export function cleanHotUrl(raw: string): string {
+  try {
+    const url = new URL(raw)
+    if (url.hostname.endsWith('toutiao.com') && url.pathname.startsWith('/trending/')) {
+      return `${url.origin}${url.pathname}`
+    }
+    for (const key of TRACKING_PARAMS) url.searchParams.delete(key)
+    return url.toString()
+  } catch {
+    return raw
+  }
+}
+
+/**
+ * 按关键词过滤热榜。未命中时返回空列表，而不是回退成全量热榜——
+ * 回退会让模型误以为“找到 N 条热点”，进而在无关榜单上反复换关键词。
+ */
+export function filterHotItems(
+  items: HotItem[],
+  keyword: string
+): { items: HotItem[]; warnings: string[] } {
+  const text = keyword.trim()
+  if (!text) return { items, warnings: [] }
+
+  const terms = text
+    .toLowerCase()
+    .split(/\s+/)
+    .filter(Boolean)
+
+  const matched = items.filter((item) => {
+    const haystack = `${item.title} ${item.summary}`.toLowerCase()
+    return terms.every((term) => haystack.includes(term))
+  })
+
+  if (matched.length === 0) {
+    return { items: [], warnings: ['keyword_not_in_hot_board'] }
+  }
+  return { items: matched, warnings: [] }
+}
+
 export class HotService {
   constructor(private readonly db: Db) {}
 
@@ -133,22 +190,14 @@ export class HotService {
     }
 
     const keywordText = keyword.trim()
-    let filtered = items
+    const filtered = filterHotItems(items, keywordText)
+    warnings.push(...filtered.warnings)
 
-    if (keywordText) {
-      const lower = keywordText.toLowerCase()
-      filtered = items.filter((item) =>
-        `${item.title} ${item.summary}`.toLowerCase().includes(lower)
-      )
+    const result = filtered.items
+      .slice(0, limit)
+      .map((item) => ({ ...item, url: cleanHotUrl(item.url) }))
 
-      if (filtered.length === 0) {
-        warnings.push('keyword_not_in_hot_board')
-        filtered = items
-      }
-    }
-
-    const result = filtered.slice(0, limit)
-    this.save(keywordText, result)
+    if (result.length > 0) this.save(keywordText, result)
     return { items: result, warnings }
   }
 

@@ -199,19 +199,19 @@ export const TOOLS: ToolDefinition[] = [
   {
     name: 'fetch_hot',
     label: '获取热点',
-    description: '按关键词获取热点新闻',
+    description:
+      '按关键词查询今日头条/百度实时热搜。关键词未命中时直接说明热榜没有该话题，不要换关键词反复查询',
     schema: hotSchema,
     async execute(args, ctx) {
       const input = hotSchema.parse(args)
       try {
         const result = await ctx.hot.fetch(input.keyword, input.limit)
+        const missed = result.warnings.includes('keyword_not_in_hot_board')
         return {
           ok: true,
-          summary: `找到 ${result.items.length} 条热点${
-            result.warnings.includes('keyword_not_in_hot_board')
-              ? '（当前热榜暂无该关键词，已返回实时热榜）'
-              : ''
-          }`,
+          summary: missed
+            ? `当前热搜没有与「${input.keyword}」相关的内容；不要换关键词重复查询，直接告诉用户热榜没有该话题`
+            : `找到 ${result.items.length} 条与「${input.keyword}」相关的热搜`,
           blocks: [
             {
               type: 'hot_list',

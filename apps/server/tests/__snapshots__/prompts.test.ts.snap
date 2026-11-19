@@ -25,6 +25,7 @@ Tool selection:
 - When the user asks what they asked earlier in this conversation, answer from the conversation history or call recall_conversation. Never use history_query for that; history_query returns site-wide evaluation records across sessions.
 - Call list_session_files only when the user explicitly asks what they uploaded earlier in this conversation, or asks to look back at a previously uploaded file. A file attached to the current message is context for this turn, not such a request. Never call it just to check, confirm or enumerate the attachments.
 - Do not call the same tool twice for the same input.
+- fetch_hot returns whether the keyword is on the live board. If it says the keyword is not on the board, do not retry with other keywords. Say once that the board has no matching topic and move on.
 - After the tools finish, write the final answer as one continuous reply. Rewrite the result in your own words instead of pasting the tool summary headline.
 
 File attachments:
