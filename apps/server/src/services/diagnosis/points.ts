@@ -10,6 +10,7 @@ import type {
 } from '@goodnews/contracts'
 import { DIAGNOSIS_QUESTION_LABELS } from '@goodnews/contracts'
 import type { LlmClient } from '../llm/client.js'
+import { getPrompt } from '../llm/prompts/index.js'
 import type { DomainHit, DomainRun } from './domains.js'
 
 const IDENTITY_BY_DOMAIN: Record<string, DiagnosisSourceIdentity> = {
@@ -32,13 +33,6 @@ const DOMAIN_RANK: Record<string, number> = {
   youtube: 5
 }
 
-const SUMMARY_PROMPT = `你是信息核查助手。请阅读用户问题和检索到的来源，为每条来源生成一句“谁说了什么”，并判断它与用户问题的关系。
-只输出 JSON 数组，顺序与输入一致，不要解释、不要 Markdown：
-[{"summary":"...","relation":"supports|refutes|context|unknown"}]
-要求：
-- summary 不超过 40 字，必须基于标题/摘要，不得编造来源没有的内容。
-- relation 只能是 supports（支持用户问的说法）、refutes（反驳）、context（补充语境）、unknown。
-- 如果来源只是背景介绍，用 context。`
 
 const INTENT_HINTS: Record<string, string> = {
   statement: '原话 视频 文字稿',
@@ -104,15 +98,15 @@ async function summarizeWithLlm(
   const listing = hits
     .map(
       (hit, index) =>
-        `${index + 1}. ${hit.sourceName}：${hit.title} — ${hit.snippet.slice(0, 120)}`
+        `${index + 1}. ${hit.sourceName} - ${hit.title} -- ${hit.snippet.slice(0, 120)}`
     )
     .join('\n')
 
   try {
     const raw = await llm.complete(
       [
-        { role: 'system', content: SUMMARY_PROMPT },
-        { role: 'user', content: `用户问题：${text}\n来源：\n${listing}` }
+        { role: 'system', content: getPrompt('diagnosis.summary').body },
+        { role: 'user', content: `User question: ${text}\nSources:\n${listing}` }
       ],
       signal
     )

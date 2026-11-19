@@ -6,6 +6,9 @@ export const UI_BLOCK_TYPES = [
   'comment_table',
   'hot_list',
   'evaluation_card',
+  'diagnosis_card',
+  'review_card',
+  'wiki_card',
   'export_card',
   'source_list',
   'confirm',
@@ -36,8 +39,8 @@ export type AgentStage =
 export type AgentEvent =
   | { type: 'run_started'; runId: string; sessionId: string }
   | { type: 'status'; stage: AgentStage; message: string }
-  | { type: 'tool_call'; toolName: string; args: Record<string, unknown> }
-  | { type: 'tool_result'; toolName: string; ok: boolean; summary: string }
+  | { type: 'tool_call'; toolName: string; label?: string; args: Record<string, unknown> }
+  | { type: 'tool_result'; toolName: string; label?: string; ok: boolean; summary: string }
   | { type: 'reasoning_delta'; text: string }
   | { type: 'reasoning_done'; secs: number }
   | { type: 'text_delta'; text: string }

@@ -2,11 +2,10 @@ import type {
   DiagnosisDomainKey,
   DiagnosisDomainOutcome,
   DiagnosisDomainStatus,
-  DiagnosisEntityProfile
+  DiagnosisEntityProfile,
+  DiagnosisTopic
 } from '@goodnews/contracts'
-import type { ResolvedModelConfig } from '../model-config/service.js'
-import { searchWithDeepSeek, usableDeepSeekKey } from './deepseek-search.js'
-import { searchWeb } from './search.js'
+import type { SearchChannel } from './search-providers/types.js'
 
 export type DomainHit = {
   domain: DiagnosisDomainKey
@@ -26,184 +25,128 @@ export type DomainRun = {
   message: string | null
 }
 
-type DomainDefinition = {
+export type DomainDefinition = {
   key: DiagnosisDomainKey
   label: string
   site: string
   timeoutMs: number
   language: 'zh' | 'en'
+  channel: SearchChannel
+  /** 该域适用于哪些问题领域；检索阶段只跑与当前 topic 匹配的域。 */
+  topics: DiagnosisTopic[]
+  /** 是否强制追加 site: 限定。语义检索域（如 Bing 中文）不加，避免过窄。 */
+  strictSite: boolean
 }
 
-const DOMAINS: DomainDefinition[] = [
+export const DOMAINS: DomainDefinition[] = [
   {
     key: 'gov_cn',
     label: '中国政府网/人民网/新华网',
     site: '(site:gov.cn OR site:people.com.cn OR site:xinhuanet.com)',
     timeoutMs: 15_000,
-    language: 'zh'
+    language: 'zh',
+    channel: 'official',
+    topics: ['policy'],
+    strictSite: true
   },
-  { key: 'bing_zh', label: 'Bing 中文', site: '', timeoutMs: 12_000, language: 'zh' },
+  {
+    key: 'health_official',
+    label: '卫生健康机构',
+    site: '(site:who.int OR site:nhc.gov.cn OR site:cdc.gov)',
+    timeoutMs: 15_000,
+    language: 'en',
+    channel: 'official',
+    topics: ['health'],
+    strictSite: true
+  },
+  {
+    key: 'academic',
+    label: '医学与学术文献',
+    site: '(site:pubmed.ncbi.nlm.nih.gov OR site:nature.com OR site:thelancet.com OR site:nejm.org)',
+    timeoutMs: 15_000,
+    language: 'en',
+    channel: 'academic',
+    topics: ['health', 'science'],
+    strictSite: true
+  },
+  {
+    key: 'bing_zh',
+    label: 'Bing 中文',
+    site: '',
+    timeoutMs: 12_000,
+    language: 'zh',
+    channel: 'media',
+    topics: ['health', 'science', 'tech', 'policy', 'finance', 'general'],
+    strictSite: false
+  },
   {
     key: 'reuters',
     label: 'Reuters',
     site: 'site:reuters.com',
     timeoutMs: 12_000,
-    language: 'en'
+    language: 'en',
+    channel: 'wire',
+    topics: ['policy', 'finance', 'tech', 'science', 'general'],
+    strictSite: true
   },
-  { key: 'ap', label: 'AP', site: 'site:apnews.com', timeoutMs: 12_000, language: 'en' },
+  {
+    key: 'ap',
+    label: 'AP',
+    site: 'site:apnews.com',
+    timeoutMs: 12_000,
+    language: 'en',
+    channel: 'wire',
+    topics: ['policy', 'finance', 'tech', 'science', 'general'],
+    strictSite: true
+  },
   {
     key: 'bbc',
     label: 'BBC',
     site: '(site:bbc.com OR site:bbc.co.uk)',
     timeoutMs: 12_000,
-    language: 'en'
+    language: 'en',
+    channel: 'media',
+    topics: ['policy', 'finance', 'tech', 'science', 'health', 'general'],
+    strictSite: true
   },
   {
     key: 'youtube',
     label: 'YouTube',
     site: 'site:youtube.com',
     timeoutMs: 12_000,
-    language: 'en'
+    language: 'en',
+    channel: 'social',
+    topics: ['general'],
+    strictSite: true
   },
   {
     key: 'fact_check',
     label: '事实核查机构',
     site: '(site:politifact.com OR site:snopes.com OR site:factcheck.org)',
     timeoutMs: 12_000,
-    language: 'en'
+    language: 'en',
+    channel: 'factcheck',
+    topics: ['health', 'science', 'policy', 'general'],
+    strictSite: true
   }
 ]
 
-function buildQuery(domain: DomainDefinition, profile: DiagnosisEntityProfile, zhQuery: string): string {
-  const base = domain.language === 'en' ? (profile.englishQuery ?? zhQuery) : zhQuery
-  return `${base} ${domain.site}`.trim()
+/** 按问题领域挑选检索域，避免健康类问题去政府网/通讯社空跑。 */
+export function domainsForTopic(topic: DiagnosisTopic): DomainDefinition[] {
+  const matched = DOMAINS.filter((domain) => domain.topics.includes(topic))
+  if (matched.length > 0) return matched
+  return DOMAINS.filter((domain) => domain.topics.includes('general'))
 }
 
-function toHits(domain: DiagnosisDomainKey, items: Array<{
-  title: string
-  url: string
-  snippet: string
-  sourceName: string
-  publishedAt?: string | null
-}>): DomainHit[] {
-  return items.map((item) => ({
-    domain,
-    title: item.title,
-    url: item.url,
-    snippet: item.snippet,
-    sourceName: item.sourceName,
-    publishedAt: item.publishedAt ?? null
-  }))
-}
-
-async function runDeepSeekDomain(
+/** 规则检索式：LLM 未生成该域检索式时的兜底。 */
+export function buildQuery(
   domain: DomainDefinition,
-  query: string,
-  config: ResolvedModelConfig,
-  signal: AbortSignal
-): Promise<DomainRun> {
-  const started = Date.now()
-  let lastError = ''
-
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    try {
-      const results = await searchWithDeepSeek(
-        query,
-        config,
-        AbortSignal.any([signal, AbortSignal.timeout(domain.timeoutMs)]),
-        6
-      )
-      const hits = toHits(
-        domain.key,
-        results.map((item) => ({
-          title: item.title,
-          url: item.url,
-          snippet: item.snippet || item.summary,
-          sourceName: item.siteName,
-          publishedAt: item.publishedAt
-        }))
-      )
-
-      return {
-        key: domain.key,
-        label: domain.label,
-        status: hits.length > 0 ? 'ok' : 'empty',
-        hits,
-        durationMs: Date.now() - started,
-        message: hits.length > 0 ? null : '该域未返回结果'
-      }
-    } catch (error) {
-      lastError = error instanceof Error ? error.message : '检索失败'
-    }
-  }
-
-  return {
-    key: domain.key,
-    label: domain.label,
-    status: 'failed',
-    hits: [],
-    durationMs: Date.now() - started,
-    message: `该域检索失败：${lastError}`
-  }
-}
-
-async function runHtmlDomain(
-  domain: DomainDefinition,
-  query: string,
-  signal: AbortSignal
-): Promise<DomainRun> {
-  const started = Date.now()
-  try {
-    const results = await searchWeb(query, signal)
-    const hits = toHits(domain.key, results)
-    return {
-      key: domain.key,
-      label: domain.label,
-      status: hits.length > 0 ? 'ok' : 'empty',
-      hits,
-      durationMs: Date.now() - started,
-      message: hits.length > 0 ? null : '该域未返回结果'
-    }
-  } catch (error) {
-    return {
-      key: domain.key,
-      label: domain.label,
-      status: 'failed',
-      hits: [],
-      durationMs: Date.now() - started,
-      message: error instanceof Error ? error.message : '检索失败'
-    }
-  }
-}
-
-export async function runDefaultDomains(
-  zhQuery: string,
   profile: DiagnosisEntityProfile,
-  config: ResolvedModelConfig | null,
-  signal: AbortSignal
-): Promise<DomainRun[]> {
-  const hasKey = Boolean(config && usableDeepSeekKey(config))
-
-  return Promise.all(
-    DOMAINS.map((domain) => {
-      if (hasKey && config) {
-        return runDeepSeekDomain(domain, buildQuery(domain, profile, zhQuery), config, signal)
-      }
-
-      if (domain.key === 'gov_cn' || domain.key === 'bing_zh') {
-        return runHtmlDomain(domain, buildQuery(domain, profile, zhQuery), signal)
-      }
-
-      return Promise.resolve<DomainRun>({
-        key: domain.key,
-        label: domain.label,
-        status: 'skipped',
-        hits: [],
-        durationMs: 0,
-        message: '未配置 DeepSeek 官方 Key，该域未检索'
-      })
-    })
-  )
+  zhQuery: string
+): string {
+  const base = domain.language === 'en' ? (profile.englishQuery ?? zhQuery) : zhQuery
+  if (!domain.strictSite || !domain.site) return base
+  return `${base} ${domain.site}`.trim()
 }
 
 export function toDomainStatuses(runs: DomainRun[]): DiagnosisDomainStatus[] {

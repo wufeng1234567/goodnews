@@ -1,0 +1,82 @@
+import type { CreateDiagnosisRequest, DiagnosisCard, DiagnosisReview } from '@goodnews/contracts'
+import { normalizeStage } from './normalize.js'
+import { planStage } from './plan.js'
+import { searchStage } from './search.js'
+import { fetchStage } from './fetch.js'
+import { alignStage } from './align.js'
+import { reviewStage } from './review.js'
+import { assembleStage } from './assemble.js'
+import type { DiagnosisContext, PipelineDeps, Stage, StageName, StageTrace } from './types.js'
+
+export type PipelineOptions = {
+  onProgress?: (message: string) => void
+  onReview?: (review: DiagnosisReview) => void
+}
+
+const STAGE_LABELS: Record<StageName, string> = {
+  normalize: '正在整理输入',
+  plan: '正在解析消息并生成检索式',
+  search: '正在检索来源',
+  fetch: '正在抓取正文',
+  align: '正在生成观点卡片',
+  review: '专家审查中',
+  assemble: '正在整理结论'
+}
+
+export const DIAGNOSIS_STAGES: Stage[] = [
+  normalizeStage,
+  planStage,
+  searchStage,
+  fetchStage,
+  alignStage,
+  reviewStage,
+  assembleStage
+]
+
+/**
+ * 信息分析流程编排：按固定顺序执行 7 个阶段，逐阶段记录 trace。
+ * trace 只用于观测，不进入分析卡契约，因此不影响对外输出。
+ */
+export async function runDiagnosisPipeline(
+  deps: PipelineDeps,
+  input: CreateDiagnosisRequest,
+  options?: PipelineOptions
+): Promise<DiagnosisCard> {
+  const ctx: DiagnosisContext = {
+    raw: input,
+    text: '',
+    imageUrls: [],
+    now: new Date(),
+    createdAt: '',
+    detectors: [],
+    trace: [],
+    ...(options?.onProgress ? { progress: options.onProgress } : {}),
+    ...(options?.onReview ? { onReview: options.onReview } : {})
+  }
+
+  for (const stage of DIAGNOSIS_STAGES) {
+    options?.onProgress?.(STAGE_LABELS[stage.name])
+    const started = Date.now()
+    const result = await stage.run(ctx, deps)
+    const trace: StageTrace = {
+      stage: stage.name,
+      status: result.status,
+      durationMs: Date.now() - started,
+      warnings: result.warnings ?? []
+    }
+    ctx.trace.push(trace)
+    deps.onStage?.(trace)
+  }
+
+  if (!ctx.card) throw new Error('信息分析流程未产出分析卡')
+
+  deps.repo.save(ctx.card)
+
+  try {
+    deps.repo.purgeExpiredCache(ctx.createdAt)
+  } catch {
+    // 缓存清理失败不影响分析结果，下次分析会再尝试
+  }
+
+  return ctx.card
+}

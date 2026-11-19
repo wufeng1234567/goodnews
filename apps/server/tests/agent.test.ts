@@ -9,7 +9,7 @@ import { ModelConfigService } from '../src/services/model-config/service.js'
 import { CommentService } from '../src/services/comments/service.js'
 import { ExportService } from '../src/services/export/service.js'
 import { HotService } from '../src/services/hot/service.js'
-import { AgentRuntime, planSteps } from '../src/agent/runtime.js'
+import { AgentRuntime, fallbackAnswer, planSteps } from '../src/agent/runtime.js'
 import type { AgentEvent } from '../src/agent/events.js'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -159,5 +159,20 @@ describe('agent multi-step planning', () => {
 
   it('returns empty plan for small talk', () => {
     expect(planSteps('你好')).toEqual([])
+  })
+
+  it('plans information analysis for a claim', () => {
+    expect(planSteps('帮我分析这条消息的原始出处')).toEqual(['analyze_information'])
+    expect(planSteps('这个说法可信吗')).toEqual(['analyze_information'])
+    expect(planSteps('核实一下这条消息是真的吗')).toEqual(['analyze_information'])
+    expect(planSteps('帮我查一下这条消息的来源')).toEqual(['analyze_information'])
+  })
+})
+
+describe('agent fallback copy', () => {
+  it('matches the language of the question', () => {
+    expect(fallbackAnswer('帮我看看这条消息是真的吗')).toContain('小红书链接')
+    expect(fallbackAnswer('Is this claim true?')).toContain('Bilibili')
+    expect(fallbackAnswer('Is this claim true?')).not.toMatch(/[\u4e00-\u9fff]/)
   })
 })

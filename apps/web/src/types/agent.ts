@@ -4,6 +4,9 @@ export type UiBlockType =
   | 'comment_table'
   | 'hot_list'
   | 'evaluation_card'
+  | 'diagnosis_card'
+  | 'review_card'
+  | 'wiki_card'
   | 'export_card'
   | 'source_list'
   | 'confirm'
@@ -41,8 +44,8 @@ export type ApiErrorBody = {
 export type AgentEvent =
   | { type: 'run_started'; runId: string; sessionId: string }
   | { type: 'status'; stage: AgentStage; message: string }
-  | { type: 'tool_call'; toolName: string; args: Record<string, unknown> }
-  | { type: 'tool_result'; toolName: string; ok: boolean; summary: string }
+  | { type: 'tool_call'; toolName: string; label?: string; args: Record<string, unknown> }
+  | { type: 'tool_result'; toolName: string; label?: string; ok: boolean; summary: string }
   | { type: 'reasoning_delta'; text: string }
   | { type: 'reasoning_done'; secs: number }
   | { type: 'text_delta'; text: string }
@@ -52,10 +55,15 @@ export type AgentEvent =
 
 export type ToolTrace = {
   name: string
+  label?: string
   args: Record<string, unknown>
   ok: boolean | null
   summary: string
 }
+
+export type ChatMessagePart =
+  | { kind: 'text'; text: string }
+  | { kind: 'block'; block: UiBlock }
 
 export type ChatMessage = {
   id: string
@@ -64,6 +72,8 @@ export type ChatMessage = {
   reasoning: string
   reasoningSecs: number | null
   blocks: UiBlock[]
+  /** 按事件到达顺序排列的文本片段与卡片，保证渲染顺序与模型输出一致。 */
+  parts?: ChatMessagePart[]
   tools: ToolTrace[]
   error: ApiErrorBody | null
 }

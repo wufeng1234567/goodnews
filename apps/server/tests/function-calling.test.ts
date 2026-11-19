@@ -1,0 +1,291 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { z } from 'zod'
+import { zodToJsonSchema } from '../src/agent/schema.js'
+import { TOOLS } from '../src/agent/tools.js'
+import { AgentRuntime } from '../src/agent/runtime.js'
+import type { AgentEvent } from '../src/agent/events.js'
+import type { ToolContext } from '../src/agent/tools.js'
+import { LlmClient, type LlmMessage, type LlmStreamOptions } from '../src/services/llm/client.js'
+import type { ModelConfigService } from '../src/services/model-config/service.js'
+import { openDatabase } from '../src/infra/db/connection.js'
+import { runMigrations } from '../src/infra/db/migrate.js'
+
+type ObjectSchema = {
+  type?: string
+  required?: string[]
+  properties: Record<string, Record<string, unknown>>
+}
+
+describe('zodToJsonSchema', () => {
+  it('keeps required fields and strips defaults from required list', () => {
+    const schema = z.object({
+      url: z.string().min(5),
+      count: z.number().int().min(1).max(10).default(5),
+      flag: z.boolean().optional()
+    })
+
+    const json = zodToJsonSchema(schema) as ObjectSchema
+
+    expect(json.type).toBe('object')
+    expect(json.required).toEqual(['url'])
+    expect(json.properties.url).toMatchObject({ type: 'string', minLength: 5 })
+    expect(json.properties.count).toMatchObject({ type: 'integer', minimum: 1, maximum: 10 })
+    expect(json.properties.flag).toMatchObject({ type: 'boolean' })
+  })
+
+  it('converts enums and arrays', () => {
+    const schema = z.object({
+      action: z.enum(['get', 'update']),
+      urls: z.array(z.string().url()).max(4).optional()
+    })
+
+    const json = zodToJsonSchema(schema) as ObjectSchema
+
+    expect(json.properties.action).toEqual({ type: 'string', enum: ['get', 'update'] })
+    expect(json.properties.urls).toMatchObject({ type: 'array', maxItems: 4 })
+  })
+
+  it('produces object parameters for every registered tool', () => {
+    for (const tool of TOOLS) {
+      const json = zodToJsonSchema(tool.schema)
+      expect(json.type).toBe('object')
+    }
+  })
+})
+
+function sseResponse(chunks: string[]): Response {
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      const encoder = new TextEncoder()
+      for (const chunk of chunks) controller.enqueue(encoder.encode(chunk))
+      controller.close()
+    }
+  })
+  return new Response(body, { status: 200 })
+}
+
+const clientConfig = {
+  resolve: () => ({
+    provider: 'openai-compatible' as const,
+    baseUrl: 'https://example.com/v1',
+    model: 'deepseek-flash',
+    apiKey: 'sk-test-key'
+  }),
+  getPublic: () => ({ hasApiKey: true })
+} as unknown as ModelConfigService
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+})
+
+describe('function calling in LlmClient', () => {
+  it('sends tools and accumulates streamed tool calls', async () => {
+    const chunks = [
+      'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"fetch_hot","arguments":"{\\"key"}}]}}]}\n\n',
+      'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"word\\":\\"AI\\"}"}}]}}]}\n\n',
+      'data: [DONE]\n\n'
+    ]
+    const fetchMock = vi.fn<(input: string | URL, init?: RequestInit) => Promise<Response>>()
+    fetchMock.mockImplementation(async () => sseResponse(chunks))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const client = new LlmClient(clientConfig)
+    const messages: LlmMessage[] = [{ role: 'user', content: 'AI 热点' }]
+    const tools = [
+      {
+        type: 'function' as const,
+        function: {
+          name: 'fetch_hot',
+          description: '热点',
+          parameters: { type: 'object', properties: { keyword: { type: 'string' } } }
+        }
+      }
+    ]
+
+    let toolCalls: Array<{ id: string; name: string; arguments: string }> = []
+    for await (const chunk of client.stream(messages, undefined, { tools })) {
+      if (chunk.toolCalls) toolCalls = chunk.toolCalls
+    }
+
+    expect(toolCalls).toEqual([{ id: 'call_1', name: 'fetch_hot', arguments: '{"keyword":"AI"}' }])
+
+    const body = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body)) as {
+      tools?: Array<{ function: { name: string } }>
+      tool_choice?: string
+    }
+    expect(body.tools?.map((tool) => tool.function.name)).toEqual(['fetch_hot'])
+    expect(body.tool_choice).toBe('auto')
+  })
+
+  it('serializes assistant tool calls and tool results back to the API', async () => {
+    const fetchMock = vi.fn<(input: string | URL, init?: RequestInit) => Promise<Response>>()
+    fetchMock.mockImplementation(async () =>
+      sseResponse(['data: {"choices":[{"delta":{"content":"ok"}}]}\n\n', 'data: [DONE]\n\n'])
+    )
+    vi.stubGlobal('fetch', fetchMock)
+
+    const client = new LlmClient(clientConfig)
+    const messages: LlmMessage[] = [
+      { role: 'user', content: '查配置' },
+      {
+        role: 'assistant',
+        content: '',
+        toolCalls: [{ id: 'call_1', name: 'model_config', arguments: '{"action":"get"}' }]
+      },
+      { role: 'tool', toolCallId: 'call_1', content: '{"ok":true}' }
+    ]
+
+    await client.complete(messages)
+
+    const body = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body)) as {
+      messages: Array<Record<string, unknown>>
+    }
+    expect(body.messages[1]).toMatchObject({
+      role: 'assistant',
+      tool_calls: [
+        { id: 'call_1', type: 'function', function: { name: 'model_config', arguments: '{"action":"get"}' } }
+      ]
+    })
+    expect(body.messages[2]).toEqual({
+      role: 'tool',
+      tool_call_id: 'call_1',
+      content: '{"ok":true}'
+    })
+  })
+})
+
+describe('agent tool loop', () => {
+  it('executes a model-requested tool and returns the follow-up answer', async () => {
+    const db = openDatabase(':memory:')
+    runMigrations(db)
+
+    const llm = {
+      hasApiKey: () => true,
+      stream: async function* (
+        messages: LlmMessage[],
+        _signal?: AbortSignal,
+        options?: LlmStreamOptions
+      ) {
+        if (!options?.tools || options.tools.length === 0) {
+          yield { content: '未注入工具' }
+          return
+        }
+        const hasToolResult = messages.some((message) => message.role === 'tool')
+        if (!hasToolResult) {
+          yield { toolCalls: [{ id: 'call_1', name: 'model_config', arguments: '{"action":"get"}' }] }
+          return
+        }
+        const toolResult = messages.find((message) => message.role === 'tool')
+        yield {
+          content: toolResult?.content.includes('deepseek-flash')
+            ? '当前模型配置已读取'
+            : '未拿到配置明细'
+        }
+      }
+    }
+
+    const runtime = new AgentRuntime(db, {
+      llm,
+      modelConfig: {
+        getPublic: () => ({
+          provider: 'openai-compatible',
+          baseUrl: '',
+          model: 'deepseek-flash',
+          hasApiKey: true,
+          apiKeyMasked: '****'
+        }),
+        resolve: () => ({
+          provider: 'openai-compatible',
+          baseUrl: '',
+          model: 'deepseek-flash',
+          apiKey: 'sk-test'
+        })
+      }
+    } as unknown as ToolContext)
+
+    const events: AgentEvent[] = []
+    try {
+      await runtime.run({ message: '帮我看看当前模型配置' }, (event) => events.push(event))
+    } finally {
+      db.close()
+    }
+
+    const toolCall = events.find((event) => event.type === 'tool_call')
+    const toolResult = events.find((event) => event.type === 'tool_result')
+    const finished = events.find((event) => event.type === 'run_finished')
+
+    expect(toolCall).toMatchObject({ type: 'tool_call', toolName: 'model_config' })
+    expect(toolResult).toMatchObject({ type: 'tool_result', ok: true })
+    expect(finished).toMatchObject({ type: 'run_finished', status: 'completed' })
+
+    const textEvents = events.filter((event) => event.type === 'text_delta')
+    const blockIndex = events.findIndex((event) => event.type === 'ui_block')
+    const textIndex = events.findIndex((event) => event.type === 'text_delta')
+
+    expect(textEvents).toHaveLength(1)
+    expect(textEvents[0]).toMatchObject({ text: '当前模型配置已读取' })
+    expect(blockIndex).toBeGreaterThan(-1)
+    expect(textIndex).toBeGreaterThan(blockIndex)
+  })
+
+  it('forwards each reviewer result as a review_card block', async () => {
+    const db = openDatabase(':memory:')
+    runMigrations(db)
+
+    const review = {
+      reviewerId: 'evidence' as const,
+      version: 'v1',
+      findings: [],
+      degraded: false,
+      durationMs: 12
+    }
+    const diagnosis = {
+      diagnose: async (
+        input: unknown,
+        options?: { onReview?: (value: typeof review) => void }
+      ) => {
+        void input
+        options?.onReview?.(review)
+        return { headline: '测试结论', understanding: '', points: [], evidence: [] }
+      }
+    }
+    const llm = {
+      hasApiKey: () => true,
+      stream: async function* (messages: LlmMessage[]) {
+        if (!messages.some((message) => message.role === 'tool')) {
+          yield {
+            toolCalls: [
+              { id: 'c1', name: 'analyze_information', arguments: '{"text":"咖啡 延寿"}' }
+            ]
+          }
+          return
+        }
+        yield { content: '已完成' }
+      }
+    }
+    const runtime = new AgentRuntime(db, {
+      llm,
+      diagnosis,
+      modelConfig: {
+        getPublic: () => ({
+          provider: 'openai-compatible',
+          baseUrl: '',
+          model: 'deepseek-flash',
+          hasApiKey: true,
+          apiKeyMasked: '****'
+        })
+      }
+    } as unknown as ToolContext)
+
+    const events: AgentEvent[] = []
+    try {
+      await runtime.run({ message: '分析一下咖啡延寿' }, (event) => events.push(event))
+    } finally {
+      db.close()
+    }
+
+    expect(
+      events.some((event) => event.type === 'ui_block' && event.block.type === 'review_card')
+    ).toBe(true)
+  })
+})

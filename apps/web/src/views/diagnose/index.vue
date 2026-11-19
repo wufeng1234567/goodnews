@@ -1,9 +1,12 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed } from 'vue'
 import CopyButton from '@/components/CopyButton.vue'
 import EmptyState from '@/components/EmptyState.vue'
 import { DIAGNOSIS_TAG_LABELS } from '@/api/resources'
 import PointCard from './components/PointCard.vue'
+import PointList from './components/PointList.vue'
+import DiagnosisTracePanel from './components/DiagnosisTracePanel.vue'
+import DiagnosisReviewPanel from './components/DiagnosisReviewPanel.vue'
 import { useDiagnosis } from './composables/useDiagnosis'
 
 const {
@@ -38,23 +41,6 @@ const DOMAIN_STATUS_LABELS: Record<string, string> = {
   skipped: '未检索'
 }
 
-const showAllPoints = ref(false)
-
-const visiblePoints = computed(() =>
-  card.value
-    ? showAllPoints.value
-      ? card.value.points
-      : card.value.points.slice(0, 5)
-    : []
-)
-
-const hiddenCount = computed(() => Math.max(0, (card.value?.points.length ?? 0) - 5))
-
-const pointsCopyText = computed(() =>
-  (card.value?.points ?? [])
-    .map((point) => `${point.summary}\n${point.sourceName} ${point.url}`)
-    .join('\n\n')
-)
 
 const nextStepsText = computed(() =>
   (card.value?.nextSteps ?? []).map((link) => `${link.label} ${link.url}`).join('\n')
@@ -180,31 +166,12 @@ function formatTime(value: string): string {
             </div>
           </section>
 
-          <section v-else class="block">
-            <div class="block__head">
-              <h3>观点卡片（{{ card.points.length }}）</h3>
-              <CopyButton :text="pointsCopyText" label="复制观点" />
-            </div>
-
-            <p v-if="card.points.length === 0" class="muted">未检索到可展示的观点。</p>
-
-            <PointCard
-              v-for="point in visiblePoints"
-              :key="point.id"
-              :point="point"
-              :feedback="pointFeedback[point.id]"
-              @feedback="(verdict) => ratePoint(point.id, verdict)"
-            />
-
-            <button
-              v-if="hiddenCount > 0 && !showAllPoints"
-              type="button"
-              class="more-btn"
-              @click="showAllPoints = true"
-            >
-              查看更多 {{ hiddenCount }} 条
-            </button>
-          </section>
+          <PointList
+            v-else
+            :points="card.points"
+            :feedback="pointFeedback"
+            @feedback="ratePoint"
+          />
 
           <section v-if="card.notFound.length > 0" class="block">
             <h3>未找到的部分</h3>
@@ -215,7 +182,7 @@ function formatTime(value: string): string {
 
           <section class="block">
             <div class="block__head">
-              <h3>待核实线索</h3>
+              <h3>自查清单</h3>
               <CopyButton :text="nextStepsText" label="复制线索" />
             </div>
             <div class="links">
@@ -231,31 +198,13 @@ function formatTime(value: string): string {
             </div>
           </section>
 
-          <details class="block">
-            <summary class="folded__summary">检索摘要（实体、原子陈述、检测器）</summary>
-            <div class="folded">
-              <p class="folded__label">实体</p>
-              <div class="chips">
-                <span v-for="entity in card.entities" :key="entity.id" class="chip">
-                  {{ entity.name }}
-                </span>
-              </div>
+          <DiagnosisReviewPanel
+            v-if="(card.reviews ?? []).length > 0"
+            class="block"
+            :reviews="card.reviews ?? []"
+          />
 
-              <p class="folded__label">原子陈述</p>
-              <ol class="claims">
-                <li v-for="claim in card.claims" :key="claim.id">{{ claim.text }}</li>
-              </ol>
-
-              <p class="folded__label">检测器状态</p>
-              <ul class="detectors-list">
-                <li v-for="detector in card.detectors" :key="detector.key">
-                  <code>{{ detector.key }}</code> · {{ detector.status }} ·
-                  {{ detector.durationMs }}ms
-                  <span v-if="detector.message"> · {{ detector.message }}</span>
-                </li>
-              </ul>
-            </div>
-          </details>
+          <DiagnosisTracePanel class="block" :card="card" />
         </article>
       </div>
 
@@ -559,27 +508,6 @@ function formatTime(value: string): string {
   line-height: 1.6;
 }
 
-.chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.chip {
-  padding: 3px 9px;
-  border-radius: 999px;
-  background: var(--os-bg-subtle);
-  color: var(--os-text-2);
-  font-size: 12px;
-}
-
-.claims {
-  margin: 0;
-  padding-left: 20px;
-  color: var(--os-text-2);
-  font-size: 13px;
-  line-height: 1.8;
-}
 
 .steps {
   margin: 0;
@@ -617,40 +545,7 @@ function formatTime(value: string): string {
   color: var(--os-text-2);
 }
 
-.more-btn {
-  margin-top: 10px;
-  padding: 6px 12px;
-  border: 1px solid var(--os-border);
-  border-radius: var(--os-radius-sm);
-  background: transparent;
-  color: var(--os-text-3);
-  font-size: 12px;
-  cursor: pointer;
-}
 
-.folded__summary {
-  cursor: pointer;
-  font-size: 12px;
-  color: var(--os-text-3);
-}
-
-.folded__label {
-  margin: 12px 0 6px;
-  font-size: 12px;
-  color: var(--os-text-4);
-}
-
-.detectors-list {
-  margin: 0;
-  padding-left: 18px;
-  color: var(--os-text-3);
-  font-size: 12px;
-  line-height: 1.7;
-}
-
-.detectors-list code {
-  color: var(--os-text-2);
-}
 
 .diagnose__history {
   flex: none;

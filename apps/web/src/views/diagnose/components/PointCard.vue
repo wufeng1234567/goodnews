@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { computed } from 'vue'
 import CopyButton from '@/components/CopyButton.vue'
 import {
   DIAGNOSIS_IDENTITY_LABELS,
@@ -6,10 +7,14 @@ import {
   type DiagnosisPoint
 } from '@/api/resources'
 
-defineProps<{
+const props = defineProps<{
   point: DiagnosisPoint
   feedback?: 'confirmed' | 'false_positive'
 }>()
+
+const selfCheckUrl = computed(
+  () => `https://www.bing.com/search?q=${encodeURIComponent(props.point.summary)}`
+)
 
 const emit = defineEmits<{
   (event: 'feedback', verdict: 'confirmed' | 'false_positive'): void
@@ -29,6 +34,22 @@ function formatTime(value: string | null): string {
       <span class="point__relation" :class="`is-${point.relation}`">
         {{ DIAGNOSIS_RELATION_LABELS[point.relation] }}
       </span>
+      <span
+        v-if="point.reviewBlockers && point.reviewBlockers.length > 0"
+        class="point__blocker"
+        :title="point.reviewBlockers.join('；')"
+      >
+        专家阻断 {{ point.reviewBlockers.length }}
+      </span>
+      <a
+        class="point__self-check"
+        :href="selfCheckUrl"
+        target="_blank"
+        rel="noopener noreferrer"
+        title="用这条观点去搜索引擎自查"
+      >
+        自查
+      </a>
     </header>
 
     <p class="point__summary">{{ point.summary }}</p>
@@ -94,6 +115,26 @@ function formatTime(value: string | null): string {
 .point__relation.is-refutes {
   background: #f6e3de;
   color: #b8422d;
+}
+
+.point__blocker {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: #f6e3de;
+  color: #b8422d;
+  font-size: 11px;
+  cursor: help;
+}
+
+.point__self-check {
+  margin-left: auto;
+  color: var(--os-text-4);
+  font-size: 11.5px;
+  text-decoration: none;
+}
+
+.point__self-check:hover {
+  color: var(--os-primary);
 }
 
 .point__summary {

@@ -171,6 +171,12 @@ export class DiagnosisRepository {
       )
       .run({ key, payload: JSON.stringify(payload), expiresAt, createdAt })
   }
+
+  /** 物理删除过期缓存行，返回删除条数。 */
+  purgeExpiredCache(now: string): number {
+    const result = this.db.prepare('DELETE FROM search_cache WHERE expires_at <= ?').run(now)
+    return Number(result.changes)
+  }
 }
 
 export type { DiagnosisDetector }

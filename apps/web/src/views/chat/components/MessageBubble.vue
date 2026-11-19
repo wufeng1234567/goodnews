@@ -1,13 +1,16 @@
 <script setup lang="ts">
+import { computed } from 'vue'
 import BlockRenderer from './BlockRenderer.vue'
 import ReasoningBlock from './ReasoningBlock.vue'
 import MarkdownBody from './MarkdownBody.vue'
 import CopyButton from '@/components/CopyButton.vue'
-import type { ChatMessage, UiBlock } from '@/types/agent'
+import type { ChatMessage, ChatMessagePart, UiBlock } from '@/types/agent'
 
-defineProps<{
+const props = defineProps<{
   message: ChatMessage
 }>()
+
+const orderedParts = computed<ChatMessagePart[]>(() => props.message.parts ?? [])
 
 const emit = defineEmits<{
   (event: 'action', actionId: string, block: UiBlock): void
@@ -23,28 +26,44 @@ const emit = defineEmits<{
         :content="message.reasoning"
         :secs="message.reasoningSecs"
       />
-      <MarkdownBody v-if="message.role === 'assistant' && message.text" :content="message.text" />
-      <p v-else-if="message.text" class="message-text">{{ message.text }}</p>
 
-      <details v-if="message.tools.length > 0" class="msg-tools">
-        <summary>工具调用 {{ message.tools.length }} 次</summary>
-        <ul>
-          <li v-for="(tool, index) in message.tools" :key="index">
-            <code>{{ tool.name }}</code>
-            <span v-if="tool.ok !== null" class="msg-tool-state">
-              {{ tool.ok ? '成功' : '失败' }}
-            </span>
-            <p v-if="tool.summary">{{ tool.summary }}</p>
-          </li>
-        </ul>
-      </details>
+      <p v-if="message.role === 'user' && message.text" class="message-text">{{ message.text }}</p>
 
-      <BlockRenderer
-        v-for="(block, index) in message.blocks"
-        :key="index"
-        :block="block"
-        @action="(actionId, target) => emit('action', actionId, target)"
-      />
+      <template v-else-if="message.role === 'assistant'">
+        <details v-if="message.tools.length > 0" class="msg-tools">
+          <summary>工具调用 {{ message.tools.length }} 次</summary>
+          <ul>
+            <li v-for="(tool, index) in message.tools" :key="index">
+              <code :title="tool.name">{{ tool.label ?? tool.name }}</code>
+              <span v-if="tool.ok !== null" class="msg-tool-state">
+                {{ tool.ok ? '成功' : '失败' }}
+              </span>
+              <p v-if="tool.summary">{{ tool.summary }}</p>
+            </li>
+          </ul>
+        </details>
+
+        <template v-if="orderedParts.length > 0">
+          <template v-for="(part, index) in orderedParts" :key="index">
+            <MarkdownBody v-if="part.kind === 'text'" :content="part.text" />
+            <BlockRenderer
+              v-else
+              :block="part.block"
+              @action="(actionId, target) => emit('action', actionId, target)"
+            />
+          </template>
+        </template>
+
+        <template v-else>
+          <MarkdownBody v-if="message.text" :content="message.text" />
+          <BlockRenderer
+            v-for="(block, index) in message.blocks"
+            :key="index"
+            :block="block"
+            @action="(actionId, target) => emit('action', actionId, target)"
+          />
+        </template>
+      </template>
 
       <div v-if="message.error" class="msg-error" role="alert">
         <strong>{{ message.error.code }}</strong>

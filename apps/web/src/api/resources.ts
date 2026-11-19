@@ -36,6 +36,30 @@ export function testModelConfig(): Promise<ModelTestResult> {
   return apiFetch<ModelTestResult>('/models/test', { method: 'POST', body: '{}' })
 }
 
+export type ModelProfile = {
+  id: 'local' | 'deepseek'
+  label: string
+  model: string
+  baseUrl: string
+  available: boolean
+}
+
+export type ModelProfilesResponse = {
+  active: 'local' | 'deepseek' | 'custom'
+  profiles: ModelProfile[]
+}
+
+export function getModelProfiles(): Promise<ModelProfilesResponse> {
+  return apiFetch<ModelProfilesResponse>('/models/profiles')
+}
+
+export function activateModelProfile(id: string): Promise<ModelProfilesResponse> {
+  return apiFetch<ModelProfilesResponse>('/models/profile', {
+    method: 'PUT',
+    body: JSON.stringify({ id })
+  })
+}
+
 export type HistoryItem = {
   id: string
   platform: string | null
@@ -334,6 +358,7 @@ export type DiagnosisEntityProfile = {
   speechType: string | null
   occasion: string | null
   englishQuery: string | null
+  topic?: 'health' | 'science' | 'tech' | 'policy' | 'finance' | 'general'
 }
 
 export type DiagnosisDomainStatus = {
@@ -363,11 +388,32 @@ export type DiagnosisPoint = {
   relation: 'supports' | 'refutes' | 'context' | 'unknown'
   stance: 'claim_a' | 'claim_b' | null
   excerpt: string
+  reviewBlockers?: string[]
 }
 
 export type DiagnosisContradiction = {
   label: string
   pointIds: string[]
+}
+
+export type DiagnosisReviewSeverity = 'blocker' | 'warning' | 'info'
+
+export type DiagnosisReviewFinding = {
+  severity: DiagnosisReviewSeverity
+  target: string
+  code: string
+  message: string
+  suggestion: string | null
+}
+
+export type DiagnosisReviewerId = 'evidence' | 'attribution' | 'redteam'
+
+export type DiagnosisReview = {
+  reviewerId: DiagnosisReviewerId
+  version: string
+  findings: DiagnosisReviewFinding[]
+  degraded: boolean
+  durationMs: number
 }
 
 export type DiagnosisCard = {
@@ -389,6 +435,7 @@ export type DiagnosisCard = {
   nextSteps: DiagnosisSearchLink[]
   searchLinks: DiagnosisSearchLink[]
   detectors: DiagnosisDetector[]
+  reviews?: DiagnosisReview[]
   needsHumanReview: boolean
   createdAt: string
 }
@@ -421,6 +468,18 @@ export const DIAGNOSIS_QUESTION_LABELS: Record<
   timeline: '时间线',
   price: '价格核实',
   other: '综合核实'
+}
+
+export const DIAGNOSIS_REVIEWER_LABELS: Record<DiagnosisReviewerId, string> = {
+  evidence: '证据审查',
+  attribution: '归属与语境',
+  redteam: '反方审查'
+}
+
+export const DIAGNOSIS_SEVERITY_LABELS: Record<DiagnosisReviewSeverity, string> = {
+  blocker: '阻断',
+  warning: '警告',
+  info: '提示'
 }
 
 export const DIAGNOSIS_RELATION_LABELS: Record<DiagnosisPoint['relation'], string> = {

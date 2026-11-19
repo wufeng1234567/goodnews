@@ -1,0 +1,45 @@
+import type { DiagnosisEvidence } from '@goodnews/contracts'
+import { buildPoints } from '../points.js'
+import { withTimeout } from './timeout.js'
+import type { Stage } from './types.js'
+
+const POINTS_TIMEOUT_MS = 20_000
+
+/** 阶段 5：生成观点卡、矛盾分栏，并把观点映射为证据条目。 */
+export const alignStage: Stage = {
+  name: 'align',
+  async run(ctx, deps) {
+    const hitCount = ctx.hits?.length ?? 0
+    if (hitCount > 0) ctx.progress?.(`正在为 ${hitCount} 条来源生成观点摘要`)
+
+    const { points, contradictions } = await withTimeout(
+      (signal) => buildPoints(ctx.hits ?? [], ctx.text, deps.llm, signal),
+      POINTS_TIMEOUT_MS,
+      '观点生成'
+    )
+
+    const claimId = ctx.parsed?.claims[0]?.id ?? null
+    const evidence: DiagnosisEvidence[] = points.map((point) => ({
+      id: point.id,
+      claimId,
+      sourceName: point.sourceName,
+      url: point.url,
+      title: point.summary,
+      publishedAt: point.publishedAt,
+      excerpt: point.excerpt,
+      relation: point.relation,
+      sourceTier:
+        point.sourceIdentity === 'primary' || point.sourceIdentity === 'official_response'
+          ? 'official'
+          : point.sourceIdentity === 'fact_check' || point.sourceIdentity === 'wire'
+            ? 'media'
+            : 'other'
+    }))
+
+    ctx.points = points
+    ctx.contradictions = contradictions
+    ctx.evidence = evidence
+
+    return { status: 'ok' }
+  }
+}

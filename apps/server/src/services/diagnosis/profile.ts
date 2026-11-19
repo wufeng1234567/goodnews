@@ -3,7 +3,8 @@ import type {
   DiagnosisEntityProfile,
   DiagnosisLanguage,
   DiagnosisQuestionType,
-  DiagnosisRegion
+  DiagnosisRegion,
+  DiagnosisTopic
 } from '@goodnews/contracts'
 
 const DOMESTIC_HINTS = [
@@ -43,6 +44,94 @@ const FOREIGN_HINTS = [
   /Trump/,
   /Russia/
 ]
+
+const HEALTH_HINTS = [
+  /健康/,
+  /疾病/,
+  /癌/,
+  /医生/,
+  /医学/,
+  /药/,
+  /营养/,
+  /寿命/,
+  /延寿/,
+  /血压/,
+  /血糖/,
+  /减肥/,
+  /睡眠/,
+  /咖啡/,
+  /饮食/,
+  /疫苗/,
+  /病毒/,
+  /感染/,
+  /治疗/,
+  /医院/,
+  /\b(health|diet|cancer|coffee|sleep|vaccine|disease|medical)\b/i
+]
+
+const SCIENCE_HINTS = [
+  /研究/,
+  /论文/,
+  /实验/,
+  /科学/,
+  /天文/,
+  /量子/,
+  /\b(study|research|paper|experiment|physics|chemistry|biology)\b/i
+]
+
+const TECH_HINTS = [
+  /芯片/,
+  /人工智能/,
+  /\bAI\b/,
+  /大模型/,
+  /手机/,
+  /操作系统/,
+  /卫星/,
+  /火箭/,
+  /新能源/,
+  /电池/,
+  /\b(chip|semiconductor|model|satellite|battery)\b/i
+]
+
+const FINANCE_HINTS = [
+  /股/,
+  /基金/,
+  /利率/,
+  /汇率/,
+  /房价/,
+  /通胀/,
+  /\bGDP\b/i,
+  /经济/,
+  /银行/,
+  /降息/,
+  /加息/,
+  /\b(stock|rate|inflation|economy|bank)\b/i
+]
+
+const POLICY_HINTS = [
+  /政策/,
+  /法规/,
+  /国务院/,
+  /人大/,
+  /政府/,
+  /部长/,
+  /领导/,
+  /会议/,
+  /发布会/,
+  /外交部/,
+  /央行/,
+  /\b(policy|government|ministry|parliament)\b/i
+]
+
+/** 问题领域识别：决定检索域，避免健康类问题去政府网或通讯社找。 */
+export function detectTopic(text: string): DiagnosisTopic {
+  if (HEALTH_HINTS.some((pattern) => pattern.test(text))) return 'health'
+  if (SCIENCE_HINTS.some((pattern) => pattern.test(text))) return 'science'
+  if (FINANCE_HINTS.some((pattern) => pattern.test(text))) return 'finance'
+  if (TECH_HINTS.some((pattern) => pattern.test(text))) return 'tech'
+  if (POLICY_HINTS.some((pattern) => pattern.test(text))) return 'policy'
+  return 'general'
+}
 
 function detectLanguage(text: string): DiagnosisLanguage {
   const chinese = (text.match(/[\u4e00-\u9fa5]/g) ?? []).length
@@ -151,6 +240,7 @@ export function inferEntityProfile(
     timeHint: detectTimeHint(text),
     speechType: detectSpeechType(text),
     occasion: detectOccasion(text),
-    englishQuery: buildEnglishQuery(text, entities, questionType, llmEnglishQuery)
+    englishQuery: buildEnglishQuery(text, entities, questionType, llmEnglishQuery),
+    topic: detectTopic(text)
   }
 }

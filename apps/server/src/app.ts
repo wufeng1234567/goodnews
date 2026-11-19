@@ -26,6 +26,10 @@ import { factcheckRoutes } from './api/routes/factcheck.js'
 import { historyRoutes } from './api/routes/history.js'
 import { modelRoutes } from './api/routes/models.js'
 import { capabilitiesRoutes } from './api/routes/capabilities.js'
+import {
+  activeProviderId,
+  listProviderAvailability
+} from './services/diagnosis/search-providers/index.js'
 import { commentRoutes } from './api/routes/comments.js'
 import { exportRoutes } from './api/routes/exports.js'
 import { hotRoutes } from './api/routes/hot.js'
@@ -75,7 +79,8 @@ export function buildApp(env: Env, deps: AppDeps = {}): FastifyInstance {
     modelConfig,
     evaluations: evaluationRepo,
     contents: contentRepo,
-    llm: llmClient
+    llm: llmClient,
+    diagnosis: diagnosisService
   })
 
   const app = Fastify({
@@ -108,7 +113,16 @@ export function buildApp(env: Env, deps: AppDeps = {}): FastifyInstance {
       await factcheckRoutes(instance, evaluationRepo)
       await historyRoutes(instance, evaluationRepo)
       await modelRoutes(instance, modelConfig)
-      await capabilitiesRoutes(instance, { hasApiKey })
+      await capabilitiesRoutes(instance, {
+        hasApiKey,
+        search: () => {
+          const config = modelConfig.resolve()
+          return {
+            providers: listProviderAvailability(config),
+            activeProvider: activeProviderId(config)
+          }
+        }
+      })
       await commentRoutes(instance, {
         comments: commentService,
         jobs: jobRunner,

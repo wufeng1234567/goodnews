@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { DiagnosisClaim, DiagnosisEntity, DiagnosisEntityType } from '@goodnews/contracts'
 import type { LlmClient } from '../llm/client.js'
+import { getPrompt } from '../llm/prompts/index.js'
 
 export type ParsedInput = {
   entities: DiagnosisEntity[]
@@ -17,15 +18,8 @@ const ENTITY_TYPES: DiagnosisEntityType[] = [
   'other'
 ]
 
-const PARSE_PROMPT = `你是信息核查助手。请从用户给出的消息中抽取实体与原子陈述。
-只输出 JSON，不要解释、不要 Markdown 代码块：
-{"entities":[{"name":"...","type":"person|organization|time|number|policy|location|other"}],"claims":["..."]}
-要求：
-- 实体只保留可检索的名词：人名、机构、时间、数字、政策名、地点。
-- 原子陈述拆成独立、可核实的短句，最多 8 条。
-- 不判断真假，不补充原文没有的信息。`
 
-function extractJson(raw: string): unknown {
+export function extractJson(raw: string): unknown {
   const fenced = raw.match(/```(?:json)?\s*([\s\S]*?)```/i)?.[1]
   const candidate = fenced ?? raw
   const start = candidate.indexOf('{')
@@ -109,7 +103,7 @@ export async function parseInput(
   try {
     const raw = await llm.complete(
       [
-        { role: 'system', content: PARSE_PROMPT },
+        { role: 'system', content: getPrompt('diagnosis.parse').body },
         { role: 'user', content: text }
       ],
       signal

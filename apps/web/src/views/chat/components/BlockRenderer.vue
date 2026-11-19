@@ -1,5 +1,11 @@
 <script setup lang="ts">
 import CollapsibleCard from '@/components/CollapsibleCard.vue'
+import WikiCard from './WikiCard.vue'
+import {
+  DIAGNOSIS_REVIEWER_LABELS,
+  DIAGNOSIS_SEVERITY_LABELS,
+  type DiagnosisReview
+} from '@/api/resources'
 import type { UiBlock } from '@/types/agent'
 
 const emit = defineEmits<{
@@ -49,6 +55,22 @@ type EvaluationPayload = {
 function asEvaluation(payload: Record<string, unknown>): EvaluationPayload['evaluation'] {
   return payload.evaluation as EvaluationPayload['evaluation']
 }
+
+type DiagnosisCardPayload = {
+  headline: string
+  understanding: string
+  points: Array<{ id: string; summary: string; sourceName: string; url: string }>
+  evidence: unknown[]
+}
+
+function asDiagnosisCard(payload: Record<string, unknown>): DiagnosisCardPayload {
+  return payload.card as DiagnosisCardPayload
+}
+
+function asReview(payload: Record<string, unknown>): DiagnosisReview {
+  return payload.review as DiagnosisReview
+}
+
 
 function factLabel(status: string): string {
   return FACT_LABEL[status] ?? status
@@ -127,6 +149,63 @@ function factLabel(status: string): string {
       <p v-if="((block.payload.warnings as string[]) ?? []).length > 0" class="block__hint">
         部分链接未解析为源站，请以原文为准。
       </p>
+    </CollapsibleCard>
+
+    <!-- reviewer card -->
+    <CollapsibleCard
+      v-else-if="block.type === 'review_card'"
+      :title="`专家审查 · ${DIAGNOSIS_REVIEWER_LABELS[asReview(block.payload).reviewerId]}`"
+      :subtitle="
+        asReview(block.payload).degraded
+          ? '本次未返回结果'
+          : `${asReview(block.payload).findings.length} 条意见`
+      "
+      :default-open="false"
+    >
+      <div class="review-block">
+        <p v-if="asReview(block.payload).degraded" class="block__text">
+          该专家本次未返回结果，已跳过，不影响其他结论。
+        </p>
+        <p v-else-if="asReview(block.payload).findings.length === 0" class="block__text">
+          未发现问题。
+        </p>
+        <ul v-else class="review-block__list">
+          <li v-for="(finding, index) in asReview(block.payload).findings" :key="index">
+            <span class="review-block__severity" :class="`is-${finding.severity}`">
+              {{ DIAGNOSIS_SEVERITY_LABELS[finding.severity] }}
+            </span>
+            <span>{{ finding.message }}</span>
+            <em v-if="finding.suggestion">{{ finding.suggestion }}</em>
+          </li>
+        </ul>
+      </div>
+    </CollapsibleCard>
+
+    <!-- wiki card -->
+    <WikiCard v-else-if="block.type === 'wiki_card'" :payload="block.payload" />
+
+    <!-- diagnosis card -->
+    <CollapsibleCard
+      v-else-if="block.type === 'diagnosis_card'"
+      title="信息分析"
+      :subtitle="asDiagnosisCard(block.payload).headline"
+    >
+      <div class="diag">
+        <p class="block__text">{{ asDiagnosisCard(block.payload).understanding }}</p>
+        <p class="diag__meta">
+          观点 {{ asDiagnosisCard(block.payload).points.length }} 条 · 来源
+          {{ asDiagnosisCard(block.payload).evidence.length }} 条
+        </p>
+        <ul class="diag__points">
+          <li
+            v-for="point in asDiagnosisCard(block.payload).points.slice(0, 5)"
+            :key="point.id"
+          >
+            <a :href="point.url" target="_blank" rel="noopener noreferrer">{{ point.summary }}</a>
+            <em>{{ point.sourceName }}</em>
+          </li>
+        </ul>
+      </div>
     </CollapsibleCard>
 
     <!-- evaluation card -->
@@ -457,6 +536,91 @@ function factLabel(status: string): string {
   white-space: pre-wrap;
   word-break: break-all;
 }
+
+.diag {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.diag__meta {
+  margin: 0;
+  color: var(--color-text-tertiary);
+  font-size: var(--font-xs);
+}
+
+.diag__points {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: var(--font-sm);
+}
+
+.diag__points li {
+  line-height: 1.6;
+}
+
+.diag__points a {
+  color: var(--color-text);
+  text-decoration: none;
+}
+
+.diag__points a:hover {
+  color: var(--color-primary);
+}
+
+.diag__points em {
+  margin-left: 6px;
+  font-style: normal;
+  color: var(--color-text-tertiary);
+  font-size: var(--font-xs);
+}
+
+.review-block__list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: var(--font-sm);
+}
+
+.review-block__list li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+  line-height: 1.6;
+}
+
+.review-block__severity {
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  background: #e8ecf2;
+  color: #4a5568;
+}
+
+.review-block__severity.is-blocker {
+  background: #f6e3de;
+  color: #b8422d;
+}
+
+.review-block__severity.is-warning {
+  background: #f8ecd7;
+  color: #9a5b14;
+}
+
+.review-block__list em {
+  flex-basis: 100%;
+  font-style: normal;
+  color: var(--color-text-tertiary);
+  font-size: var(--font-xs);
+}
+
 
 @keyframes pulse {
   0%,

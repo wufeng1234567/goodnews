@@ -4,13 +4,53 @@ import MessageBubble from './components/MessageBubble.vue'
 import ChatComposer from './components/ChatComposer.vue'
 import OsIcon from '@/components/OsIcon.vue'
 import { useAgentChat } from '@/composables/useAgentChat'
-import { createExport, downloadUrl, getExport, getModelConfig } from '@/api/resources'
+import {
+  activateModelProfile,
+  createExport,
+  downloadUrl,
+  getExport,
+  getModelConfig,
+  getModelProfiles,
+  type ModelProfile
+} from '@/api/resources'
 import type { UiBlock } from '@/types/agent'
 
-const { messages, running, stage, hasMessages, send, stop, reset, loadSession, retry } =
+const { messages, running, stage, elapsed, hasMessages, send, stop, reset, loadSession, retry } =
   useAgentChat()
 const scroller = ref<HTMLElement | null>(null)
 const modelName = ref('')
+const profiles = ref<ModelProfile[]>([])
+const activeProfile = ref<'local' | 'deepseek' | 'custom'>('custom')
+
+async function loadProfiles() {
+  try {
+    const result = await getModelProfiles()
+    profiles.value = result.profiles
+    activeProfile.value = result.active
+  } catch {
+    profiles.value = []
+  }
+}
+
+async function handleSelectProfile(id: string) {
+  const previousProfile = activeProfile.value
+  const previousModel = modelName.value
+  const selected = profiles.value.find((item) => item.id === id)
+
+  if (selected) {
+    activeProfile.value = selected.id
+    modelName.value = selected.model
+  }
+
+  try {
+    const result = await activateModelProfile(id)
+    profiles.value = result.profiles
+    activeProfile.value = result.active
+  } catch {
+    activeProfile.value = previousProfile
+    modelName.value = previousModel
+  }
+}
 
 const suggestions = [
   { title: '今天都有什么科技热点，帮我找找来源原文。' },
@@ -100,6 +140,7 @@ async function onSwitchSession(event: Event): Promise<void> {
 onMounted(async () => {
   window.addEventListener('goodnews:new-chat', onNewChat)
   window.addEventListener('goodnews:switch-session', onSwitchSession)
+  void loadProfiles()
   try {
     const config = await getModelConfig()
     modelName.value = config.model
@@ -157,10 +198,19 @@ onBeforeUnmount(() => {
         <div v-if="stage" class="run-status">
           <span class="run-status__dot" />
           {{ stage.message }}
+          <span v-if="elapsed >= 3" class="run-status__elapsed">{{ elapsed }}s</span>
         </div>
       </div>
 
-      <ChatComposer :running="running" :model="modelName" @send="handleSend" @stop="stop" />
+      <ChatComposer
+        :running="running"
+        :model="modelName"
+        :profiles="profiles"
+        :active-profile="activeProfile"
+        @send="handleSend"
+        @stop="stop"
+        @select-profile="handleSelectProfile"
+      />
     </div>
   </section>
 </template>
@@ -353,6 +403,11 @@ onBeforeUnmount(() => {
   border-radius: 50%;
   background: var(--os-accent);
   animation: run-blink 1.2s infinite ease-in-out;
+}
+
+.run-status__elapsed {
+  color: var(--os-text-4);
+  font-variant-numeric: tabular-nums;
 }
 
 @keyframes run-blink {

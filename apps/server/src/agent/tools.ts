@@ -1,23 +1,30 @@
 import { z } from 'zod'
-import type { ApiError, ErrorCode } from '@goodnews/contracts'
+import type { ApiError, DiagnosisReview, ErrorCode } from '@goodnews/contracts'
 import { ERROR_META, evaluationInputSchema } from '@goodnews/contracts'
 import type { CommentService } from '../services/comments/service.js'
 import type { HotService } from '../services/hot/service.js'
 import type { ExportService } from '../services/export/service.js'
 import type { ModelConfigService } from '../services/model-config/service.js'
 import type { LlmClient } from '../services/llm/client.js'
+import type { DiagnosisService } from '../services/diagnosis/service.js'
+import { fetchWiki } from '../services/wiki/service.js'
 import type { EvaluationRepository } from '../infra/db/repositories/evaluation-repository.js'
 import type { ContentRepository } from '../infra/db/repositories/content-repository.js'
+import type { LlmToolDefinition } from '../services/llm/client.js'
 import { evaluate } from '../services/evaluation/engine.js'
 import type { UiBlock } from './events.js'
+import { zodToJsonSchema } from './schema.js'
 
 export type ToolName =
   | 'collect_comments'
   | 'fetch_hot'
+  | 'fetch_wiki'
   | 'evaluate_content'
   | 'export_report'
   | 'history_query'
+  | 'recall_conversation'
   | 'model_config'
+  | 'analyze_information'
 
 export type ToolContext = {
   comments: CommentService
@@ -27,7 +34,16 @@ export type ToolContext = {
   evaluations: EvaluationRepository
   contents: ContentRepository
   llm?: LlmClient
+  diagnosis?: DiagnosisService
   signal?: AbortSignal
+  /** 工具内部进度回调，用于向前端推送「正在检索 3/7 个来源域」这类动态状态。 */
+  onProgress?: (message: string) => void
+  /** 专家审查逐位完成回调，用于流式展示。 */
+  onReview?: (review: DiagnosisReview) => void
+  /** 当前会话 id，供会话级工具使用。 */
+  sessionId?: string
+  /** 读取当前会话最近消息，由 AgentRuntime 注入。 */
+  recall?: (limit: number) => Array<{ role: string; content: string; createdAt: string }>
 }
 
 export type ToolOutcome = {
@@ -39,8 +55,9 @@ export type ToolOutcome = {
 
 export type ToolDefinition = {
   name: ToolName
+  label: string
   description: string
-  schema: z.ZodType<unknown>
+  schema: z.ZodTypeAny
   execute: (args: unknown, ctx: ToolContext) => Promise<ToolOutcome>
 }
 
@@ -71,6 +88,11 @@ const hotSchema = z.object({
   limit: z.number().int().min(1).max(50).default(10)
 })
 
+const wikiSchema = z.object({
+  keyword: z.string().min(1).max(100),
+  sources: z.array(z.enum(['wikipedia', 'baidu'])).max(2).optional()
+})
+
 const evaluateSchema = evaluationInputSchema
 
 const exportSchema = z.object({
@@ -84,6 +106,10 @@ const historySchema = z.object({
   limit: z.number().int().min(1).max(50).default(10)
 })
 
+const recallSchema = z.object({
+  limit: z.number().int().min(1).max(20).default(10)
+})
+
 const modelSchema = z.object({
   action: z.enum(['get', 'update']).default('get'),
   provider: z.enum(['openai', 'openai-compatible', 'deepseek']).optional(),
@@ -92,9 +118,15 @@ const modelSchema = z.object({
   apiKey: z.string().optional()
 })
 
+const analyzeSchema = z.object({
+  text: z.string().min(2).max(20_000),
+  imageUrls: z.array(z.string().url()).max(4).optional()
+})
+
 export const TOOLS: ToolDefinition[] = [
   {
     name: 'collect_comments',
+    label: '采集评论',
     description: '粘贴 Bilibili / 抖音 / 小红书链接，自动识别平台并采集评论与楼中楼',
     schema: collectSchema,
     async execute(args, ctx) {
@@ -147,6 +179,7 @@ export const TOOLS: ToolDefinition[] = [
   },
   {
     name: 'fetch_hot',
+    label: '获取热点',
     description: '按关键词获取热点新闻',
     schema: hotSchema,
     async execute(args, ctx) {
@@ -176,7 +209,42 @@ export const TOOLS: ToolDefinition[] = [
     }
   },
   {
+    name: 'fetch_wiki',
+    label: '查询百科',
+    description: '查询维基百科与百度百科的词条摘要，用于概念、人物、机构的基础背景；百科不是一手来源',
+    schema: wikiSchema,
+    async execute(args, ctx) {
+      const input = wikiSchema.parse(args)
+      const entries = await fetchWiki(input.keyword, {
+        ...(input.sources ? { sources: input.sources } : {}),
+        ...(ctx.signal ? { signal: ctx.signal } : {})
+      })
+
+      const okEntries = entries.filter((entry) => entry.status === 'ok')
+      const labels = okEntries.map((entry) =>
+        entry.source === 'wikipedia' ? '维基百科' : '百度百科'
+      )
+
+      return {
+        ok: okEntries.length > 0,
+        summary:
+          okEntries.length > 0
+            ? `已获取${labels.join('、')}的词条摘要，百科内容仅作背景参考`
+            : '维基百科与百度百科均未返回可用摘要',
+        blocks: [
+          {
+            type: 'wiki_card',
+            version: 1,
+            payload: { keyword: input.keyword, entries },
+            actions: []
+          }
+        ]
+      }
+    }
+  },
+  {
     name: 'evaluate_content',
+    label: '评价内容质量',
     description: '按六维信息质量标准评价内容',
     schema: evaluateSchema,
     async execute(args, ctx) {
@@ -202,6 +270,7 @@ export const TOOLS: ToolDefinition[] = [
   },
   {
     name: 'export_report',
+    label: '导出报告',
     description: '导出评论或评价报告',
     schema: exportSchema,
     async execute(args, ctx) {
@@ -227,7 +296,8 @@ export const TOOLS: ToolDefinition[] = [
   },
   {
     name: 'history_query',
-    description: '查询历史评价记录',
+    label: '查询历史记录',
+    description: '查询全站历史评价记录（跨会话）；不要用它回答“我刚才问了什么”，那类问题用 recall_conversation',
     schema: historySchema,
     async execute(args, ctx) {
       const input = historySchema.parse(args)
@@ -238,12 +308,42 @@ export const TOOLS: ToolDefinition[] = [
       })
       return {
         ok: true,
-        summary: `共 ${result.total} 条历史记录`,
+        summary: `全站历史记录共 ${result.total} 条`,
         blocks: [
           {
             type: 'source_list',
             version: 1,
-            payload: { title: '历史记录', total: result.total, items: result.items },
+            payload: { title: '全站历史记录', total: result.total, items: result.items },
+            actions: []
+          }
+        ]
+      }
+    }
+  },
+  {
+    name: 'recall_conversation',
+    label: '回顾当前会话',
+    description: '回顾当前会话最近的问答，用于回答“我刚才问了什么”；只返回本会话内容',
+    schema: recallSchema,
+    async execute(args, ctx) {
+      const input = recallSchema.parse(args)
+      const rows = ctx.recall?.(input.limit) ?? []
+
+      const items = rows.map((row, index) => ({
+        id: String(index),
+        title: `${row.role === 'user' ? '我' : '助手'}：${row.content.slice(0, 80)}`,
+        platform: '当前会话',
+        createdAt: row.createdAt
+      }))
+
+      return {
+        ok: true,
+        summary: `当前会话共 ${items.length} 条消息`,
+        blocks: [
+          {
+            type: 'source_list',
+            version: 1,
+            payload: { title: '当前会话记录', total: items.length, items },
             actions: []
           }
         ]
@@ -252,6 +352,7 @@ export const TOOLS: ToolDefinition[] = [
   },
   {
     name: 'model_config',
+    label: '读取模型配置',
     description: '查看或修改模型配置',
     schema: modelSchema,
     async execute(args, ctx) {
@@ -298,7 +399,42 @@ export const TOOLS: ToolDefinition[] = [
         ]
       }
     }
+  },
+  {
+    name: 'analyze_information',
+    label: '分析信息来源',
+    description: '分析一条消息的原始出处与证据链，输出观点卡片、证据与专家审查',
+    schema: analyzeSchema,
+    async execute(args, ctx) {
+      const input = analyzeSchema.parse(args)
+      if (!ctx.diagnosis) return fail('CAPABILITY_UNAVAILABLE', '信息分析能力未启用')
+
+      try {
+        const card = await ctx.diagnosis.diagnose(input, {
+          ...(ctx.onProgress ? { onProgress: ctx.onProgress } : {}),
+          ...(ctx.onReview ? { onReview: ctx.onReview } : {})
+        })
+        return {
+          ok: true,
+          summary: card.headline,
+          blocks: [{ type: 'diagnosis_card', version: 1, payload: { card }, actions: [] }]
+        }
+      } catch (error) {
+        return fail('INTERNAL', error instanceof Error ? error.message : '信息分析失败')
+      }
+    }
   }
 ]
 
 export const TOOL_MAP = new Map(TOOLS.map((tool) => [tool.name, tool]))
+/** 把工具定义转成 OpenAI function calling 的 tools 参数。 */
+export function toLlmTools(): LlmToolDefinition[] {
+  return TOOLS.map((tool) => ({
+    type: 'function' as const,
+    function: {
+      name: tool.name,
+      description: tool.description,
+      parameters: zodToJsonSchema(tool.schema)
+    }
+  }))
+}

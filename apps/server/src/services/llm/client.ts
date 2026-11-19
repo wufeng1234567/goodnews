@@ -1,28 +1,78 @@
 import type { ModelConfigService } from '../model-config/service.js'
 
+export type LlmToolDefinition = {
+  type: 'function'
+  function: {
+    name: string
+    description: string
+    parameters: Record<string, unknown>
+  }
+}
+
+export type LlmToolCall = {
+  id: string
+  name: string
+  arguments: string
+}
+
 export type LlmMessage = {
-  role: 'system' | 'user' | 'assistant'
+  role: 'system' | 'user' | 'assistant' | 'tool'
   content: string
+  toolCalls?: LlmToolCall[]
+  toolCallId?: string
 }
 
 export type LlmChunk = {
   reasoning?: string
   content?: string
+  toolCalls?: LlmToolCall[]
+}
+
+export type LlmStreamOptions = {
+  tools?: LlmToolDefinition[]
+  temperature?: number
+}
+
+type StreamToolCall = {
+  index?: number
+  id?: string
+  function?: { name?: string; arguments?: string }
 }
 
 type StreamDelta = {
   reasoning_content?: unknown
   content?: unknown
+  tool_calls?: StreamToolCall[]
 }
 
 function asString(value: unknown): string | undefined {
   return typeof value === 'string' ? value : undefined
 }
 
+function toApiMessages(messages: LlmMessage[]): Array<Record<string, unknown>> {
+  return messages.map((message) => {
+    if (message.role === 'assistant' && message.toolCalls && message.toolCalls.length > 0) {
+      return {
+        role: 'assistant',
+        content: message.content || null,
+        tool_calls: message.toolCalls.map((call) => ({
+          id: call.id,
+          type: 'function',
+          function: { name: call.name, arguments: call.arguments }
+        }))
+      }
+    }
+    if (message.role === 'tool') {
+      return { role: 'tool', tool_call_id: message.toolCallId ?? '', content: message.content }
+    }
+    return { role: message.role, content: message.content }
+  })
+}
+
 /**
  * OpenAI-compatible 流式客户端。
- * 同时解析 `reasoning_content`（DeepSeek reasoner 等）与 `content`，
- * 供上层把“深度思考”和“正式回复”分开推送。
+ * 解析 `reasoning_content`（DeepSeek 等）与 `content`，并支持 function calling：
+ * 流结束前累积 `tool_calls` 增量，最后一次性 yield 完整调用列表。
  */
 export class LlmClient {
   constructor(private readonly config: ModelConfigService) {}
@@ -44,7 +94,26 @@ export class LlmClient {
     return text
   }
 
-  async *stream(messages: LlmMessage[], signal?: AbortSignal): AsyncGenerator<LlmChunk> {
+  /** 非流式 + function calling：收集正文与工具调用，供专家审查等内部流程使用。 */
+  async completeWithTools(
+    messages: LlmMessage[],
+    tools: LlmToolDefinition[],
+    signal?: AbortSignal
+  ): Promise<{ text: string; toolCalls: LlmToolCall[] }> {
+    let text = ''
+    let toolCalls: LlmToolCall[] = []
+    for await (const chunk of this.stream(messages, signal, { tools })) {
+      if (chunk.content) text += chunk.content
+      if (chunk.toolCalls) toolCalls = chunk.toolCalls
+    }
+    return { text, toolCalls }
+  }
+
+  async *stream(
+    messages: LlmMessage[],
+    signal?: AbortSignal,
+    options?: LlmStreamOptions
+  ): AsyncGenerator<LlmChunk> {
     const cfg = this.config.resolve()
     if (!cfg.baseUrl || !cfg.apiKey) {
       throw Object.assign(new Error('模型未配置：请到设置页填写 Base URL 与 API Key'), {
@@ -62,9 +131,12 @@ export class LlmClient {
         },
         body: JSON.stringify({
           model: cfg.model,
-          messages,
+          messages: toApiMessages(messages),
           stream: true,
-          temperature: 0.3
+          temperature: options?.temperature ?? 0.3,
+          ...(options?.tools && options.tools.length > 0
+            ? { tools: options.tools, tool_choice: 'auto' }
+            : {})
         }),
         ...(signal ? { signal } : {})
       })
@@ -83,9 +155,11 @@ export class LlmClient {
 
     const reader = response.body.getReader()
     const decoder = new TextDecoder()
+    const pending = new Map<number, LlmToolCall>()
     let buffer = ''
+    let finished = false
 
-    while (true) {
+    while (!finished) {
       const { done, value } = await reader.read()
       if (done) break
 
@@ -99,13 +173,29 @@ export class LlmClient {
 
         if (!line.startsWith('data:')) continue
         const data = line.slice(5).trim()
-        if (data === '[DONE]') return
+        if (data === '[DONE]') {
+          finished = true
+          break
+        }
 
         try {
           const payload = JSON.parse(data) as {
             choices?: Array<{ delta?: StreamDelta }>
           }
           const delta = payload.choices?.[0]?.delta ?? {}
+
+          if (Array.isArray(delta.tool_calls)) {
+            for (const call of delta.tool_calls) {
+              const index = call.index ?? pending.size
+              const existing = pending.get(index) ?? { id: '', name: '', arguments: '' }
+              pending.set(index, {
+                id: call.id ?? existing.id,
+                name: call.function?.name ?? existing.name,
+                arguments: existing.arguments + (call.function?.arguments ?? '')
+              })
+            }
+          }
+
           const reasoning = asString(delta.reasoning_content)
           const content = asString(delta.content)
           if (reasoning || content) {
@@ -119,5 +209,8 @@ export class LlmClient {
         }
       }
     }
+
+    const toolCalls = [...pending.values()].filter((call) => call.name.length > 0)
+    if (toolCalls.length > 0) yield { toolCalls }
   }
 }

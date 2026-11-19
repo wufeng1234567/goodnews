@@ -117,6 +117,20 @@ describe('api routes', () => {
     const capabilities = await app.inject({ method: 'GET', url: '/api/v1/capabilities' })
     const models = capabilities.json().models as Array<{ id: string; available: boolean }>
     expect(models.find((model) => model.id === 'text')?.available).toBe(true)
+
+    const search = capabilities.json().search as {
+      providers: Array<{ id: string; available: boolean; requiresKey: boolean }>
+      activeProvider: string | null
+    }
+    expect(search.providers.map((provider) => provider.id)).toEqual([
+      'deepseek-tools',
+      'html-engines',
+      'manual-links'
+    ])
+    expect(search.providers.find((provider) => provider.id === 'deepseek-tools')?.available).toBe(
+      false
+    )
+    expect(search.activeProvider).toBe('html-engines')
   })
 
   it('rejects write requests without origin', async () => {

@@ -1,19 +1,47 @@
 <script setup lang="ts">
-import { nextTick, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import OsIcon from '@/components/OsIcon.vue'
+import type { ModelProfile } from '@/api/resources'
 
 const props = defineProps<{
   running: boolean
   model: string
+  profiles: ModelProfile[]
+  activeProfile: string
 }>()
 
 const emit = defineEmits<{
   (event: 'send', text: string): void
   (event: 'stop'): void
+  (event: 'select-profile', id: string): void
 }>()
 
 const draft = ref('')
 const textarea = ref<HTMLTextAreaElement | null>(null)
+const menuOpen = ref(false)
+const menuRoot = ref<HTMLElement | null>(null)
+
+const activeLabel = computed(() => {
+  const active = props.profiles.find((profile) => profile.id === props.activeProfile)
+  return active?.label ?? (props.model || '选择模型')
+})
+
+function toggleMenu() {
+  menuOpen.value = !menuOpen.value
+}
+
+function onDocumentClick(event: MouseEvent) {
+  if (!menuRoot.value?.contains(event.target as Node)) menuOpen.value = false
+}
+
+onMounted(() => document.addEventListener('click', onDocumentClick))
+onBeforeUnmount(() => document.removeEventListener('click', onDocumentClick))
+
+function pickProfile(profile: ModelProfile) {
+  if (!profile.available) return
+  menuOpen.value = false
+  emit('select-profile', profile.id)
+}
 
 function resize() {
   const el = textarea.value
@@ -75,9 +103,35 @@ function clearDraft() {
         </div>
 
         <div class="input-bottom-right">
-          <span v-if="props.model" class="model-name" :title="`当前模型：${props.model}`">
-            {{ props.model }}
-          </span>
+          <div ref="menuRoot" class="model-select">
+            <button
+              type="button"
+              class="model-trigger"
+              :title="`当前模型：${activeLabel}`"
+              @click="toggleMenu"
+            >
+              <span class="model-trigger__label">{{ activeLabel }}</span>
+              <span class="model-trigger__caret" aria-hidden="true">▾</span>
+            </button>
+
+            <ul v-if="menuOpen" class="model-menu">
+              <li v-for="profile in profiles" :key="profile.id">
+                <button
+                  type="button"
+                  class="model-option"
+                  :class="{
+                    'is-active': profile.id === activeProfile,
+                    'is-disabled': !profile.available
+                  }"
+                  :disabled="!profile.available"
+                  @click="pickProfile(profile)"
+                >
+                  <span class="model-option__label">{{ profile.label }}</span>
+                  <span class="model-option__model">{{ profile.model }}</span>
+                </button>
+              </li>
+            </ul>
+          </div>
           <button
             v-if="props.running"
             type="button"
@@ -170,6 +224,11 @@ function clearDraft() {
   min-width: 0;
 }
 
+.input-bottom-right {
+  flex-shrink: 0;
+  gap: 6px;
+}
+
 .toolbar-btn {
   display: inline-flex;
   align-items: center;
@@ -199,13 +258,95 @@ function clearDraft() {
   text-overflow: ellipsis;
 }
 
-.model-name {
-  max-width: 180px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.model-select {
+  position: relative;
+
+  flex-shrink: 0;
+}
+
+.model-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 3px 6px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
   color: var(--os-text-3);
   font-size: 12.5px;
+  cursor: pointer;
+  transition: background 0.15s var(--ds-ease-in-out);
+}
+
+.model-trigger:hover {
+  background: var(--os-bg-subtle);
+}
+
+.model-trigger__label {
+  min-width: 0;
+  overflow: hidden;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.model-trigger__caret {
+  flex-shrink: 0;
+  font-size: 10px;
+  color: var(--os-text-4);
+}
+
+.model-menu {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 6px);
+  left: auto;
+  z-index: 20;
+  width: 240px;
+  margin: 0;
+  padding: 4px;
+  list-style: none;
+  background: var(--gn-card);
+  border: 1px solid var(--os-border);
+  border-radius: 12px;
+  box-shadow: 0 8px 24px rgb(0 0 0 / 8%);
+}
+
+.model-option {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  padding: 7px 9px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+
+.model-option:hover {
+  background: var(--os-bg-subtle);
+}
+
+.model-option.is-active {
+  background: var(--os-bg-subtle);
+}
+
+.model-option.is-disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.model-option__label {
+  color: var(--os-text);
+  font-size: 12.5px;
+}
+
+.model-option__model {
+  color: var(--os-text-4);
+  font-size: 11px;
 }
 
 .send-btn {

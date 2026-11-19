@@ -308,5 +308,19 @@ CREATE INDEX IF NOT EXISTS idx_search_cache_expires ON search_cache(expires_at);
     sql: `
 ALTER TABLE diagnosis_feedback ADD COLUMN point_id TEXT;
 `
+  },
+  {
+    version: 5,
+    name: 'agent_messages',
+    sql: `
+CREATE TABLE IF NOT EXISTS agent_messages (
+  id         TEXT PRIMARY KEY,
+  session_id TEXT NOT NULL REFERENCES agent_sessions(id) ON DELETE CASCADE,
+  role       TEXT NOT NULL,
+  content    TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_agent_messages_session ON agent_messages(session_id, created_at);
+`
   }
 ]

@@ -1,4 +1,4 @@
-import { computed, ref } from 'vue'
+import { computed, onScopeDispose, ref } from 'vue'
 import { streamAgentRun } from '@/api/agent'
 import { getAgentSession } from '@/api/resources'
 import type { AgentEvent, AgentStage, ChatMessage, ToolTrace } from '@/types/agent'
@@ -18,6 +18,26 @@ export function useAgentChat() {
 
   const hasMessages = computed(() => messages.value.length > 0)
 
+  const elapsed = ref(0)
+  let clock: ReturnType<typeof setInterval> | null = null
+
+  function stopClock(): void {
+    if (clock !== null) {
+      clearInterval(clock)
+      clock = null
+    }
+  }
+
+  function startClock(): void {
+    stopClock()
+    elapsed.value = 0
+    clock = setInterval(() => {
+      elapsed.value += 1
+    }, 1000)
+  }
+
+  onScopeDispose(stopClock)
+
   function append(role: ChatMessage['role'], text = ''): ChatMessage {
     const message: ChatMessage = {
       id: nextId(),
@@ -26,6 +46,7 @@ export function useAgentChat() {
       reasoning: '',
       reasoningSecs: null,
       blocks: [],
+      parts: [],
       tools: [],
       error: null
     }
@@ -49,16 +70,24 @@ export function useAgentChat() {
         target.reasoningSecs = event.secs
         break
       case 'tool_call':
-        target.tools.push({ name: event.toolName, args: event.args, ok: null, summary: '' })
+        target.tools.push({
+          name: event.toolName,
+          ...(event.label ? { label: event.label } : {}),
+          args: event.args,
+          ok: null,
+          summary: ''
+        })
         break
       case 'tool_result': {
         const tool = [...target.tools].reverse().find((item) => item.name === event.toolName)
         if (tool) {
           tool.ok = event.ok
           tool.summary = event.summary
+          if (event.label) tool.label = event.label
         } else {
           target.tools.push({
             name: event.toolName,
+            ...(event.label ? { label: event.label } : {}),
             args: {},
             ok: event.ok,
             summary: event.summary
@@ -66,11 +95,20 @@ export function useAgentChat() {
         }
         break
       }
-      case 'text_delta':
+      case 'text_delta': {
         target.text += event.text
+        const parts = (target.parts ??= [])
+        const last = parts[parts.length - 1]
+        if (last && last.kind === 'text') {
+          last.text += event.text
+        } else {
+          parts.push({ kind: 'text', text: event.text })
+        }
         break
+      }
       case 'ui_block':
         target.blocks.push(event.block)
+        ;(target.parts ??= []).push({ kind: 'block', block: event.block })
         break
       case 'error':
         target.error = event.error
@@ -88,6 +126,7 @@ export function useAgentChat() {
     const assistant = append('assistant')
     running.value = true
     stage.value = { stage: 'understanding', message: '正在理解问题' }
+    startClock()
     controller = new AbortController()
 
     try {
@@ -109,6 +148,7 @@ export function useAgentChat() {
     } finally {
       running.value = false
       stage.value = null
+      stopClock()
       controller = null
     }
   }
@@ -178,6 +218,7 @@ export function useAgentChat() {
     messages,
     running,
     stage,
+    elapsed,
     hasMessages,
     send,
     stop,

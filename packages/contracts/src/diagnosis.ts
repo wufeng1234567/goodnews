@@ -74,6 +74,14 @@ export type DiagnosisQuestionType =
   | 'price'
   | 'other'
 
+export type DiagnosisTopic =
+  | 'health'
+  | 'science'
+  | 'tech'
+  | 'policy'
+  | 'finance'
+  | 'general'
+
 export type DiagnosisEntityProfile = {
   language: DiagnosisLanguage
   region: DiagnosisRegion
@@ -82,10 +90,14 @@ export type DiagnosisEntityProfile = {
   speechType: string | null
   occasion: string | null
   englishQuery: string | null
+  /** 问题所属领域，用于决定检索哪些来源域。 */
+  topic?: DiagnosisTopic
 }
 
 export type DiagnosisDomainKey =
   | 'gov_cn'
+  | 'health_official'
+  | 'academic'
   | 'bing_zh'
   | 'reuters'
   | 'ap'
@@ -122,11 +134,33 @@ export type DiagnosisPoint = {
   relation: DiagnosisEvidenceRelation
   stance: 'claim_a' | 'claim_b' | null
   excerpt: string
+  /** 专家审查判定为 blocker 的意见，按观点 id 聚合，用于卡片角标。 */
+  reviewBlockers?: string[]
 }
 
 export type DiagnosisContradiction = {
   label: string
   pointIds: string[]
+}
+
+export type DiagnosisReviewSeverity = 'blocker' | 'warning' | 'info'
+
+export type DiagnosisReviewFinding = {
+  severity: DiagnosisReviewSeverity
+  target: string
+  code: string
+  message: string
+  suggestion: string | null
+}
+
+export type DiagnosisReviewerId = 'evidence' | 'attribution' | 'redteam'
+
+export type DiagnosisReview = {
+  reviewerId: DiagnosisReviewerId
+  version: string
+  findings: DiagnosisReviewFinding[]
+  degraded: boolean
+  durationMs: number
 }
 
 export type DiagnosisCard = {
@@ -148,6 +182,7 @@ export type DiagnosisCard = {
   nextSteps: DiagnosisSearchLink[]
   searchLinks: DiagnosisSearchLink[]
   detectors: DiagnosisDetector[]
+  reviews?: DiagnosisReview[]
   needsHumanReview: boolean
   createdAt: string
 }

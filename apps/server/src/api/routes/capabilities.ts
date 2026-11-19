@@ -1,9 +1,10 @@
 import type { FastifyInstance } from 'fastify'
-import type { CapabilitiesResponse } from '@goodnews/contracts'
+import type { CapabilitiesResponse, SearchCapability } from '@goodnews/contracts'
 import { platformCapabilityList } from '../../collectors/capabilities.js'
 
 export type CapabilityDeps = {
   hasApiKey: () => boolean
+  search?: () => SearchCapability
 }
 
 export async function capabilitiesRoutes(
@@ -21,7 +22,8 @@ export async function capabilitiesRoutes(
       models: [
         { id: 'text', available: hasApiKey, reason: hasApiKey ? 'ok' : 'not_configured' },
         { id: 'vision', available: false, reason: 'not_configured' }
-      ]
+      ],
+      ...(deps.search ? { search: deps.search() } : {})
     }
   })
 }

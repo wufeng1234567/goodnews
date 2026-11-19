@@ -8,6 +8,34 @@ import type { SettingsRepository } from '../../infra/db/repositories/settings-re
 import { maskSecret, type SecretBox } from '../credentials/crypto.js'
 
 const SETTINGS_KEY = 'model_config'
+const PROFILE_KEY = 'model_profile_active'
+
+export type ModelProfileId = 'local' | 'deepseek' | 'custom'
+
+export type ModelProfile = {
+  id: 'local' | 'deepseek'
+  label: string
+  model: string
+  baseUrl: string
+  available: boolean
+}
+
+const LOCAL_PROFILE = {
+  id: 'local' as const,
+  label: '本地模型',
+  provider: 'openai-compatible' as ModelProvider,
+  baseUrl: 'http://127.0.0.1:3425/v1',
+  model: 'workbuddy/deepseek-v4.1-flash',
+  apiKey: 'local'
+}
+
+const DEEPSEEK_PROFILE = {
+  id: 'deepseek' as const,
+  label: 'DeepSeek 官方',
+  provider: 'deepseek' as ModelProvider,
+  baseUrl: 'https://api.deepseek.com',
+  model: 'deepseek-flash'
+}
 
 type StoredConfig = {
   provider: ModelProvider
@@ -63,6 +91,17 @@ export class ModelConfigService {
   }
 
   getPublic(): ModelConfigPublic {
+    const profile = this.profileConfig()
+    if (profile) {
+      return {
+        provider: profile.provider,
+        baseUrl: profile.baseUrl,
+        model: profile.model,
+        hasApiKey: Boolean(profile.apiKey),
+        apiKeyMasked: profile.apiKey ? maskSecret(profile.apiKey) : null
+      }
+    }
+
     const stored = this.stored()
     const provider = stored?.provider ?? this.defaults.provider
     const baseUrl = stored?.baseUrl ?? this.defaults.baseUrl
@@ -79,6 +118,7 @@ export class ModelConfigService {
   }
 
   update(input: ModelConfigInput): ModelConfigPublic {
+    this.repo.delete(PROFILE_KEY)
     const stored = this.stored()
     let apiKeyEncrypted = stored?.apiKeyEncrypted
 
@@ -101,6 +141,9 @@ export class ModelConfigService {
   }
 
   resolve(): ResolvedModelConfig {
+    const profile = this.profileConfig()
+    if (profile) return profile
+
     const stored = this.stored()
     return {
       provider: stored?.provider ?? this.defaults.provider,
@@ -108,6 +151,68 @@ export class ModelConfigService {
       model: stored?.model ?? this.defaults.model,
       apiKey: this.resolveApiKey(stored)
     }
+  }
+
+  /** 当前选中的模型档案；未选择时为 custom，走原有 stored/env 配置。 */
+  private activeProfileId(): ModelProfileId {
+    const row = this.repo.get(PROFILE_KEY)
+    if (!row) return 'custom'
+
+    try {
+      const parsed = JSON.parse(row.value_json) as { id?: string }
+      return parsed.id === 'local' || parsed.id === 'deepseek' ? parsed.id : 'custom'
+    } catch {
+      return 'custom'
+    }
+  }
+
+  private profileConfig(): ResolvedModelConfig | null {
+    const id = this.activeProfileId()
+    if (id === 'local') {
+      return {
+        provider: LOCAL_PROFILE.provider,
+        baseUrl: LOCAL_PROFILE.baseUrl,
+        model: LOCAL_PROFILE.model,
+        apiKey: LOCAL_PROFILE.apiKey
+      }
+    }
+    if (id === 'deepseek') {
+      return {
+        provider: DEEPSEEK_PROFILE.provider,
+        baseUrl: DEEPSEEK_PROFILE.baseUrl,
+        model: DEEPSEEK_PROFILE.model,
+        apiKey: this.defaults.apiKey ?? null
+      }
+    }
+    return null
+  }
+
+  getProfiles(): { active: ModelProfileId; profiles: ModelProfile[] } {
+    return {
+      active: this.activeProfileId(),
+      profiles: [
+        {
+          id: 'local',
+          label: LOCAL_PROFILE.label,
+          model: LOCAL_PROFILE.model,
+          baseUrl: LOCAL_PROFILE.baseUrl,
+          available: true
+        },
+        {
+          id: 'deepseek',
+          label: DEEPSEEK_PROFILE.label,
+          model: DEEPSEEK_PROFILE.model,
+          baseUrl: DEEPSEEK_PROFILE.baseUrl,
+          available: Boolean(this.defaults.apiKey)
+        }
+      ]
+    }
+  }
+
+  activateProfile(id: string): { active: ModelProfileId; profiles: ModelProfile[] } {
+    if (id !== 'local' && id !== 'deepseek') throw new Error('未知模型档案')
+    this.repo.set(PROFILE_KEY, { id })
+    return this.getProfiles()
   }
 
   async test(): Promise<ModelTestResult> {

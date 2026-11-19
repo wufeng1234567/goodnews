@@ -271,7 +271,8 @@ function isRelevantHit(hit: SearchHit, keywords: string[]): boolean {
   return keywords.some((keyword) => keyword.length >= 2 && text.includes(keyword))
 }
 
-export type SearchProvider = 'deepseek-search' | 'html' | 'none'
+/** 旧的单函数检索遗留类型，仅 searchPrimarySources（未接线）使用；新链路见 search-providers/。 */
+export type LegacySearchProviderId = 'deepseek-search' | 'html' | 'none'
 
 export async function searchPrimarySources(
   parsed: { entities: DiagnosisEntity[]; claims: Array<{ text: string }> },
@@ -281,7 +282,7 @@ export async function searchPrimarySources(
   hits: SearchHit[]
   degraded: boolean
   message: string | null
-  provider: SearchProvider
+  provider: LegacySearchProviderId
 }> {
   const entityKeywords = parsed.entities
     .filter((entity) => entity.type !== 'time')
