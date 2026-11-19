@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import OsIcon from '@/components/OsIcon.vue'
-import type { ModelProfile } from '@/api/resources'
+import ImagePreview from '@/components/ImagePreview.vue'
+import { uploadImage, type ModelProfile, type UploadedFile } from '@/api/resources'
 
 const props = defineProps<{
   running: boolean
@@ -11,7 +12,7 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
-  (event: 'send', text: string): void
+  (event: 'send', text: string, attachments: UploadedFile[]): void
   (event: 'stop'): void
   (event: 'select-profile', id: string): void
 }>()
@@ -20,11 +21,18 @@ const draft = ref('')
 const textarea = ref<HTMLTextAreaElement | null>(null)
 const menuOpen = ref(false)
 const menuRoot = ref<HTMLElement | null>(null)
+const fileInput = ref<HTMLInputElement | null>(null)
+const attachments = ref<UploadedFile[]>([])
+const uploading = ref(false)
+const previewOpen = ref(false)
+const previewIndex = ref(0)
 
 const activeLabel = computed(() => {
   const active = props.profiles.find((profile) => profile.id === props.activeProfile)
   return active?.label ?? (props.model || '选择模型')
 })
+
+const previewSrc = computed(() => attachments.value[previewIndex.value]?.url ?? '')
 
 function toggleMenu() {
   menuOpen.value = !menuOpen.value
@@ -50,11 +58,52 @@ function resize() {
   el.style.height = `${Math.min(el.scrollHeight, 120)}px`
 }
 
+async function addFiles(files: File[]) {
+  const images = files.filter((file) => file.type.startsWith('image/'))
+  if (images.length === 0) return
+
+  uploading.value = true
+  try {
+    for (const file of images) {
+      attachments.value.push(await uploadImage(file))
+    }
+  } finally {
+    uploading.value = false
+  }
+}
+
+function onFileChange(event: Event) {
+  const input = event.target as HTMLInputElement
+  void addFiles(Array.from(input.files ?? []))
+  input.value = ''
+}
+
+function onPaste(event: ClipboardEvent) {
+  const files = Array.from(event.clipboardData?.files ?? []).filter((file) =>
+    file.type.startsWith('image/')
+  )
+  if (files.length === 0) return
+
+  event.preventDefault()
+  void addFiles(files)
+}
+
+function removeAttachment(index: number) {
+  attachments.value.splice(index, 1)
+}
+
+function openPreview(index: number) {
+  previewIndex.value = index
+  previewOpen.value = true
+}
+
 function submit() {
   const text = draft.value.trim()
-  if (!text || props.running) return
-  emit('send', text)
+  if ((!text && attachments.value.length === 0) || props.running || uploading.value) return
+
+  emit('send', text, [...attachments.value])
   draft.value = ''
+  attachments.value = []
   void nextTick(() => {
     resize()
     textarea.value?.focus()
@@ -86,10 +135,37 @@ function clearDraft() {
         aria-label="消息输入"
         @input="resize"
         @keydown="onKeydown"
+        @paste="onPaste"
       />
+
+      <div v-if="attachments.length > 0" class="attachments">
+        <div v-for="(item, index) in attachments" :key="item.id" class="attachment">
+          <img :src="item.url" :alt="item.name" @click="openPreview(index)" />
+          <button
+            type="button"
+            class="attachment__remove"
+            :aria-label="`移除 ${item.name}`"
+            @click="removeAttachment(index)"
+          >
+            ✕
+          </button>
+        </div>
+        <span v-if="uploading" class="attachments__hint">图片上传中…</span>
+      </div>
 
       <div class="input-bottom">
         <div class="input-bottom-left">
+          <button type="button" class="toolbar-btn" title="上传图片" @click="fileInput?.click()">
+            <OsIcon name="paperclip" :size="15" />
+          </button>
+          <input
+            ref="fileInput"
+            type="file"
+            accept="image/*"
+            multiple
+            class="file-input"
+            @change="onFileChange"
+          />
           <button
             v-if="draft.length > 0"
             type="button"
@@ -145,7 +221,7 @@ function clearDraft() {
             v-else
             type="button"
             class="send-btn"
-            :disabled="!draft.trim()"
+            :disabled="(!draft.trim() && attachments.length === 0) || uploading"
             title="发送"
             @click="submit"
           >
@@ -154,10 +230,57 @@ function clearDraft() {
         </div>
       </div>
     </div>
+
+    <ImagePreview :src="previewSrc" :open="previewOpen" @close="previewOpen = false" />
   </div>
 </template>
 
 <style scoped>
+.attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 2px 2px;
+}
+
+.attachments__hint {
+  align-self: center;
+  color: var(--os-text-4);
+  font-size: 11.5px;
+}
+
+.attachment {
+  position: relative;
+}
+
+.attachment img {
+  width: 64px;
+  height: 64px;
+  object-fit: cover;
+  border: 1px solid var(--os-border);
+  border-radius: 10px;
+  cursor: zoom-in;
+}
+
+.attachment__remove {
+  position: absolute;
+  top: -6px;
+  right: -6px;
+  width: 18px;
+  height: 18px;
+  border: none;
+  border-radius: 999px;
+  background: rgb(0 0 0 / 62%);
+  color: #fff;
+  font-size: 10px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.file-input {
+  display: none;
+}
+
 .chat-input-area {
   position: relative;
   flex-shrink: 0;

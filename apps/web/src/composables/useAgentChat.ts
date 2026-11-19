@@ -1,6 +1,6 @@
 import { computed, onScopeDispose, ref } from 'vue'
 import { streamAgentRun } from '@/api/agent'
-import { getAgentSession } from '@/api/resources'
+import { getAgentSession, type UploadedFile } from '@/api/resources'
 import type { AgentEvent, AgentStage, ChatMessage, ToolTrace } from '@/types/agent'
 
 let counter = 0
@@ -38,7 +38,11 @@ export function useAgentChat() {
 
   onScopeDispose(stopClock)
 
-  function append(role: ChatMessage['role'], text = ''): ChatMessage {
+  function append(
+    role: ChatMessage['role'],
+    text = '',
+    attachments: UploadedFile[] = []
+  ): ChatMessage {
     const message: ChatMessage = {
       id: nextId(),
       role,
@@ -47,6 +51,7 @@ export function useAgentChat() {
       reasoningSecs: null,
       blocks: [],
       parts: [],
+      ...(attachments.length > 0 ? { attachments } : {}),
       tools: [],
       error: null
     }
@@ -118,19 +123,26 @@ export function useAgentChat() {
     }
   }
 
-  async function send(text: string): Promise<void> {
+  async function send(text: string, attachments: UploadedFile[] = []): Promise<void> {
     const trimmed = text.trim()
-    if (!trimmed || running.value) return
+    if ((!trimmed && attachments.length === 0) || running.value) return
 
-    append('user', trimmed)
+    append('user', trimmed, attachments)
     const assistant = append('assistant')
     running.value = true
     stage.value = { stage: 'understanding', message: '正在理解问题' }
     startClock()
     controller = new AbortController()
 
+    const attachmentBlock =
+      attachments.length > 0
+        ? `\n\n[附件]\n${attachments
+            .map((item, index) => `${index + 1}. ${item.name}：${item.url}`)
+            .join('\n')}\n\n（图片内容暂无法直接读取，如需分析请补充文字说明。）`
+        : ''
+
     try {
-      await streamAgentRun(trimmed, {
+      await streamAgentRun(`${trimmed}${attachmentBlock}`, {
         signal: controller.signal,
         ...(sessionId.value ? { sessionId: sessionId.value } : {}),
         onEvent: (event) => applyEvent(assistant, event)

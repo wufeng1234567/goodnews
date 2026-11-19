@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import BlockRenderer from './BlockRenderer.vue'
 import ReasoningBlock from './ReasoningBlock.vue'
 import MarkdownBody from './MarkdownBody.vue'
+import ImagePreview from '@/components/ImagePreview.vue'
 import CopyButton from '@/components/CopyButton.vue'
 import type { ChatMessage, ChatMessagePart, UiBlock } from '@/types/agent'
 
@@ -11,6 +12,13 @@ const props = defineProps<{
 }>()
 
 const orderedParts = computed<ChatMessagePart[]>(() => props.message.parts ?? [])
+const previewSrc = ref('')
+const previewOpen = ref(false)
+
+function openPreview(url: string) {
+  previewSrc.value = url
+  previewOpen.value = true
+}
 
 const emit = defineEmits<{
   (event: 'action', actionId: string, block: UiBlock): void
@@ -28,6 +36,19 @@ const emit = defineEmits<{
       />
 
       <p v-if="message.role === 'user' && message.text" class="message-text">{{ message.text }}</p>
+
+      <div
+        v-if="message.role === 'user' && message.attachments?.length"
+        class="message-attachments"
+      >
+        <img
+          v-for="item in message.attachments"
+          :key="item.id"
+          :src="item.url"
+          :alt="item.name"
+          @click="openPreview(item.url)"
+        />
+      </div>
 
       <template v-else-if="message.role === 'assistant'">
         <details v-if="message.tools.length > 0" class="msg-tools">
@@ -83,6 +104,8 @@ const emit = defineEmits<{
     <div v-if="message.text" class="message-actions">
       <CopyButton :text="message.text" label="复制" />
     </div>
+
+    <ImagePreview :src="previewSrc" :open="previewOpen" @close="previewOpen = false" />
   </article>
 </template>
 
@@ -99,6 +122,23 @@ const emit = defineEmits<{
 
 .message--user {
   align-items: flex-end;
+}
+
+.message-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.message-attachments img {
+  width: 120px;
+  height: 120px;
+  object-fit: cover;
+  border: 1px solid var(--os-border);
+  border-radius: 10px;
+  cursor: zoom-in;
 }
 
 .message--assistant {

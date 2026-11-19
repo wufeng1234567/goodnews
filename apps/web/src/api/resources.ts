@@ -36,6 +36,32 @@ export function testModelConfig(): Promise<ModelTestResult> {
   return apiFetch<ModelTestResult>('/models/test', { method: 'POST', body: '{}' })
 }
 
+export type UploadedFile = {
+  id: string
+  name: string
+  mime: string
+  size: number
+  url: string
+  createdAt: string
+}
+
+export function uploadImage(file: File): Promise<UploadedFile> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => {
+      const data = typeof reader.result === 'string' ? reader.result : ''
+      apiFetch<UploadedFile>('/uploads', {
+        method: 'POST',
+        body: JSON.stringify({ name: file.name, mime: file.type, data })
+      })
+        .then(resolve)
+        .catch(reject)
+    }
+    reader.onerror = () => reject(new Error('读取图片失败'))
+    reader.readAsDataURL(file)
+  })
+}
+
 export type ModelProfile = {
   id: 'local' | 'deepseek'
   label: string

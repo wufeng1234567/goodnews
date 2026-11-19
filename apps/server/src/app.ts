@@ -21,6 +21,7 @@ import { HotService } from './services/hot/service.js'
 import { registerSecurity } from './plugins/security.js'
 import { registerErrorHandler } from './plugins/error-handler.js'
 import { healthRoutes } from './api/routes/health.js'
+import { uploadRoutes } from './api/routes/uploads.js'
 import { evaluationRoutes } from './api/routes/evaluations.js'
 import { factcheckRoutes } from './api/routes/factcheck.js'
 import { historyRoutes } from './api/routes/history.js'
@@ -133,6 +134,7 @@ export function buildApp(env: Env, deps: AppDeps = {}): FastifyInstance {
       await agentRoutes(instance, agentRuntime, db)
       await platformRoutes(instance, credentialService, platformLoginService)
       await diagnosisRoutes(instance, diagnosisService, diagnosisRepo)
+      await uploadRoutes(instance, env.DATA_DIR)
     },
     { prefix: '/api/v1' }
   )

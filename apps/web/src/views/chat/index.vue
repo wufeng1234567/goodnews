@@ -11,7 +11,8 @@ import {
   getExport,
   getModelConfig,
   getModelProfiles,
-  type ModelProfile
+  type ModelProfile,
+  type UploadedFile
 } from '@/api/resources'
 import type { UiBlock } from '@/types/agent'
 
@@ -77,8 +78,8 @@ async function scrollToBottom() {
   if (element) element.scrollTop = element.scrollHeight
 }
 
-async function handleSend(text: string) {
-  await send(text)
+async function handleSend(text: string, attachments: UploadedFile[] = []) {
+  await send(text, attachments)
   await scrollToBottom()
   window.dispatchEvent(new CustomEvent('goodnews:session-updated'))
 }
