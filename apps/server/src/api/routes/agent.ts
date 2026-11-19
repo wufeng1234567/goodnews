@@ -8,7 +8,8 @@ import type { Db } from '../../infra/db/connection.js'
 const runSchema = z.object({
   message: z.string().min(1).max(20_000),
   sessionId: z.string().optional(),
-  contentId: z.string().optional()
+  contentId: z.string().optional(),
+  imageIds: z.array(z.string()).max(6).optional()
 })
 
 const SSE_HEADERS = {

@@ -36,6 +36,8 @@ export type ToolContext = {
   contents: ContentRepository
   llm?: LlmClient
   diagnosis?: DiagnosisService
+  /** 上传文件目录，用于把图片以 data URL 传给支持视觉的模型。 */
+  dataDir?: string
   signal?: AbortSignal
   /** 工具内部进度回调，用于向前端推送「正在检索 3/7 个来源域」这类动态状态。 */
   onProgress?: (message: string) => void

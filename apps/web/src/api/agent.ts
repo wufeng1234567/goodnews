@@ -4,6 +4,8 @@ export type StreamHandlers = {
   onEvent: (event: AgentEvent) => void
   signal?: AbortSignal
   sessionId?: string
+  /** 本条消息附带的图片上传 id，供支持视觉的模型直接读取。 */
+  imageIds?: string[]
 }
 
 export async function streamAgentRun(message: string, handlers: StreamHandlers): Promise<void> {
@@ -12,7 +14,10 @@ export async function streamAgentRun(message: string, handlers: StreamHandlers):
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({
       message,
-      ...(handlers.sessionId ? { sessionId: handlers.sessionId } : {})
+      ...(handlers.sessionId ? { sessionId: handlers.sessionId } : {}),
+      ...(handlers.imageIds && handlers.imageIds.length > 0
+        ? { imageIds: handlers.imageIds }
+        : {})
     }),
     signal: handlers.signal
   })

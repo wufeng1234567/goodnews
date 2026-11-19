@@ -168,13 +168,14 @@ export function useAgentChat() {
       attachments.length > 0
         ? `${textBlocks ? `\n\n${textBlocks}` : ''}\n\n[本条消息附带的文件]\n${attachments
             .map((item, index) => `${index + 1}. ${item.name}：${item.url}`)
-            .join('\n')}${hasUnreadableImage ? '\n\n（部分图片未识别出文字，模型无法查看画面；如需分析请让用户补充说明。）' : ''}`
+            .join('\n')}${hasUnreadableImage ? '\n\n（该图片未提取到 OCR 文字。）' : ''}`
         : ''
 
     try {
       await streamAgentRun(`${trimmed}${attachmentBlock}`, {
         signal: controller.signal,
         ...(sessionId.value ? { sessionId: sessionId.value } : {}),
+        imageIds: attachments.filter((item) => item.kind === 'image').map((item) => item.id),
         onEvent: (event) => applyEvent(assistant, event)
       })
     } catch (error) {

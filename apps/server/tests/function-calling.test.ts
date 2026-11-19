@@ -176,8 +176,9 @@ describe('agent tool loop', () => {
           return
         }
         const toolResult = messages.find((message) => message.role === 'tool')
+        const toolContent = typeof toolResult?.content === 'string' ? toolResult.content : ''
         yield {
-          content: toolResult?.content.includes('deepseek-flash')
+          content: toolContent.includes('deepseek-flash')
             ? '当前模型配置已读取'
             : '未拿到配置明细'
         }

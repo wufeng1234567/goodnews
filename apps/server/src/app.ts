@@ -81,7 +81,8 @@ export function buildApp(env: Env, deps: AppDeps = {}): FastifyInstance {
     evaluations: evaluationRepo,
     contents: contentRepo,
     llm: llmClient,
-    diagnosis: diagnosisService
+    diagnosis: diagnosisService,
+    dataDir: env.DATA_DIR
   })
 
   const app = Fastify({

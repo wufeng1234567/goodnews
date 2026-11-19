@@ -4,16 +4,25 @@ import type { ApiError, DiagnosisReview, ErrorCode } from '@goodnews/contracts'
 import { ERROR_META } from '@goodnews/contracts'
 import type { Db } from '../infra/db/connection.js'
 import { TOOL_MAP, toLlmTools, type ToolContext, type ToolName, type ToolOutcome } from './tools.js'
-import type { LlmMessage, LlmToolCall, LlmToolDefinition } from '../services/llm/client.js'
+import type {
+  LlmContentPart,
+  LlmMessage,
+  LlmToolCall,
+  LlmToolDefinition
+} from '../services/llm/client.js'
 import type { AgentEvent, AgentEventSink } from './events.js'
 import { detectPlatformByUrl, extractFirstUrl } from '../collectors/url.js'
 import { getPrompt } from '../services/llm/prompts/index.js'
 import { readSessionFiles, shouldListSessionFiles } from './session-files.js'
+import { loadImageParts } from './image-parts.js'
+import { readHistory, readRecentMessages } from './message-history.js'
 
 export type RunInput = {
   sessionId?: string
   message: string
   contentId?: string
+  /** 本条消息附带的图片上传 id，用于以 data URL 传给支持视觉的模型。 */
+  imageIds?: string[]
 }
 
 export type AgentRunOptions = {
@@ -199,7 +208,6 @@ export class AgentRuntime {
         message: steps.length > 1 ? `计划执行 ${steps.length} 个步骤` : `计划调用 ${steps[0]}`
       })
 
-
       let failed = false
 
       for (const step of steps) {
@@ -217,7 +225,7 @@ export class AgentRuntime {
             ...this.ctx,
             signal: controller.signal,
             sessionId,
-            recall: (limit: number) => this.loadRecentMessages(sessionId, limit),
+            recall: (limit: number) => readRecentMessages(this.db, sessionId, limit),
             listFiles: (limit: number) => readSessionFiles(this.db, sessionId, limit),
             isSessionFilesRequest: shouldListSessionFiles(input.message)
           }),
@@ -302,7 +310,12 @@ export class AgentRuntime {
     if (!llm?.hasApiKey()) return { mode: 'fallback', text: '' }
 
     const tools = toLlmTools()
-    const messages = this.buildMessages(sessionId, input.message)
+    const vision = (await llm.supportsVision?.()) ?? false
+    const messages = this.buildMessages(
+      sessionId,
+      input.message,
+      vision ? input.imageIds : undefined
+    )
     let executed = 0
     let lastText = ''
 
@@ -403,7 +416,7 @@ export class AgentRuntime {
           ...this.ctx,
           signal,
           sessionId,
-          recall: (limit: number) => this.loadRecentMessages(sessionId, limit),
+          recall: (limit: number) => readRecentMessages(this.db, sessionId, limit),
           listFiles: (limit: number) => readSessionFiles(this.db, sessionId, limit),
           isSessionFilesRequest: shouldListSessionFiles(userMessage),
           onProgress: (message: string) =>
@@ -621,39 +634,20 @@ export class AgentRuntime {
     return id
   }
 
-  /** 同一会话的历史消息，按「system + 历史 + 本轮」拼接。 */
-  private buildMessages(sessionId: string, message: string): LlmMessage[] {
-    const history = this.loadHistory(sessionId)
+  /** 同一会话的历史消息，按「system + 历史 + 本轮」拼接；视觉可用时把图片附在本轮。 */
+  private buildMessages(sessionId: string, message: string, imageIds?: string[]): LlmMessage[] {
+    const history = readHistory(this.db, sessionId)
     const last = history[history.length - 1]
-    const tail: LlmMessage[] =
-      last && last.role === 'user' ? [] : [{ role: 'user', content: message }]
+    const images = loadImageParts(this.ctx.dataDir, imageIds ?? [])
+    const content: string | LlmContentPart[] =
+      images.length > 0 ? [{ type: 'text', text: message }, ...images] : message
 
-    return [{ role: 'system', content: SYSTEM_PROMPT }, ...history, ...tail]
-  }
-
-  private loadHistory(sessionId: string, limit = 20): LlmMessage[] {
-    return this.loadRecentMessages(sessionId, limit).map((row) => ({
-      role: row.role === 'assistant' ? 'assistant' : 'user',
-      content: row.content.slice(0, 2_000)
-    }))
-  }
-
-  private loadRecentMessages(
-    sessionId: string,
-    limit: number
-  ): Array<{ role: string; content: string; createdAt: string }> {
-    try {
-      const rows = this.db
-        .prepare(
-          `SELECT role, content, created_at AS createdAt FROM agent_messages
-           WHERE session_id = ? ORDER BY rowid DESC LIMIT ?`
-        )
-        .all(sessionId, limit) as Array<{ role: string; content: string; createdAt: string }>
-
-      return rows.reverse()
-    } catch {
-      return []
+    if (last && last.role === 'user') {
+      if (typeof content !== 'string') history[history.length - 1] = { role: 'user', content }
+      return [{ role: 'system', content: SYSTEM_PROMPT }, ...history]
     }
+
+    return [{ role: 'system', content: SYSTEM_PROMPT }, ...history, { role: 'user', content }]
   }
 
   private saveMessage(sessionId: string, role: 'user' | 'assistant', content: string): void {

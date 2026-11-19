@@ -15,9 +15,13 @@ export type LlmToolCall = {
   arguments: string
 }
 
+export type LlmContentPart =
+  | { type: 'text'; text: string }
+  | { type: 'image_url'; imageUrl: string }
+
 export type LlmMessage = {
   role: 'system' | 'user' | 'assistant' | 'tool'
-  content: string
+  content: string | LlmContentPart[]
   toolCalls?: LlmToolCall[]
   toolCallId?: string
 }
@@ -49,12 +53,26 @@ function asString(value: unknown): string | undefined {
   return typeof value === 'string' ? value : undefined
 }
 
-function toApiMessages(messages: LlmMessage[]): Array<Record<string, unknown>> {
+export function toApiContent(
+  content: string | LlmContentPart[]
+): string | Array<Record<string, unknown>> {
+  if (typeof content === 'string') return content
+  return content.map((part) =>
+    part.type === 'text'
+      ? { type: 'text', text: part.text }
+      : { type: 'image_url', image_url: { url: part.imageUrl } }
+  )
+}
+
+export function toApiMessages(messages: LlmMessage[]): Array<Record<string, unknown>> {
   return messages.map((message) => {
     if (message.role === 'assistant' && message.toolCalls && message.toolCalls.length > 0) {
       return {
         role: 'assistant',
-        content: message.content || null,
+        content:
+          typeof message.content === 'string'
+            ? message.content || null
+            : toApiContent(message.content),
         tool_calls: message.toolCalls.map((call) => ({
           id: call.id,
           type: 'function',
@@ -63,9 +81,13 @@ function toApiMessages(messages: LlmMessage[]): Array<Record<string, unknown>> {
       }
     }
     if (message.role === 'tool') {
-      return { role: 'tool', tool_call_id: message.toolCallId ?? '', content: message.content }
+      return {
+        role: 'tool',
+        tool_call_id: message.toolCallId ?? '',
+        content: typeof message.content === 'string' ? message.content : ''
+      }
     }
-    return { role: message.role, content: message.content }
+    return { role: message.role, content: toApiContent(message.content) }
   })
 }
 
@@ -83,6 +105,41 @@ export class LlmClient {
 
   modelName(): string {
     return this.config.resolve().model
+  }
+
+  private visionCache: { value: boolean; at: number } | null = null
+
+  /**
+   * 探测当前模型是否支持图片输入。
+   * 读 OpenAI 兼容 `/models` 的 `input_modalities`；不支持或查询失败时返回 false。
+   */
+  async supportsVision(): Promise<boolean> {
+    if (this.visionCache && Date.now() - this.visionCache.at < 300_000) {
+      return this.visionCache.value
+    }
+
+    const cfg = this.config.resolve()
+    if (!cfg.baseUrl || !cfg.apiKey) return false
+
+    let value = false
+    try {
+      const response = await fetch(`${cfg.baseUrl}/models`, {
+        headers: { authorization: `Bearer ${cfg.apiKey}` },
+        signal: AbortSignal.timeout(5_000)
+      })
+      if (response.ok) {
+        const payload = (await response.json()) as {
+          data?: Array<{ id?: string; input_modalities?: string[] }>
+        }
+        const model = payload.data?.find((item) => item.id === cfg.model)
+        value = Array.isArray(model?.input_modalities) && model.input_modalities.includes('image')
+      }
+    } catch {
+      value = false
+    }
+
+    this.visionCache = { value, at: Date.now() }
+    return value
   }
 
   /** 非流式调用：收集完整正文，用于结构化抽取与诊断卡文案。 */
