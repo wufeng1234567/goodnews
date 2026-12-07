@@ -82,7 +82,11 @@ onBeforeUnmount(() => {
 
       <div class="os-workspace">
         <main class="os-content" :class="{ 'is-flush': isFlush }">
-          <RouterView />
+          <RouterView v-slot="{ Component }">
+            <KeepAlive>
+              <component :is="Component" />
+            </KeepAlive>
+          </RouterView>
         </main>
         <SourceReaderDrawer />
         <ItemInspectDrawer />

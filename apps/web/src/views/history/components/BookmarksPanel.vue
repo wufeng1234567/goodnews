@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onActivated, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import {
   BOOKMARK_TAGS,
@@ -11,6 +11,7 @@ import {
 } from '@/api/bookmarks'
 import EmptyState from '@/components/EmptyState.vue'
 import { useBookmarks } from '@/composables/useBookmarks'
+import { useDelayedLoading } from '@/composables/useDelayedLoading'
 import { openDeepDive } from '@/composables/useDeepDive'
 import { useItemInspector } from '@/composables/useItemInspector'
 
@@ -20,42 +21,46 @@ const { openInspect, isInspectingUrl } = useItemInspector()
 
 const items = ref<BookmarkView[]>([])
 const loading = ref(false)
+const hasLoaded = ref(false)
+const showSkeleton = useDelayedLoading(loading, 180)
 const error = ref<string | null>(null)
 const activeTag = ref<'全部' | BookmarkTag>('全部')
 const keyword = ref('')
 const editingNoteId = ref<string | null>(null)
 const noteDraft = ref('')
 
-let searchTimer: ReturnType<typeof setTimeout> | null = null
+// 子标签与关键词改为本地内存即时筛选，避免每次点击「羊毛/避坑/工具」重新请求并触发骨架屏闪烁
+const filtered = computed(() => {
+  const q = keyword.value.trim().toLowerCase()
+  const terms = q ? q.split(/\s+/).filter(Boolean) : []
+  return items.value.filter((item) => {
+    if (activeTag.value !== '全部' && item.tag !== activeTag.value) return false
+    if (terms.length === 0) return true
+    const hay = `${item.title} ${item.summary} ${item.sourceName} ${item.note} ${item.tag}`.toLowerCase()
+    return terms.every((t) => hay.includes(t))
+  })
+})
 
-async function load() {
-  loading.value = true
+async function load(silent = false) {
+  if (!silent) loading.value = true
   error.value = null
   try {
-    const res = await listBookmarks({
-      ...(activeTag.value !== '全部' ? { tag: activeTag.value } : {}),
-      ...(keyword.value.trim() ? { q: keyword.value.trim() } : {})
-    })
+    const res = await listBookmarks({ limit: 300 })
     items.value = res.items
+    hasLoaded.value = true
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : '加载收藏夹失败'
   } finally {
-    loading.value = false
+    if (!silent) loading.value = false
   }
 }
 
-watch(activeTag, () => void load())
-watch(keyword, () => {
-  if (searchTimer) clearTimeout(searchTimer)
-  searchTimer = setTimeout(() => void load(), 260)
-})
-
-onBeforeUnmount(() => {
-  if (searchTimer) clearTimeout(searchTimer)
-})
-
 onMounted(() => {
-  void load()
+  void load(false)
+})
+
+onActivated(() => {
+  if (hasLoaded.value) void load(true)
 })
 
 function formatTime(iso: string): string {
@@ -150,18 +155,22 @@ function inspectSaved(item: BookmarkView) {
 
     <p v-if="error" class="bm__err">{{ error }}</p>
 
-    <ul v-if="loading && items.length === 0" class="bm__sks" aria-hidden="true">
+    <ul v-if="showSkeleton && !hasLoaded" class="bm__sks" aria-hidden="true">
       <li v-for="n in 4" :key="n" class="bm__sk" />
     </ul>
 
     <EmptyState
-      v-else-if="items.length === 0"
-      title="还没有收藏条目"
-      description="在信息采集页任意结果点击「收藏」，干货、教程与避坑线索会自动按标签归档到这里。"
+      v-else-if="hasLoaded && filtered.length === 0"
+      :title="activeTag === '全部' && !keyword.trim() ? '还没有收藏条目' : '当前筛选下暂无收藏'"
+      :description="
+        activeTag === '全部' && !keyword.trim()
+          ? '在信息采集页任意结果点击「收藏」，干货、教程与避坑线索会自动按标签归档到这里。'
+          : '切换其他分类标签或清空关键词即可查看全部收藏。'
+      "
     />
 
-    <ul v-else class="bm__list">
-      <li v-for="item in items" :key="item.id" class="bm__row">
+    <ul v-else-if="filtered.length > 0" class="bm__list">
+      <li v-for="item in filtered" :key="item.id" class="bm__row">
         <div class="bm__main">
           <div class="bm__top">
             <select

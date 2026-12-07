@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onActivated, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import {
   deleteKeywordSearch,
@@ -27,6 +27,7 @@ const router = useRouter()
 const filterKind = ref<'all' | 'search' | 'digest'>('all')
 const keyword = ref('')
 const loading = ref(false)
+const hasLoaded = ref(false)
 const error = ref<string | null>(null)
 const searches = ref<KeywordSearchHistoryEntry[]>([])
 const digests = ref<XBloggerDigestHistoryEntry[]>([])
@@ -73,8 +74,8 @@ function formatTime(iso: string): string {
   return `${d.getMonth() + 1}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
 }
 
-async function load() {
-  loading.value = true
+async function load(silent = false) {
+  if (!silent) loading.value = true
   error.value = null
   try {
     const [sRes, dRes] = await Promise.all([
@@ -83,10 +84,11 @@ async function load() {
     ])
     searches.value = sRes.items
     digests.value = dRes.items
+    hasLoaded.value = true
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : '加载检索与汇总记录失败'
   } finally {
-    loading.value = false
+    if (!silent) loading.value = false
   }
 }
 
@@ -133,7 +135,11 @@ function deepDiveUrl(title: string, summary: string, url: string) {
 }
 
 onMounted(() => {
-  void load()
+  void load(false)
+})
+
+onActivated(() => {
+  if (hasLoaded.value) void load(true)
 })
 </script>
 
@@ -157,7 +163,7 @@ onMounted(() => {
     <p v-if="error" class="ch__err">{{ error }}</p>
 
     <EmptyState
-      v-if="!loading && combined.length === 0"
+      v-if="hasLoaded && !loading && combined.length === 0"
       title="还没有搜索与汇总记录"
       description="在信息采集页运行「全网搜」或「AI 汇总」后，历史结论会自动保存在这里。"
     />

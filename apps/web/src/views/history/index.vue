@@ -64,10 +64,12 @@ watch(tab, (val) => {
       </button>
     </nav>
 
-    <BookmarksPanel v-if="tab === 'bookmarks'" />
-    <InspectHistoryPanel v-else-if="tab === 'diagnoses'" />
-    <CollectHistoryPanel v-else-if="tab === 'collect'" />
-    <EvaluationHistoryPanel v-else />
+    <KeepAlive>
+      <BookmarksPanel v-if="tab === 'bookmarks'" />
+      <InspectHistoryPanel v-else-if="tab === 'diagnoses'" />
+      <CollectHistoryPanel v-else-if="tab === 'collect'" />
+      <EvaluationHistoryPanel v-else />
+    </KeepAlive>
   </section>
 </template>
 

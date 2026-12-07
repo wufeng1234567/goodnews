@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
+import { useDelayedLoading } from '@/composables/useDelayedLoading'
 import { useModelConfig } from './composables/useModelConfig'
 import PlatformAuthCard from './components/PlatformAuthCard.vue'
 import XSearchApiCard from './components/XSearchApiCard.vue'
@@ -23,6 +24,7 @@ const {
 } = useModelConfig()
 
 const manualModel = ref(false)
+const showLoading = useDelayedLoading(loading, 180)
 
 const form = reactive({
   provider: 'openai-compatible' as ModelConfigPublic['provider'],
@@ -98,7 +100,7 @@ onMounted(async () => {
   <section class="settings">
     <p class="settings__intro">配置保存在本机数据库，密钥加密存储，接口仅返回掩码。</p>
 
-    <div v-if="loading" class="settings__card">读取中…</div>
+    <div v-if="showLoading && !config" class="settings__card">读取中…</div>
 
     <form v-else class="settings__card" @submit.prevent="submit">
       <div class="settings__row">

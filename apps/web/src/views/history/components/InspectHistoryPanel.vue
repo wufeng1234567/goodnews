@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onActivated, onMounted, ref } from 'vue'
 import {
   deleteInspection,
   INSPECT_VERDICT_LABELS,
@@ -8,6 +8,7 @@ import {
   type ItemInspectionView
 } from '@/api/inspect'
 import EmptyState from '@/components/EmptyState.vue'
+import { useDelayedLoading } from '@/composables/useDelayedLoading'
 import { useItemInspector } from '@/composables/useItemInspector'
 
 const VERDICT_FILTERS: Array<{ value: 'all' | InspectVerdict; label: string }> = [
@@ -32,6 +33,8 @@ const VERDICT_CLASS: Record<InspectVerdict, string> = {
 const { openSavedInspection, isInspectingUrl } = useItemInspector()
 const items = ref<ItemInspectionView[]>([])
 const loading = ref(false)
+const hasLoaded = ref(false)
+const showSkeleton = useDelayedLoading(loading, 180)
 const error = ref<string | null>(null)
 const keyword = ref('')
 const activeVerdict = ref<'all' | InspectVerdict>('all')
@@ -63,16 +66,25 @@ async function removeItem(item: ItemInspectionView) {
   }
 }
 
-onMounted(async () => {
-  loading.value = true
+async function load(silent = false) {
+  if (!silent) loading.value = true
   error.value = null
   try {
     items.value = (await listInspections(80)).items
+    hasLoaded.value = true
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : '加载鉴定记录失败'
   } finally {
-    loading.value = false
+    if (!silent) loading.value = false
   }
+}
+
+onMounted(() => {
+  void load(false)
+})
+
+onActivated(() => {
+  if (hasLoaded.value) void load(true)
 })
 </script>
 
@@ -96,17 +108,17 @@ onMounted(async () => {
 
     <p v-if="error" class="ih__err">{{ error }}</p>
 
-    <ul v-if="loading && items.length === 0" class="ih__sks" aria-hidden="true">
+    <ul v-if="showSkeleton && !hasLoaded" class="ih__sks" aria-hidden="true">
       <li v-for="n in 4" :key="n" class="ih__sk" />
     </ul>
 
     <EmptyState
-      v-else-if="filtered.length === 0"
+      v-else-if="hasLoaded && filtered.length === 0"
       title="还没有 AI 鉴定记录"
       description="在信息采集页任意条目点击「鉴定」，原文条款、实操步骤与社区避坑会自动沉淀到这里。"
     />
 
-    <ul v-else class="ih__list">
+    <ul v-else-if="filtered.length > 0" class="ih__list">
       <li
         v-for="item in filtered"
         :key="item.id"

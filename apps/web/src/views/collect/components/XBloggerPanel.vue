@@ -3,6 +3,7 @@ import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { formatExactTime } from '@/api/intel'
 import ContextMenu, { type ContextMenuItem } from '@/components/ContextMenu.vue'
 import { useBookmarks } from '@/composables/useBookmarks'
+import { useDelayedLoading } from '@/composables/useDelayedLoading'
 import { useItemInspector } from '@/composables/useItemInspector'
 import type {
   XBloggerDigestHistoryEntry,
@@ -71,6 +72,7 @@ if (sharedAuth) {
 }
 
 const { ensureLoaded: ensureBookmarksLoaded, isBookmarked, toggleBookmark } = useBookmarks()
+const showPostsSkeleton = useDelayedLoading(loadingPosts, 180)
 const { openInspect, isInspectingUrl } = useItemInspector()
 const showManager = ref(false)
 const showHistory = ref(false)
@@ -453,11 +455,11 @@ onBeforeUnmount(() => {
       </template>
     </article>
 
-    <ul v-if="loadingPosts || (capturing && filteredPosts.length === 0)" class="xb-skeletons" aria-busy="true">
+    <ul v-if="(showPostsSkeleton || capturing) && filteredPosts.length === 0" class="xb-skeletons" aria-busy="true">
       <li v-for="n in 5" :key="n" class="xb-sk-card" />
     </ul>
 
-    <p v-else-if="filteredPosts.length === 0" class="xb-empty">
+    <p v-else-if="!loadingPosts && filteredPosts.length === 0" class="xb-empty">
       暂无匹配的博主推文，点击上方「开始抓取」或打开「博主名单」添加关注博主。
     </p>
 

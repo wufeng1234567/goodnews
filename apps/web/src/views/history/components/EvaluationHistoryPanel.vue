@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { computed, onMounted } from 'vue'
+import { computed, onActivated, onMounted } from 'vue'
 import EmptyState from '@/components/EmptyState.vue'
 import { useHistory } from '../composables/useHistory'
 
-const { items, total, loading, error, platform, keyword, detail, load, openDetail, closeDetail } =
+const { items, total, loading, hasLoaded, error, platform, keyword, detail, load, openDetail, closeDetail } =
   useHistory()
 
 const FACT_LABEL: Record<string, string> = {
@@ -27,7 +27,13 @@ const dimensionRows = computed<DimensionRow[]>(() => {
   return Array.isArray(raw) ? (raw as DimensionRow[]) : []
 })
 
-onMounted(load)
+onMounted(() => {
+  void load()
+})
+
+onActivated(() => {
+  if (hasLoaded.value) void load({ silent: true })
+})
 </script>
 
 <template>
@@ -35,26 +41,26 @@ onMounted(load)
     <div class="eh__bar">
       <p class="eh__count">共 {{ total }} 条</p>
       <div class="eh__filters">
-        <select v-model="platform" aria-label="平台筛选" @change="load">
+        <select v-model="platform" aria-label="平台筛选" @change="void load({ silent: hasLoaded })">
           <option value="">全部平台</option>
           <option value="bilibili">Bilibili</option>
           <option value="douyin">抖音</option>
           <option value="xiaohongshu">小红书</option>
         </select>
-        <input v-model="keyword" placeholder="关键词" aria-label="关键词筛选" @keyup.enter="load" />
-        <button type="button" @click="load">筛选</button>
+        <input v-model="keyword" placeholder="关键词" aria-label="关键词筛选" @keyup.enter="void load({ silent: hasLoaded })" />
+        <button type="button" @click="void load({ silent: hasLoaded })">筛选</button>
       </div>
     </div>
 
     <p v-if="error" class="eh__error">{{ error }}</p>
 
     <EmptyState
-      v-if="!loading && items.length === 0"
+      v-if="hasLoaded && !loading && items.length === 0"
       title="还没有评价记录"
       description="在智能对话里评价内容或到信息采集页抓取评论后，记录会出现在这里。"
     />
 
-    <div v-else class="eh__table-wrap">
+    <div v-else-if="items.length > 0" class="eh__table-wrap">
       <table class="eh__table">
         <thead>
           <tr>

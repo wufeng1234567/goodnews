@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { useDelayedLoading } from '@/composables/useDelayedLoading'
 import { useXAccounts } from '@/composables/useXAccounts'
 import type { XAccountRole, XAccountView } from '@/api/x-accounts'
 import XAutoAuthForm from './XAutoAuthForm.vue'
@@ -33,6 +34,7 @@ const {
 } = useXAccounts()
 
 const showAddForm = ref(false)
+const showSkeleton = useDelayedLoading(loading, 180)
 const addDraft = reactive<{ label: string; role: XAccountRole; email: string; cookie: string }>({
   label: '',
   role: 'worker',
@@ -268,7 +270,7 @@ onBeforeUnmount(() => {
 
     <p v-if="error" class="xm-err">{{ error }}</p>
     <p v-if="notice" class="xm-ok">{{ notice }}</p>
-    <ul v-if="loading && accounts.length === 0" class="xm-skeletons" aria-busy="true">
+    <ul v-if="showSkeleton && accounts.length === 0" class="xm-skeletons" aria-busy="true">
       <li v-for="n in 2" :key="n" class="xm-sk-card" />
     </ul>
 

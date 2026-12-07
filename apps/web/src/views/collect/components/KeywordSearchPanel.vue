@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { addXBloggers, listXBloggers } from '@/api/x-bloggers'
 import ContextMenu, { type ContextMenuItem } from '@/components/ContextMenu.vue'
 import PasteReviewInsightModal from '@/components/PasteReviewInsightModal.vue'
+import { useDelayedLoading } from '@/composables/useDelayedLoading'
 import { confirmAction } from '@/composables/useDialog'
 import { detectSocialPlatform, SOCIAL_PLATFORM_LABELS } from '../composables/detect-social-link'
 import { useCollect } from '../composables/useCollect'
@@ -213,14 +214,16 @@ const visibleChannelTabs = computed(() => {
   return SEARCH_CHANNEL_META.filter((c) => allowed.has(c.id))
 })
 
+const showHistorySkeleton = useDelayedLoading(loadingHistoryDetail, 180)
+
 const showSummarySkeleton = computed(
   () =>
-    loadingHistoryDetail.value ||
+    showHistorySkeleton.value ||
     (searching.value && !report.value && (stage.value === 'planning' || stage.value === 'synthesizing'))
 )
 
 const showListSkeleton = computed(() => {
-  if (loadingHistoryDetail.value) return true
+  if (showHistorySkeleton.value) return true
   if (!searching.value || displayItems.value.length > 0) return false
   if (stage.value === 'planning') return true
   if (channelFilter.value === 'all') return true

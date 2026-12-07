@@ -3,6 +3,7 @@ import { computed, onMounted } from 'vue'
 import { formatExactTime } from '@/api/intel'
 import type { StoredDocument } from '@/api/resources'
 import { useBookmarks } from '@/composables/useBookmarks'
+import { useDelayedLoading } from '@/composables/useDelayedLoading'
 import { useItemInspector } from '@/composables/useItemInspector'
 import { useSourceReader } from '@/composables/useSourceReader'
 import { useSources } from '../composables/useSources'
@@ -25,6 +26,7 @@ const {
 } = useSources()
 
 const { ensureLoaded: ensureBookmarksLoaded, isBookmarked, toggleBookmark } = useBookmarks()
+const showSkeleton = useDelayedLoading(loading, 180)
 const { openInspect, isInspectingUrl } = useItemInspector()
 const { openReader, isReadingUrl } = useSourceReader()
 
@@ -135,11 +137,11 @@ onMounted(() => {
     <p v-if="notice" class="df-notice">{{ notice }}</p>
     <p v-if="error" class="df-error">{{ error }}</p>
 
-    <ul v-if="loading && documents.length === 0" class="df-skeletons" aria-hidden="true">
+    <ul v-if="showSkeleton && documents.length === 0" class="df-skeletons" aria-hidden="true">
       <li v-for="n in 4" :key="n" class="df-skeleton" />
     </ul>
 
-    <p v-else-if="documents.length === 0" class="df-empty">
+    <p v-else-if="!loading && documents.length === 0" class="df-empty">
       还没有采集到国内订阅文章，确认信源后点击右上角「全部采集」。
     </p>
 

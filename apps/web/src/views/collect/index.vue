@@ -222,9 +222,11 @@ onMounted(() => {
 
     <DailyBriefBar />
 
-    <KeywordSearchPanel v-if="tab === 'search'" :focus-link-hint="preferLinkHint" />
-    <UnifiedFeedPanel v-else-if="tab === 'feed'" v-model:region="feedRegion" />
-    <XBloggerPanel v-else />
+    <KeepAlive>
+      <KeywordSearchPanel v-if="tab === 'search'" :focus-link-hint="preferLinkHint" />
+      <UnifiedFeedPanel v-else-if="tab === 'feed'" v-model:region="feedRegion" />
+      <XBloggerPanel v-else />
+    </KeepAlive>
   </section>
 </template>
 

@@ -12,35 +12,37 @@ const emit = defineEmits<{
 </script>
 
 <template>
-  <GlobalHotPanel v-if="region === 'overseas'">
-    <template #region-switch>
-      <div class="uf-seg" role="tablist" aria-label="订阅区域">
-        <button
-          type="button"
-          class="is-active"
-          @click="emit('update:region', 'overseas')"
-        >
-          海外
-        </button>
-        <button type="button" @click="emit('update:region', 'domestic')">国内</button>
-      </div>
-    </template>
-  </GlobalHotPanel>
+  <KeepAlive>
+    <GlobalHotPanel v-if="region === 'overseas'">
+      <template #region-switch>
+        <div class="uf-seg" role="tablist" aria-label="订阅区域">
+          <button
+            type="button"
+            class="is-active"
+            @click="emit('update:region', 'overseas')"
+          >
+            海外
+          </button>
+          <button type="button" @click="emit('update:region', 'domestic')">国内</button>
+        </div>
+      </template>
+    </GlobalHotPanel>
 
-  <DomesticFeedPanel v-else>
-    <template #region-switch>
-      <div class="uf-seg" role="tablist" aria-label="订阅区域">
-        <button type="button" @click="emit('update:region', 'overseas')">海外</button>
-        <button
-          type="button"
-          class="is-active"
-          @click="emit('update:region', 'domestic')"
-        >
-          国内
-        </button>
-      </div>
-    </template>
-  </DomesticFeedPanel>
+    <DomesticFeedPanel v-else>
+      <template #region-switch>
+        <div class="uf-seg" role="tablist" aria-label="订阅区域">
+          <button type="button" @click="emit('update:region', 'overseas')">海外</button>
+          <button
+            type="button"
+            class="is-active"
+            @click="emit('update:region', 'domestic')"
+          >
+            国内
+          </button>
+        </div>
+      </template>
+    </DomesticFeedPanel>
+  </KeepAlive>
 </template>
 
 <style scoped>

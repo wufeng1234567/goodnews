@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { formatExactTime } from '@/api/intel'
 import { addXBloggers, listXBloggers } from '@/api/x-bloggers'
 import { useBookmarks } from '@/composables/useBookmarks'
+import { useDelayedLoading } from '@/composables/useDelayedLoading'
 import { useItemInspector } from '@/composables/useItemInspector'
 import { useSourceReader } from '@/composables/useSourceReader'
 import { itemIdentity, useGlobalHot } from '../composables/useGlobalHot'
@@ -75,6 +76,7 @@ const SORT_OPTIONS: Array<{ value: 'score' | 'latest' | 'heat'; label: string }>
 ]
 
 const { ensureLoaded: ensureBookmarksLoaded, isBookmarked, toggleBookmark } = useBookmarks()
+const showSkeleton = useDelayedLoading(loading, 180)
 const { openInspect, isInspectingUrl } = useItemInspector()
 const { openReader, isReadingUrl } = useSourceReader()
 const filterOpen = ref(false)
@@ -369,11 +371,11 @@ onBeforeUnmount(() => {
     </ul>
     <p v-if="error" class="gh-error">{{ error }}</p>
 
-    <ul v-if="loading && items.length === 0" class="gh-skeletons" aria-hidden="true">
+    <ul v-if="showSkeleton && items.length === 0" class="gh-skeletons" aria-hidden="true">
       <li v-for="n in 4" :key="n" class="gh-skeleton" />
     </ul>
 
-    <p v-else-if="items.length === 0 && !refreshing" class="gh-empty">
+    <p v-else-if="!loading && items.length === 0 && !refreshing" class="gh-empty">
       {{
         showDropped
           ? '当前筛选条件下没有被过滤的条目。'
