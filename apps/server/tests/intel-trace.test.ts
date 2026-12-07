@@ -12,8 +12,17 @@ import {
   inferAuthorFromUrl
 } from '../src/services/intel/author-history.js'
 import { IntelMemoryStore } from '../src/services/intel/memory-store.js'
+import {
+  buildReputationLookupFromDb,
+  extractTrackableDomain,
+  querySourceReputation
+} from '../src/services/intel/reputation.js'
 import { attachLinkedSources } from '../src/services/intel/source-reader-links.js'
-import { classifyEvidenceStance, traceSourceUrl } from '../src/services/intel/trace-engine.js'
+import {
+  classifyEvidenceStance,
+  isOfficialHelpOrDocsUrl,
+  traceSourceUrl
+} from '../src/services/intel/trace-engine.js'
 import { IntelTraceStore } from '../src/services/intel/trace-store.js'
 import { parseFxEmbedTweetDetail } from '../src/services/x-public/fxembed-detail.js'
 
@@ -390,9 +399,12 @@ describe('Intel nested tracing, author history, and persistent trace edges', () 
     db.close()
   })
 
-  it('exposes /api/v1/intel/trace-edges and diagnostics traceEdges count via Fastify app', async () => {
+  it('exposes /api/v1/intel/trace-edges, /api/v1/intel/reputation, and diagnostics traceEdges count via Fastify app', async () => {
     const dir = makeTempDir()
-    const app = buildApp(makeTestEnv(dir))
+    const db = openDatabase(':memory:')
+    runMigrations(db)
+    const traceStore = new IntelTraceStore(db)
+    const app = buildApp(makeTestEnv(dir), { db })
     await app.ready()
 
     const edgesRes = await app.inject({
@@ -411,6 +423,493 @@ describe('Intel nested tracing, author history, and persistent trace edges', () 
     expect(diagRes.statusCode).toBe(200)
     expect(typeof diagRes.json().counts.traceEdges).toBe('number')
 
+    const emptyRepRes = await app.inject({
+      method: 'GET',
+      url: '/api/v1/intel/reputation?tier=caution&limit=10',
+      headers: { host: '127.0.0.1:18619' }
+    })
+    expect(emptyRepRes.statusCode).toBe(200)
+    expect(emptyRepRes.json()).toEqual({
+      items: [],
+      summary: { totalTracked: 0, cautionCount: 0, trustedCount: 0 }
+    })
+
+    // 写入证据边后通过 HTTP 接口验证 author / domain / tier 筛选
+    traceStore.upsertEdges([
+      {
+        sessionId: 'http_s1',
+        rootUrl: 'https://x.com/route_shill/status/1',
+        parentUrl: 'https://x.com/route_shill/status/1',
+        childUrl: 'https://x.com/victim/status/2',
+        relation: 'comment_branch',
+        stance: 'contradicts',
+        author: 'route_shill',
+        note: 'HTTP 路由测试翻车警告'
+      },
+      {
+        sessionId: 'http_s2',
+        rootUrl: 'https://spam-route.example/post-1',
+        parentUrl: 'https://spam-route.example/post-1',
+        childUrl: 'https://x.com/victim/status/3',
+        relation: 'comment_branch',
+        stance: 'contradicts',
+        author: null,
+        note: '垃圾站扣费风险'
+      }
+    ])
+
+    const repByAuthor = await app.inject({
+      method: 'GET',
+      url: '/api/v1/intel/reputation?author=@route_shill&tier=caution&limit=5',
+      headers: { host: '127.0.0.1:18619' }
+    })
+    expect(repByAuthor.statusCode).toBe(200)
+    expect(repByAuthor.json().items).toHaveLength(1)
+    expect(repByAuthor.json().items[0]).toMatchObject({
+      key: 'author:route_shill',
+      tier: 'caution',
+      latestWarning: 'HTTP 路由测试翻车警告'
+    })
+    expect(repByAuthor.json().summary).toMatchObject({
+      totalTracked: 2,
+      cautionCount: 2,
+      trustedCount: 0
+    })
+
+    const repByDomain = await app.inject({
+      method: 'GET',
+      url: '/api/v1/intel/reputation?domain=spam-route.example',
+      headers: { host: '127.0.0.1:18619' }
+    })
+    expect(repByDomain.statusCode).toBe(200)
+    expect(repByDomain.json().items.map((i: { key: string }) => i.key)).toEqual([
+      'domain:spam-route.example'
+    ])
+
     await app.close()
+  })
+
+  it('neutralizes official help/docs policy terms while preserving explicit debunks and normal contradictions', async () => {
+    expect(isOfficialHelpOrDocsUrl('https://support.google.com/googleplay/answer/6319938')).toBe(true)
+    expect(isOfficialHelpOrDocsUrl('https://support.apple.com/en-us/118223')).toBe(true)
+    expect(isOfficialHelpOrDocsUrl('https://support.github.com/request')).toBe(true)
+    expect(isOfficialHelpOrDocsUrl('https://support.microsoft.com/en-us/account')).toBe(true)
+    expect(isOfficialHelpOrDocsUrl('https://help.openai.com/en/articles/12345')).toBe(true)
+    expect(isOfficialHelpOrDocsUrl('https://docs.anthropic.com/en/docs/welcome')).toBe(true)
+    expect(isOfficialHelpOrDocsUrl('https://developer.mozilla.org/en-US/docs/Web/API')).toBe(true)
+    expect(isOfficialHelpOrDocsUrl('https://developers.cloudflare.com/workers/')).toBe(true)
+    expect(isOfficialHelpOrDocsUrl('https://learn.microsoft.com/en-us/azure/')).toBe(true)
+    expect(isOfficialHelpOrDocsUrl('https://doc.rust-lang.org/book/')).toBe(true)
+    expect(isOfficialHelpOrDocsUrl('https://platform.openai.com/docs/overview')).toBe(true)
+    expect(isOfficialHelpOrDocsUrl('https://roadmap.sh/rust')).toBe(true)
+
+    expect(isOfficialHelpOrDocsUrl('https://x.com/victim/status/100')).toBe(false)
+    expect(isOfficialHelpOrDocsUrl('https://github.com/demo/proof/issues/7')).toBe(false)
+    expect(isOfficialHelpOrDocsUrl('https://scam-blog.example/refund')).toBe(false)
+    expect(isOfficialHelpOrDocsUrl(null)).toBe(false)
+
+    // 官方帮助页包含中性政策词（charged/refund/error/failed/suspended/banned/not working）应判为 context
+    const helpRes = classifyEvidenceStance(
+      'Learn about Google Play refunds: if you were charged for an order, payment failed, or your account was suspended or banned and not working, review this error policy.',
+      'refund',
+      'https://support.google.com/googleplay/answer/6319938'
+    )
+    expect(helpRes).toEqual({
+      stance: 'context',
+      reason: '官方帮助/文档说明（中立参考）'
+    })
+
+    // 官方文档明确声明废弃/辟谣/欺诈/停服时仍判为 contradicts
+    expect(
+      classifyEvidenceStance(
+        'Notice: this legacy endpoint is deprecated and will stop responding.',
+        null,
+        'https://platform.openai.com/docs/deprecations'
+      ).stance
+    ).toBe('contradicts')
+    expect(
+      classifyEvidenceStance(
+        '官方辟谣：此类低价代充属于 scam 骗局，切勿轻信。',
+        null,
+        'https://support.google.com/googleplay/answer/9999999'
+      ).stance
+    ).toBe('contradicts')
+    expect(
+      classifyEvidenceStance(
+        '该接口已停止服务，请迁移至新版本。',
+        null,
+        'https://docs.anthropic.com/en/docs/legacy'
+      ).stance
+    ).toBe('contradicts')
+
+    // 普通评论或非官方文档含 charged / 扣了 仍判为 contradicts
+    expect(
+      classifyEvidenceStance(
+        'I got charged $199 right away and refund failed!',
+        'refund',
+        'https://x.com/victim1/status/123'
+      ).stance
+    ).toBe('contradicts')
+    expect(classifyEvidenceStance('实测直接扣了 199 块，退不回来', '退款').stance).toBe('contradicts')
+
+    // 端到端溯源：即使评论反驳并附带 support.google.com 外链，该官方帮助节点也应保持 context
+    const trace = await traceSourceUrl(
+      {
+        url: 'https://x.com/promo_op/status/500',
+        focusQuery: 'refund',
+        maxDepth: 1,
+        maxBranches: 4,
+        expandCommentBranches: 0,
+        includeParent: false,
+        includeCommentLinks: true,
+        includeAuthorHistory: false,
+        saveEdges: false
+      },
+      {
+        readSourceFn: async (url): Promise<ReadSourceResult> => {
+          if (url === 'https://x.com/promo_op/status/500') {
+            return {
+              ok: true,
+              kind: 'x',
+              platform: 'X',
+              source: 'X · @promo_op',
+              url,
+              author: 'promo_op',
+              title: 'Play 订阅退款规则分享',
+              publishedAt: '2026-12-06T12:00:00.000Z',
+              metrics: { likes: 20 },
+              content: '官方说明见下方链接',
+              comments: [
+                {
+                  author: 'tester1',
+                  text: '注意看规则，实测扣了手续费 https://support.google.com/googleplay/answer/6319938',
+                  publishedAt: '2026-12-06T12:10:00.000Z',
+                  score: 5,
+                  links: [
+                    {
+                      text: 'Google Play Refund Policy',
+                      url: 'https://support.google.com/googleplay/answer/6319938'
+                    }
+                  ]
+                }
+              ],
+              links: [
+                {
+                  text: 'Docs Reference',
+                  url: 'https://docs.anthropic.com/en/docs/billing'
+                }
+              ]
+            }
+          }
+          if (url === 'https://support.google.com/googleplay/answer/6319938') {
+            return {
+              ok: true,
+              kind: 'webpage',
+              platform: 'Web',
+              source: 'support.google.com',
+              url,
+              author: null,
+              title: 'Learn about refunds on Google Play',
+              publishedAt: null,
+              metrics: {},
+              content:
+                'If you were charged for an item you did not mean to buy, request a refund. If a payment failed or shows an error, check your billing profile.',
+              comments: [],
+              links: []
+            }
+          }
+          return {
+            ok: true,
+            kind: 'webpage',
+            platform: 'Web',
+            source: 'docs.anthropic.com',
+            url,
+            author: null,
+            title: 'Billing & payment errors',
+            publishedAt: null,
+            metrics: {},
+            content: 'Troubleshooting failed payments and suspended API keys.',
+            comments: [],
+            links: []
+          }
+        }
+      }
+    )
+
+    expect(trace.ok).toBe(true)
+    const helpNode = trace.nodes.find(
+      (n) => n.url === 'https://support.google.com/googleplay/answer/6319938'
+    )
+    expect(helpNode).toBeDefined()
+    expect(helpNode?.stance).toBe('context')
+    expect(helpNode?.stanceReason).toBe('官方帮助/文档说明（中立参考）')
+    expect(trace.summary.contradictIds).not.toContain(helpNode?.id)
+
+    const docsNode = trace.nodes.find((n) => n.url === 'https://docs.anthropic.com/en/docs/billing')
+    expect(docsNode).toBeDefined()
+    expect(docsNode?.stance).toBe('context')
+    expect(docsNode?.stanceReason).toBe('官方帮助/文档说明（中立参考）')
+  })
+
+  it('aggregates real-time source reputation ledger and builds O(1) lookup without tainting generic platforms', () => {
+    // 1. 兼容未迁移（缺表）的测试库，优雅返回空结果
+    const emptyDir = makeTempDir()
+    const rawDb = openDatabase(join(emptyDir, 'empty.db'))
+    expect(querySourceReputation(rawDb)).toEqual({
+      items: [],
+      summary: { totalTracked: 0, cautionCount: 0, trustedCount: 0 }
+    })
+    expect(buildReputationLookupFromDb(rawDb)({ author: 'anyone', url: 'https://example.org' })).toBeNull()
+    rawDb.close()
+
+    // 2. 写入多维度证据边并验证聚合、打分、分层、平台排除与筛选
+    const dir = makeTempDir()
+    const db = openDatabase(join(dir, 'reputation.db'))
+    runMigrations(db)
+    const traceStore = new IntelTraceStore(db)
+
+    // 验证通用平台/官方帮助域名均被排除
+    for (const excluded of [
+      'https://x.com/shill_op/status/1',
+      'https://twitter.com/shill_op/status/1',
+      'https://t.co/abc',
+      'https://old.reddit.com/r/LocalLLaMA/comments/1',
+      'https://github.com/demo/repo',
+      'https://gist.github.com/demo/123',
+      'https://news.ycombinator.com/item?id=1',
+      'https://v2ex.com/t/1',
+      'https://t.me/channel/1',
+      'https://linux.do/t/topic/1',
+      'https://nodeseek.com/post-1',
+      'https://youtube.com/watch?v=1',
+      'https://youtu.be/1',
+      'https://bilibili.com/video/BV1',
+      'https://zhihu.com/question/1',
+      'https://support.google.com/googleplay/answer/6319938'
+    ]) {
+      expect(extractTrackableDomain(excluded)).toBeNull()
+    }
+    expect(extractTrackableDomain('https://www.scam-deals.example/post-1')).toBe('scam-deals.example')
+
+    const longWarning = `最新翻车警告：${'该教程实测扣款后拒退且存在封号风险，请勿尝试。'.repeat(10)}`
+    expect(longWarning.length).toBeGreaterThan(160)
+
+    // 先写入较早的反驳记录
+    traceStore.upsertEdges([
+      {
+        sessionId: 'sess_old',
+        rootUrl: 'https://x.com/Bad_Blogger/status/100',
+        parentUrl: 'https://x.com/Bad_Blogger/status/100',
+        childUrl: 'https://github.com/demo/proof/issues/1',
+        relation: 'comment_link',
+        stance: 'contradicts',
+        author: '@Bad_Blogger',
+        childTitle: '旧翻车记录',
+        note: '旧翻车：扣费 99 未退款'
+      },
+      {
+        sessionId: 'sess_good',
+        rootUrl: 'https://x.com/TrustedDev/status/200',
+        parentUrl: 'https://x.com/TrustedDev/status/200',
+        childUrl: 'https://x.com/verifier1/status/201',
+        relation: 'comment_branch',
+        stance: 'supports',
+        author: 'TrustedDev',
+        note: '实测可用'
+      },
+      {
+        sessionId: 'sess_good',
+        rootUrl: 'https://x.com/TrustedDev/status/202',
+        parentUrl: 'https://x.com/TrustedDev/status/202',
+        childUrl: 'https://x.com/verifier2/status/203',
+        relation: 'comment_branch',
+        stance: 'supports',
+        author: '@trusteddev',
+        note: '成功复现'
+      },
+      {
+        sessionId: 'sess_neutral',
+        rootUrl: 'https://x.com/NeutralGuy/status/300',
+        parentUrl: 'https://x.com/NeutralGuy/status/300',
+        childUrl: 'https://support.google.com/googleplay/answer/6319938',
+        relation: 'post_link',
+        stance: 'context',
+        author: 'NeutralGuy',
+        note: '官方帮助/文档说明（中立参考）'
+      },
+      // 独立垃圾站域名（root_url 归因，去 www. 合并）
+      {
+        sessionId: 'sess_domain_bad',
+        rootUrl: 'https://www.scam-deals.example/free-pro-1',
+        parentUrl: 'https://www.scam-deals.example/free-pro-1',
+        childUrl: 'https://x.com/victim_a/status/401',
+        relation: 'comment_branch',
+        stance: 'contradicts',
+        author: null,
+        childTitle: '实测扣费翻车',
+        note: '站点诱导填写信用卡并扣费'
+      },
+      {
+        sessionId: 'sess_domain_bad',
+        rootUrl: 'https://scam-deals.example/free-pro-2',
+        parentUrl: 'https://scam-deals.example/free-pro-2',
+        childUrl: 'https://x.com/victim_b/status/402',
+        relation: 'comment_branch',
+        stance: 'contradicts',
+        author: null,
+        childTitle: '再次翻车',
+        note: '二次复现扣费失败'
+      },
+      // 从 X 外链指向的独立域名（child_url 归因，单次 contradicts score = -22 <= -18 -> caution）
+      {
+        sessionId: 'sess_domain_child',
+        rootUrl: 'https://x.com/random_shill/status/500',
+        parentUrl: 'https://x.com/random_shill/status/500',
+        childUrl: 'https://garbage-promo.example/vip',
+        relation: 'post_link',
+        stance: 'contradicts',
+        author: null,
+        childTitle: '高风险外链站',
+        note: null
+      },
+      // 独立高质量教程站（2 次 supports -> trusted）
+      {
+        sessionId: 'sess_domain_good',
+        rootUrl: 'https://indie-handbook.example/rust-guide',
+        parentUrl: 'https://indie-handbook.example/rust-guide',
+        childUrl: 'https://x.com/reader1/status/601',
+        relation: 'comment_branch',
+        stance: 'supports',
+        author: null,
+        note: '亲测有效，步骤清晰'
+      },
+      {
+        sessionId: 'sess_domain_good',
+        rootUrl: 'https://indie-handbook.example/rust-guide-2',
+        parentUrl: 'https://indie-handbook.example/rust-guide-2',
+        childUrl: 'https://x.com/reader2/status/602',
+        relation: 'comment_branch',
+        stance: 'supports',
+        author: null,
+        note: '已复现验证通过'
+      }
+    ])
+
+    // 显式拉大时间戳，验证最新一条 contradicts 边成为 latestWarning 且截断至 <= 160 字符
+    db.prepare(`UPDATE intel_trace_edges SET updated_at = '2026-12-01T00:00:00.000Z' WHERE session_id = 'sess_old'`).run()
+    traceStore.upsertEdges([
+      {
+        sessionId: 'sess_new',
+        rootUrl: 'https://x.com/bad_blogger/status/101',
+        parentUrl: 'https://x.com/bad_blogger/status/101',
+        childUrl: 'https://x.com/victim_c/status/102',
+        relation: 'comment_branch',
+        stance: 'contradicts',
+        author: 'bad_blogger',
+        childTitle: '最新翻车帖',
+        note: longWarning
+      }
+    ])
+
+    const all = querySourceReputation(db)
+    // 绝不把 x.com / github.com / support.google.com 误归为域名条目
+    const domainLabels = all.items.filter((i) => i.kind === 'domain').map((i) => i.label)
+    expect(domainLabels).not.toContain('x.com')
+    expect(domainLabels).not.toContain('github.com')
+    expect(domainLabels).not.toContain('support.google.com')
+    expect(domainLabels).toEqual(
+      expect.arrayContaining(['scam-deals.example', 'garbage-promo.example', 'indie-handbook.example'])
+    )
+
+    // 默认排序应把 caution 排在 trusted 之前，trusted 排在 neutral 之前
+    const firstTrustedIdx = all.items.findIndex((i) => i.tier === 'trusted')
+    const lastCautionIdx = all.items.map((i) => i.tier).lastIndexOf('caution')
+    const firstNeutralIdx = all.items.findIndex((i) => i.tier === 'neutral')
+    expect(lastCautionIdx).toBeGreaterThanOrEqual(0)
+    expect(firstTrustedIdx).toBeGreaterThan(lastCautionIdx)
+    expect(firstNeutralIdx).toBeGreaterThan(firstTrustedIdx)
+
+    // 多次翻车作者归为 caution，大小写/前导 @ 归并，保留原始展示名与截断后的 latestWarning
+    const badAuthor = querySourceReputation(db, { author: '@BAD_BLOGGER' })
+    expect(badAuthor.items).toHaveLength(1)
+    expect(badAuthor.items[0]).toMatchObject({
+      key: 'author:bad_blogger',
+      kind: 'author',
+      label: 'Bad_Blogger',
+      tier: 'caution',
+      contradictsCount: 2,
+      supportsCount: 0,
+      contextCount: 0,
+      totalEdges: 2,
+      score: -44
+    })
+    expect(badAuthor.items[0]?.latestWarning?.startsWith('最新翻车警告：')).toBe(true)
+    expect((badAuthor.items[0]?.latestWarning?.length ?? 0)).toBeLessThanOrEqual(160)
+
+    // 多次实证支持作者归为 trusted
+    const goodAuthor = querySourceReputation(db, { author: 'trusteddev' })
+    expect(goodAuthor.items).toHaveLength(1)
+    expect(goodAuthor.items[0]).toMatchObject({
+      key: 'author:trusteddev',
+      kind: 'author',
+      label: 'TrustedDev',
+      tier: 'trusted',
+      supportsCount: 2,
+      contradictsCount: 0,
+      score: 24,
+      latestWarning: null
+    })
+
+    // 按 domain、url、tier、limit 过滤准确
+    const byDomain = querySourceReputation(db, { domain: 'WWW.Scam-Deals.Example' })
+    expect(byDomain.items).toHaveLength(1)
+    expect(byDomain.items[0]).toMatchObject({
+      key: 'domain:scam-deals.example',
+      kind: 'domain',
+      tier: 'caution',
+      contradictsCount: 2,
+      score: -44
+    })
+
+    const byXUrl = querySourceReputation(db, { url: 'https://x.com/bad_blogger/status/999999' })
+    expect(byXUrl.items.map((i) => i.key)).toEqual(['author:bad_blogger'])
+
+    const byIndieUrl = querySourceReputation(db, { url: 'https://indie-handbook.example/another-page' })
+    expect(byIndieUrl.items.map((i) => i.key)).toEqual(['domain:indie-handbook.example'])
+    expect(byIndieUrl.items[0]?.tier).toBe('trusted')
+
+    const onlyCaution = querySourceReputation(db, { tier: 'caution' })
+    expect(onlyCaution.items.length).toBe(3)
+    expect(onlyCaution.items.every((i) => i.tier === 'caution')).toBe(true)
+    expect(onlyCaution.summary.cautionCount).toBe(3)
+    expect(onlyCaution.summary.trustedCount).toBe(2)
+
+    const limited = querySourceReputation(db, { limit: 2 })
+    expect(limited.items).toHaveLength(2)
+
+    // child_title 回退为 latestWarning（当 note 为 null 时）
+    const childOnlyDomain = querySourceReputation(db, { domain: 'garbage-promo.example' })
+    expect(childOnlyDomain.items[0]?.tier).toBe('caution')
+    expect(childOnlyDomain.items[0]?.latestWarning).toBe('高风险外链站')
+
+    // O(1) lookup 闭包：优先匹配作者，其次由 URL 推断作者或匹配非平台域名，绝不误伤通用平台
+    const lookup = buildReputationLookupFromDb(db)
+    expect(
+      lookup({ author: '@bad_blogger', url: 'https://indie-handbook.example/rust-guide' })?.key
+    ).toBe('author:bad_blogger')
+    expect(
+      lookup({ author: null, url: 'https://x.com/TrustedDev/status/888' })?.key
+    ).toBe('author:trusteddev')
+    expect(
+      lookup({ author: 'unknown_writer', url: 'https://www.scam-deals.example/deal-3' })?.key
+    ).toBe('domain:scam-deals.example')
+    expect(
+      lookup({ author: 'unknown_user', url: 'https://x.com/unknown_user/status/777' })
+    ).toBeNull()
+    expect(
+      lookup({ author: null, url: 'https://github.com/unknown-org/repo' })
+    ).toBeNull()
+
+    db.close()
   })
 })

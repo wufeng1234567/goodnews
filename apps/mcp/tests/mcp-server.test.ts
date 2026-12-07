@@ -31,7 +31,7 @@ async function connectTestPair(clientMock: GoodNewsClient) {
 }
 
 describe('@goodnews/mcp server protocol integration (Phase 92)', () => {
-  it('lists all 15 intel tools and 5 methodology prompts', async () => {
+  it('lists all 16 intel tools and 6 methodology prompts', async () => {
     const mockClient: GoodNewsClient = {
       requestJson: vi.fn(async () => ({})),
       streamCapture: vi.fn(async () => ({ batches: [], usedAccounts: [], warnings: [], totalItems: 0 }))
@@ -51,6 +51,7 @@ describe('@goodnews/mcp server protocol integration (Phase 92)', () => {
       'goodnews_read_source',
       'goodnews_read_x_tweet',
       'goodnews_search',
+      'goodnews_source_reputation',
       'goodnews_trace',
       'goodnews_trace_history',
       'goodnews_x_posts',
@@ -60,6 +61,7 @@ describe('@goodnews/mcp server protocol integration (Phase 92)', () => {
     const prompts = await client.listPrompts()
     expect(prompts.prompts.map((p) => p.name).sort()).toEqual([
       'analyze_deals_and_risks',
+      'build_learning_path',
       'daily_intel_briefing',
       'fact_check_claim',
       'product_reputation_audit',
@@ -74,6 +76,29 @@ describe('@goodnews/mcp server protocol integration (Phase 92)', () => {
     if (dealPrompt.messages[0]?.content.type === 'text') {
       expect(dealPrompt.messages[0].content.text).toContain('goodnews_read_x_tweet')
       expect(dealPrompt.messages[0].content.text).toContain('goodnews_log_feedback')
+    }
+
+    const learnPrompt = await client.getPrompt({
+      name: 'build_learning_path',
+      arguments: { topic: 'Rust Async', currentLevel: '有 TypeScript 经验', goal: '写高并发 CLI' }
+    })
+    expect(learnPrompt.messages[0]?.content.type).toBe('text')
+    if (learnPrompt.messages[0]?.content.type === 'text') {
+      const text = learnPrompt.messages[0].content.text
+      expect(text).toContain('Rust Async')
+      expect(text).toContain('有 TypeScript 经验')
+      expect(text).toContain('写高并发 CLI')
+      expect(text).toContain('recall_context')
+      expect(text).toContain('search_vault')
+      expect(text).toContain('goodnews_memory_search')
+      expect(text).toContain('goodnews_source_reputation')
+      expect(text).toContain('focusPreset="learn"')
+      expect(text).toContain('goodnews_read_source')
+      expect(text).toContain('goodnews_trace')
+      expect(text).toContain('goodnews_author_history')
+      expect(text).toContain('save_note(append=true)')
+      expect(text).toContain('ingest_vault_path')
+      expect(text).toContain('save_companion_note')
     }
   })
 
@@ -863,5 +888,229 @@ describe('@goodnews/mcp server protocol integration (Phase 92)', () => {
     }
     expect(edgesParsed.contradictCount).toBe(1)
     expect(edgesParsed.items[0]?.publishedDate).toBe('2026-12-06')
+  })
+
+  it('forwards focusPreset="learn" in goodnews_search and preserves reputation and qualityHints', async () => {
+    const calls: Array<{ method: string; path: string; body?: unknown }> = []
+    const mockClient: GoodNewsClient = {
+      requestJson: vi.fn(async <T>(method: string, reqPath: string, body?: unknown): Promise<T> => {
+        calls.push({ method, path: reqPath, body })
+        return {
+          id: 'sr-learn-1',
+          query: 'tokio async rust',
+          scope: 'overseas',
+          timeRange: '90d',
+          focusPreset: 'learn',
+          channels: ['github', 'hn', 'web'],
+          xSort: 'top',
+          intent: 'learn',
+          plan: {
+            intent: 'learn',
+            keywords: ['tokio', 'async', 'rust'],
+            xZhQuery: null,
+            xEnQuery: null,
+            domesticNewsQuery: null,
+            zhGuideQuery: null,
+            githubQuery: 'tokio async rust',
+            hnQuery: 'tokio async rust'
+          },
+          summary: '',
+          methods: [],
+          items: [
+            {
+              id: 'gh-1',
+              channel: 'github',
+              sourceName: 'GitHub · tokio-rs/tokio',
+              region: 'overseas',
+              title: 'Tokio official tutorial & examples',
+              zhBrief: null,
+              summary: 'Official async runtime documentation and guides',
+              url: 'https://github.com/tokio-rs/tokio',
+              author: 'tokio-rs',
+              publishedAt: '2026-12-06T01:00:00Z',
+              metrics: { stars: 28000 },
+              isAdOrReseller: false,
+              tags: ['Rust'],
+              reputation: {
+                score: 0.92,
+                tier: 'trusted',
+                contradictsCount: 0,
+                supportsCount: 6,
+                reason: '历史 6 次佐证，无反驳记录'
+              },
+              qualityHints: ['官方一手', '活跃维护']
+            },
+            {
+              id: 'web-2',
+              channel: 'web',
+              sourceName: 'SEO Farm Blog',
+              region: 'domestic',
+              title: 'Rust 教程大全复制粘贴版',
+              zhBrief: null,
+              summary: 'Rewritten scraped tutorial',
+              url: 'https://farm.example/rust-tutorial',
+              author: null,
+              publishedAt: '2026-12-01T00:00:00Z',
+              metrics: {},
+              isAdOrReseller: false,
+              tags: [],
+              reputation: {
+                score: 0.15,
+                tier: 'caution',
+                contradictsCount: 3,
+                supportsCount: 0,
+                reason: '多次被社区反驳为过期搬运'
+              },
+              qualityHints: ['内容农场降权']
+            },
+            {
+              id: 'hn-3',
+              channel: 'hn',
+              sourceName: 'Hacker News',
+              region: 'overseas',
+              title: 'Plain HN thread without hints',
+              zhBrief: null,
+              summary: 'Discussion',
+              url: 'https://news.ycombinator.com/item?id=999',
+              author: 'dev',
+              publishedAt: '2026-12-05T00:00:00Z',
+              metrics: { points: 55 },
+              isAdOrReseller: false,
+              tags: [],
+              qualityHints: []
+            }
+          ],
+          channelStats: [{ channel: 'github', label: 'GitHub', status: 'ok', count: 1, message: null }],
+          warnings: [],
+          xStatus: 'skipped',
+          createdAt: '2026-12-07T00:00:00Z'
+        } as T
+      }),
+      streamCapture: vi.fn(async () => ({ batches: [], usedAccounts: [], warnings: [], totalItems: 0 }))
+    }
+
+    const { client } = await connectTestPair(mockClient)
+    const res = await client.callTool({
+      name: 'goodnews_search',
+      arguments: {
+        query: 'tokio async rust',
+        scope: 'overseas',
+        timeRange: '90d',
+        focusPreset: 'learn'
+      }
+    })
+    expect(res.isError).toBeFalsy()
+    expect(calls[0]).toEqual({
+      method: 'POST',
+      path: '/search',
+      body: {
+        query: 'tokio async rust',
+        scope: 'overseas',
+        timeRange: '90d',
+        focusPreset: 'learn',
+        useLlm: false
+      }
+    })
+
+    const parsed = JSON.parse((res.content[0] as { type: 'text'; text: string }).text) as {
+      focusPreset?: string
+      items: Array<{
+        url: string
+        reputation?: { tier: string; score: number; contradictsCount: number; supportsCount: number; reason?: string }
+        qualityHints?: string[]
+      }>
+    }
+    expect(parsed.focusPreset).toBe('learn')
+    expect(parsed.items[0]?.reputation).toEqual({
+      score: 0.92,
+      tier: 'trusted',
+      contradictsCount: 0,
+      supportsCount: 6,
+      reason: '历史 6 次佐证，无反驳记录'
+    })
+    expect(parsed.items[0]?.qualityHints).toEqual(['官方一手', '活跃维护'])
+    expect(parsed.items[1]?.reputation?.tier).toBe('caution')
+    expect(parsed.items[1]?.qualityHints).toEqual(['内容农场降权'])
+    expect(parsed.items[2]?.reputation).toBeUndefined()
+    expect(parsed.items[2]?.qualityHints).toBeUndefined()
+  })
+
+  it('dispatches goodnews_source_reputation to GET /intel/reputation with formatted timestamps', async () => {
+    const requestedPaths: string[] = []
+    const mockClient: GoodNewsClient = {
+      requestJson: vi.fn(async <T>(method: string, reqPath: string): Promise<T> => {
+        expect(method).toBe('GET')
+        requestedPaths.push(reqPath)
+        return {
+          items: [
+            {
+              key: 'author:demo_op',
+              kind: 'author',
+              label: '@demo_op',
+              score: 0.2,
+              tier: 'caution',
+              contradictsCount: 4,
+              supportsCount: 1,
+              contextCount: 2,
+              totalEdges: 7,
+              lastSeenAt: '2026-12-06T12:00:00.000Z',
+              latestWarning: '退款教程与实测扣费不符'
+            },
+            {
+              key: 'domain:docs.rs',
+              kind: 'domain',
+              label: 'docs.rs',
+              score: 0.95,
+              tier: 'trusted',
+              contradictsCount: 0,
+              supportsCount: 5,
+              contextCount: 1,
+              totalEdges: 6,
+              lastSeenAt: null,
+              latestWarning: null
+            }
+          ],
+          summary: {
+            totalTracked: 12,
+            cautionCount: 3,
+            trustedCount: 5
+          }
+        } as T
+      }),
+      streamCapture: vi.fn(async () => ({ batches: [], usedAccounts: [], warnings: [], totalItems: 0 }))
+    }
+
+    const { client } = await connectTestPair(mockClient)
+    const res = await client.callTool({
+      name: 'goodnews_source_reputation',
+      arguments: {
+        author: '@demo_op',
+        domain: 'spam.example',
+        url: 'https://spam.example/post/1',
+        tier: 'caution',
+        limit: 10
+      }
+    })
+    expect(res.isError).toBeFalsy()
+    expect(requestedPaths).toHaveLength(1)
+    const parsedUrl = new URL(`http://localhost${requestedPaths[0]}`)
+    expect(parsedUrl.pathname).toBe('/intel/reputation')
+    expect(parsedUrl.searchParams.get('author')).toBe('demo_op')
+    expect(parsedUrl.searchParams.get('domain')).toBe('spam.example')
+    expect(parsedUrl.searchParams.get('url')).toBe('https://spam.example/post/1')
+    expect(parsedUrl.searchParams.get('tier')).toBe('caution')
+    expect(parsedUrl.searchParams.get('limit')).toBe('10')
+
+    const parsed = JSON.parse((res.content[0] as { type: 'text'; text: string }).text) as {
+      serverTime: string
+      totalReturned: number
+      summary: { totalTracked: number; cautionCount: number; trustedCount: number }
+      items: Array<{ key: string; tier: string; lastSeenTime: string | null }>
+    }
+    expect(parsed.serverTime).toContain('(UTC+8)')
+    expect(parsed.totalReturned).toBe(2)
+    expect(parsed.summary).toEqual({ totalTracked: 12, cautionCount: 3, trustedCount: 5 })
+    expect(parsed.items[0]?.lastSeenTime).toBe('2026-12-06 20:00')
+    expect(parsed.items[1]?.lastSeenTime).toBeNull()
   })
 })

@@ -11,8 +11,10 @@ import { SecretBox } from '../src/services/credentials/crypto.js'
 import { PlatformCredentialService } from '../src/services/credentials/platform-credentials.js'
 import {
   capSearchItemsPerSource,
+  isContentFarmOrCourseSpam,
   isGuideUrlBlocked,
   isHardNoise,
+  isOfficialOrCuratedLearnHost,
   isResellerOrAd,
   parseGoogleNewsRssTitle
 } from '../src/services/search/channels.js'
@@ -47,6 +49,7 @@ import {
 import {
   extractPublishedDateFromHtmlSnippet,
   getRedditCooldownUntilForTest,
+  inferRedditSubredditsForQuery,
   parseRedditSearchPayload,
   resetRedditCircuitBreakerForTest,
   runRedditChannel
@@ -1093,5 +1096,310 @@ describe('keyword cross-search (Phase 73)', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
+  })
+
+  it('detects learn intent accurately, honors focusPreset learn, and protects deals/troubleshooting priority', async () => {
+    // 自动识别中英文学习/找优质教程意图
+    expect(detectSearchIntent('Rust 入门 教程')).toBe('learn')
+    expect(detectSearchIntent('Kubernetes 学习路线 最佳实践')).toBe('learn')
+    expect(detectSearchIntent('学 Rust 零基础 书单')).toBe('learn')
+    expect(detectSearchIntent('MIT 公开课 实战项目')).toBe('learn')
+    expect(detectSearchIntent('learn rust roadmap')).toBe('learn')
+    expect(detectSearchIntent('best resources to learn typescript from scratch')).toBe('learn')
+    expect(detectSearchIntent('awesome go tutorial handbook')).toBe('learn')
+
+    // deals 与明确报错排障不被 learn 抢占；含“学”的非学习词（如“大学”）不误判
+    expect(detectSearchIntent('0刀免费教程 Python')).toBe('deals')
+    expect(detectSearchIntent('白嫖教程 ChatGPT')).toBe('deals')
+    expect(detectSearchIntent('Gemini 学生认证 免费 教程')).toBe('deals')
+    expect(detectSearchIntent('React hydration 403 error tutorial')).toBe('general')
+    expect(detectSearchIntent('Antigravity 登录 报错 loop 教程')).toBe('general')
+    expect(detectSearchIntent('清华大学 AI 评测报告')).toBe('general')
+
+    // focusPreset: 'learn' 强制路由为 learn
+    const forcedPlan = buildRulePlan('Rust', 'all', 'learn')
+    expect(forcedPlan.intent).toBe('learn')
+    expect(forcedPlan.githubQuery).toBe('Rust roadmap')
+    expect(forcedPlan.hnQuery).toBe('Rust')
+    expect(forcedPlan.zhGuideQuery?.split(/\s+/).length).toBeLessThanOrEqual(4)
+    expect(forcedPlan.xZhQuery).toContain('-filter:replies')
+    expect(forcedPlan.xEnQuery).toContain('-filter:replies')
+
+    const forcedTroubleshoot = buildRulePlan('Antigravity 登录 403 报错', 'all', 'learn')
+    expect(forcedTroubleshoot.intent).toBe('learn')
+
+    const k8sPlan = buildRulePlan('Kubernetes 学习路线 最佳实践', 'all')
+    expect(k8sPlan.intent).toBe('learn')
+    expect(k8sPlan.githubQuery?.split(/\s+/).length).toBeLessThanOrEqual(3)
+    expect(k8sPlan.githubQuery).toBe('Kubernetes roadmap')
+    expect(k8sPlan.hnQuery).toBe('Kubernetes')
+    expect(k8sPlan.zhGuideQuery).toBe('Kubernetes 教程 避坑')
+
+    const zhTopicPlan = buildRulePlan('前端 零基础 学习路线', 'all')
+    expect(zhTopicPlan.intent).toBe('learn')
+    expect(zhTopicPlan.githubQuery).toBe('frontend roadmap')
+    expect(zhTopicPlan.hnQuery).toBe('frontend')
+
+    // planKeywordSearch 在 focusPreset: 'learn' 时即使 LLM 返回 general 也强制 intent: 'learn'
+    const generalLlm = {
+      hasApiKey: () => true,
+      async complete() {
+        return JSON.stringify({
+          intent: 'general',
+          xZhQuery: 'TypeScript 教程 -filter:replies',
+          xEnQuery: 'TypeScript roadmap -filter:replies',
+          domesticNewsQuery: 'TypeScript 教程',
+          zhGuideQuery: 'TypeScript 入门 推荐 路线',
+          githubQuery: 'TypeScript roadmap',
+          hnQuery: 'TypeScript'
+        })
+      }
+    }
+    const llmForced = await planKeywordSearch('TypeScript', 'all', generalLlm, true, undefined, 'learn')
+    expect(llmForced.intent).toBe('learn')
+    expect(llmForced.githubQuery).toBe('TypeScript roadmap')
+
+    // Reddit 学习子版块自动追加
+    expect(inferRedditSubredditsForQuery('Rust roadmap', 'learn')).toEqual([
+      'rust',
+      'learnrust',
+      'learnprogramming'
+    ])
+    expect(inferRedditSubredditsForQuery('Kubernetes guide', 'learn')).toEqual([
+      'kubernetes',
+      'devops',
+      'learnprogramming'
+    ])
+    expect(inferRedditSubredditsForQuery('TypeScript book', 'learn')).toContain('typescript')
+    expect(inferRedditSubredditsForQuery('TypeScript book', 'learn')).toContain('learnprogramming')
+  })
+
+  it('identifies SEO content farms, course-lead spam, and official/curated learn hosts accurately', () => {
+    // 内容农场域名命中
+    expect(isContentFarmOrCourseSpam('https://blog.csdn.net/u01/article/details/12345')).toBe(true)
+    expect(isContentFarmOrCourseSpam('https://www.jb51.net/article/999.htm')).toBe(true)
+    expect(isContentFarmOrCourseSpam('https://blog.51cto.com/u_123/456')).toBe(true)
+    expect(isContentFarmOrCourseSpam('https://www.geeksforgeeks.org/rust-tutorial/')).toBe(true)
+    expect(isContentFarmOrCourseSpam('https://www.tutorialspoint.com/rust/index.htm')).toBe(true)
+    expect(isContentFarmOrCourseSpam('https://www.javatpoint.com/rust-tutorial')).toBe(true)
+    expect(isContentFarmOrCourseSpam('https://www.w3cschool.cn/rust/')).toBe(true)
+    expect(isContentFarmOrCourseSpam('https://www.php.cn/faq/123.html')).toBe(true)
+
+    // 低质卖课引流话术命中
+    expect(isContentFarmOrCourseSpam('https://example.com/post', '评论区扣6 免费领取全套视频')).toBe(true)
+    expect(isContentFarmOrCourseSpam('https://juejin.cn/post/1', 'Rust 3天精通 速成班报名 加V领资料')).toBe(true)
+    expect(isContentFarmOrCourseSpam('https://example.com/post', '私信领资料 或 加微信领全套教程')).toBe(true)
+
+    // 正常独立博客、掘金、V2EX、Linux.do 不被误拦
+    expect(isContentFarmOrCourseSpam('https://juejin.cn/post/7321000', 'Rust 所有权机制深入浅出')).toBe(false)
+    expect(isContentFarmOrCourseSpam('https://www.v2ex.com/t/1080000', '求推荐 Rust 实战学习路线')).toBe(false)
+    expect(isContentFarmOrCourseSpam('https://linux.do/t/topic/9988', 'Rust 进阶书单与避坑总结')).toBe(false)
+    expect(isContentFarmOrCourseSpam('https://overreacted.io/a-complete-guide-to-useeffect/', 'React guide')).toBe(false)
+
+    // 官方文档与硬核学习源识别
+    expect(isOfficialOrCuratedLearnHost('https://roadmap.sh/rust')).toBe(true)
+    expect(isOfficialOrCuratedLearnHost('https://doc.rust-lang.org/book/')).toBe(true)
+    expect(isOfficialOrCuratedLearnHost('https://developer.mozilla.org/en-US/docs/Web/JavaScript')).toBe(true)
+    expect(isOfficialOrCuratedLearnHost('https://missing.csail.mit.edu/')).toBe(true)
+    expect(isOfficialOrCuratedLearnHost('https://www.hello-algo.com/')).toBe(true)
+    expect(isOfficialOrCuratedLearnHost('https://wangdoc.com/typescript/')).toBe(true)
+    expect(isOfficialOrCuratedLearnHost('https://www.ruanyifeng.com/blog/2025/01/rust.html')).toBe(true)
+    expect(isOfficialOrCuratedLearnHost('https://docs.docker.com/get-started/')).toBe(true)
+    expect(isOfficialOrCuratedLearnHost('https://developers.cloudflare.com/workers/')).toBe(true)
+    expect(isOfficialOrCuratedLearnHost('https://docs.csdn.net/rust')).toBe(false)
+    expect(isOfficialOrCuratedLearnHost('https://juejin.cn/post/7321000')).toBe(false)
+  })
+
+  it('ranks official/active GitHub/HN learn sources above CSDN farms and caution authors, with evergreen time filtering', async () => {
+    const nowMs = new Date('2026-12-07T12:00:00.000Z').getTime()
+    const keywords = splitSearchKeywords('Rust 入门 教程 路线')
+
+    const makeItem = (overrides: Partial<KeywordSearchItem> & Pick<KeywordSearchItem, 'id' | 'channel' | 'title' | 'url'>): KeywordSearchItem => ({
+      sourceName: 'Test',
+      region: 'overseas',
+      zhBrief: null,
+      summary: '',
+      author: null,
+      publishedAt: '2026-12-06T00:00:00.000Z',
+      metrics: {},
+      isAdOrReseller: false,
+      tags: [],
+      ...overrides
+    })
+
+    const officialDoc = makeItem({
+      id: 'official-rust',
+      channel: 'web',
+      sourceName: 'AI 联网 · Rust Official',
+      title: 'The Rust Programming Language Book',
+      summary: 'Official Rust documentation and getting started guide',
+      url: 'https://doc.rust-lang.org/book/',
+      publishedAt: null
+    })
+    const activeGithub = makeItem({
+      id: 'gh-rustlings',
+      channel: 'github',
+      sourceName: 'GitHub',
+      title: 'rust-lang/rustlings',
+      summary: 'Small exercises to get you used to reading and writing Rust code',
+      url: 'https://github.com/rust-lang/rustlings',
+      author: 'rust-lang',
+      publishedAt: '2026-09-15T00:00:00.000Z',
+      metrics: { stars: 56000 }
+    })
+    const hnCurated = makeItem({
+      id: 'hn-rust',
+      channel: 'hn',
+      sourceName: 'Hacker News',
+      title: 'Ask HN: Best resources to learn Rust in 2026?',
+      summary: 'Community curated books, roadmap, and hands-on projects for Rust',
+      url: 'https://news.ycombinator.com/item?id=42000001',
+      author: 'rustacean_hn',
+      publishedAt: '2026-07-01T00:00:00.000Z',
+      metrics: { points: 210, comments: 145 }
+    })
+    const csdnFarm = makeItem({
+      id: 'csdn-farm',
+      channel: 'zh_guides',
+      sourceName: '中文攻略 · CSDN',
+      region: 'domestic',
+      title: 'Rust 入门 教程 路线 最全汇总',
+      summary: '搬运整理 Rust 入门 教程 路线 笔记',
+      url: 'https://blog.csdn.net/copycat/article/details/888888',
+      publishedAt: '2026-12-06T10:00:00.000Z'
+    })
+    const courseSpam = makeItem({
+      id: 'course-spam',
+      channel: 'zh_guides',
+      sourceName: '中文攻略',
+      region: 'domestic',
+      title: 'Rust 入门 教程 路线 3天精通',
+      summary: '评论区扣6 免费领取全套视频 速成班报名',
+      url: 'https://spam-course.example.com/rust',
+      publishedAt: '2026-12-07T08:00:00.000Z'
+    })
+    const cautionAuthorPost = makeItem({
+      id: 'caution-author',
+      channel: 'x',
+      sourceName: 'X 中文检索',
+      title: 'Rust 入门 教程 路线 推荐',
+      summary: '一份 Rust 入门 教程 路线 分享',
+      url: 'https://x.com/shady_kol/status/123456',
+      author: 'shady_kol',
+      publishedAt: '2026-12-07T06:00:00.000Z',
+      metrics: { likes: 180 }
+    })
+    const staleOldRepo = makeItem({
+      id: 'stale-2022',
+      channel: 'github',
+      sourceName: 'GitHub',
+      title: 'olduser/rust-2020-notes',
+      summary: 'Old Rust tutorial notes',
+      url: 'https://github.com/olduser/rust-2020-notes',
+      author: 'olduser',
+      publishedAt: '2022-05-01T00:00:00.000Z',
+      metrics: { stars: 200 }
+    })
+
+    const fakeLookup = (target: { author?: string | null; url?: string | null }) => {
+      if (target.author?.toLowerCase() === 'shady_kol') {
+        return {
+          key: 'author:shady_kol',
+          kind: 'author' as const,
+          label: '@shady_kol',
+          score: -44,
+          tier: 'caution' as const,
+          contradictsCount: 2,
+          supportsCount: 0,
+          contextCount: 0,
+          totalEdges: 2,
+          lastSeenAt: '2026-12-05T00:00:00.000Z',
+          latestWarning: '多次搬运过时教程且被社区证伪'
+        }
+      }
+      if (target.author?.toLowerCase() === 'rustacean_hn') {
+        return {
+          key: 'author:rustacean_hn',
+          kind: 'author' as const,
+          label: 'rustacean_hn',
+          score: 36,
+          tier: 'trusted' as const,
+          contradictsCount: 0,
+          supportsCount: 3,
+          contextCount: 1,
+          totalEdges: 4,
+          lastSeenAt: '2026-12-01T00:00:00.000Z',
+          latestWarning: null
+        }
+      }
+      return null
+    }
+
+    // learn + 默认 30d：放行官方/活跃 GitHub/HN 常青教程，剔除 >3 年陈旧仓库
+    const filtered = filterByTimeRange(
+      [officialDoc, activeGithub, hnCurated, csdnFarm, staleOldRepo],
+      '30d',
+      nowMs,
+      keywords,
+      'learn'
+    )
+    expect(filtered.map((i) => i.id)).toEqual(['official-rust', 'gh-rustlings', 'hn-rust', 'csdn-farm'])
+    expect(filtered.some((i) => i.id === 'stale-2022')).toBe(false)
+
+    // 显式极短 7d 时不触发 30d 常青放行（仍保留官方 anchor repo 或 7d 内条目）
+    const strict7d = filterByTimeRange([hnCurated, csdnFarm], '7d', nowMs, keywords, 'learn')
+    expect(strict7d.map((i) => i.id)).toEqual(['csdn-farm'])
+
+    const ranked = dedupeAndSort(
+      [csdnFarm, courseSpam, cautionAuthorPost, officialDoc, activeGithub, hnCurated],
+      keywords,
+      { intent: 'learn', reputationLookup: fakeLookup, nowMs }
+    )
+    const ids = ranked.map((i) => i.id)
+    const topThree = new Set(ids.slice(0, 3))
+    expect(topThree).toEqual(new Set(['gh-rustlings', 'hn-rust', 'official-rust']))
+    expect(ids.indexOf('official-rust')).toBeLessThan(ids.indexOf('csdn-farm'))
+    expect(ids.indexOf('official-rust')).toBeLessThan(ids.indexOf('caution-author'))
+    expect(ids[ids.length - 1]).toBe('course-spam')
+
+    const rankedOfficial = ranked.find((i) => i.id === 'official-rust')
+    const rankedGh = ranked.find((i) => i.id === 'gh-rustlings')
+    const rankedHn = ranked.find((i) => i.id === 'hn-rust')
+    const rankedCsdn = ranked.find((i) => i.id === 'csdn-farm')
+    const rankedSpam = ranked.find((i) => i.id === 'course-spam')
+    const rankedCaution = ranked.find((i) => i.id === 'caution-author')
+
+    expect(rankedOfficial?.qualityHints).toContain('官方一手')
+    expect(rankedGh?.qualityHints).toContain('活跃维护')
+    expect(rankedHn?.qualityHints).toContain('社区口碑')
+    expect(rankedHn?.qualityHints).toContain('历史可信源')
+    expect(rankedHn?.reputation?.tier).toBe('trusted')
+    expect(rankedCsdn?.qualityHints).toContain('内容农场降权')
+    expect(rankedCsdn?.isAdOrReseller).toBe(false)
+    expect(rankedSpam?.qualityHints).toContain('内容农场降权')
+    expect(rankedSpam?.isAdOrReseller).toBe(true)
+    expect(rankedCaution?.qualityHints).toContain('历史翻车预警')
+    expect(rankedCaution?.reputation).toMatchObject({
+      tier: 'caution',
+      contradictsCount: 2,
+      reason: '多次搬运过时教程且被社区证伪'
+    })
+
+    // synthesizeKeywordSearch 支持 focusPreset: 'learn'
+    const seenPrompts: string[] = []
+    await synthesizeKeywordSearch({
+      query: 'Rust 入门 教程',
+      intent: 'learn',
+      focusPreset: 'learn',
+      items: [rankedOfficial!],
+      llm: {
+        hasApiKey: () => true,
+        async complete(messages: LlmMessage[]) {
+          seenPrompts.push(typeof messages[0]?.content === 'string' ? messages[0].content : '')
+          return JSON.stringify({ summary: '推荐先看官方 Rust Book。', methods: [], resellerIndexes: [] })
+        }
+      }
+    })
+    expect(seenPrompts[0]).toContain('Focus Angle (LEARN)')
   })
 })
