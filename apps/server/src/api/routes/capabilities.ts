@@ -4,6 +4,7 @@ import { platformCapabilityList } from '../../collectors/capabilities.js'
 
 export type CapabilityDeps = {
   hasApiKey: () => boolean
+  supportsVision?: () => Promise<boolean>
   search?: () => SearchCapability
 }
 
@@ -13,6 +14,7 @@ export async function capabilitiesRoutes(
 ): Promise<void> {
   app.get('/capabilities', async (): Promise<CapabilitiesResponse> => {
     const hasApiKey = deps.hasApiKey()
+    const visionOk = deps.supportsVision ? await deps.supportsVision().catch(() => false) : false
     return {
       platforms: platformCapabilityList().map((item) => ({
         id: item.id,
@@ -21,7 +23,7 @@ export async function capabilitiesRoutes(
       })),
       models: [
         { id: 'text', available: hasApiKey, reason: hasApiKey ? 'ok' : 'not_configured' },
-        { id: 'vision', available: false, reason: 'not_configured' }
+        { id: 'vision', available: visionOk, reason: visionOk ? 'ok' : 'not_configured' }
       ],
       ...(deps.search ? { search: deps.search() } : {})
     }

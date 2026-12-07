@@ -9,7 +9,8 @@ const runSchema = z.object({
   message: z.string().min(1).max(20_000),
   sessionId: z.string().optional(),
   contentId: z.string().optional(),
-  imageIds: z.array(z.string()).max(6).optional()
+  imageIds: z.array(z.string()).max(6).optional(),
+  webSearch: z.boolean().optional()
 })
 
 const SSE_HEADERS = {
