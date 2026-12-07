@@ -1,8 +1,10 @@
 import type { FastifyInstance } from 'fastify'
 import { z } from 'zod'
+import { commentInsightsInputSchema } from '@goodnews/contracts'
 import type { CommentService } from '../../services/comments/service.js'
 import type { JobRunner } from '../../services/comments/job-runner.js'
 import type { ContentRepository } from '../../infra/db/repositories/content-repository.js'
+import { analyzeCommentInsights } from '../../services/comments/insights.js'
 
 const fetchSchema = z.object({
   url: z.string().min(5).max(2_000),
@@ -58,6 +60,14 @@ export async function commentRoutes(app: FastifyInstance, deps: CommentRouteDeps
       throw Object.assign(new Error('任务不存在或没有可继续的断点'), { statusCode: 404 })
     }
     return { id, status: 'queued' }
+  })
+
+  app.post('/comments/insights', async (request) => {
+    const input = commentInsightsInputSchema.parse(request.body ?? {})
+    return analyzeCommentInsights(input, {
+      comments: deps.comments,
+      contents: deps.contents
+    })
   })
 
   app.get('/comments', async (request) => {
