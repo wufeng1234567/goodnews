@@ -15,6 +15,7 @@ type SourceOption = {
 const SOURCE_OPTIONS: SourceOption[] = [
   { value: 'taobao', label: '淘宝' },
   { value: 'jd', label: '京东' },
+  { value: 'bilibili', label: 'B站' },
   { value: 'xiaohongshu', label: '小红书' },
   { value: 'douyin', label: '抖音' },
   { value: 'pasted', label: '通用' }
@@ -182,7 +183,7 @@ function onTextareaKeydown(event: KeyboardEvent) {
         class="rti-textarea"
         :rows="result ? 5 : 8"
         :disabled="loading"
-        placeholder="粘贴淘宝/京东买家评价或小红书/抖音评论区文本（一行一条）…"
+        placeholder="粘贴网页评价文本（一行一条），或 DevTools Network 抓包 JSON（自动提取热评/追评/赞数）…"
         aria-label="评价文本"
         @keydown="onTextareaKeydown"
       />
@@ -203,7 +204,7 @@ function onTextareaKeydown(event: KeyboardEvent) {
       />
     </div>
     <p v-else class="rti-empty">
-      直接粘贴多平台评价文本（一行一条），免抓包零风险生成口碑维度拆解与宣推选题。
+      支持直接粘贴网页评价文本或浏览器 DevTools Network 抓包 JSON（自动提取热评/追评/赞数），零风控生成口碑拆解与选题。
     </p>
   </section>
 </template>

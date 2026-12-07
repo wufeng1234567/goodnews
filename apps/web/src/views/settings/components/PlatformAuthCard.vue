@@ -36,6 +36,16 @@ const platforms: Array<{ id: PlatformName; label: string; note: string }> = [
     id: 'xiaohongshu',
     label: '小红书',
     note: '确认非游客账号登录后保存；Web API 仍需页面签名，当前采集未启用'
+  },
+  {
+    id: 'taobao',
+    label: '淘宝 / 天猫',
+    note: '建议绑定非主力小号配合低频预算采商品热评/追评，遇风控即停冷却'
+  },
+  {
+    id: 'jd',
+    label: '京东',
+    note: '建议绑定非主力小号配合低频预算采商品热评/追评，遇风控即停冷却'
   }
 ]
 
@@ -53,6 +63,8 @@ const drafts = reactive<
   bilibili: { cookie: '', xsecToken: '', authToken: '', ct0: '' },
   douyin: { cookie: '', xsecToken: '', authToken: '', ct0: '' },
   xiaohongshu: { cookie: '', xsecToken: '', authToken: '', ct0: '' },
+  taobao: { cookie: '', xsecToken: '', authToken: '', ct0: '' },
+  jd: { cookie: '', xsecToken: '', authToken: '', ct0: '' },
   x: { cookie: '', xsecToken: '', authToken: '', ct0: '' }
 })
 

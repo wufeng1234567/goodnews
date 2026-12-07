@@ -10,11 +10,12 @@ import {
 import {
   detectBilibiliCreatorSpace,
   detectSocialPlatform,
-  SOCIAL_PLATFORM_LABELS
+  type SocialLinkPlatform
 } from '../composables/detect-social-link'
 import { type SuggestedCollectBudget, useCollect } from '../composables/useCollect'
 import CollectBudgetPopover from './CollectBudgetPopover.vue'
 import LinkCollectResult from './LinkCollectResult.vue'
+import PlatformSafetyStrip from './PlatformSafetyStrip.vue'
 import SocialCandidateFinder from './SocialCandidateFinder.vue'
 
 const props = defineProps<{
@@ -26,9 +27,7 @@ const emit = defineEmits<{
   (event: 'go-review-import'): void
 }>()
 
-type SocialCapId = 'bilibili' | 'douyin' | 'xiaohongshu'
-
-const DEFAULT_CAPABILITIES: Record<SocialCapId, PlatformCapabilityItem> = {
+const DEFAULT_CAPABILITIES: Record<SocialLinkPlatform, PlatformCapabilityItem> = {
   bilibili: {
     id: 'bilibili',
     available: true,
@@ -55,16 +54,36 @@ const DEFAULT_CAPABILITIES: Record<SocialCapId, PlatformCapabilityItem> = {
     reason: 'ok',
     authMode: 'login_guarded',
     riskLevel: 'high',
-    safeDefault: '默认免登录仅提正文与图文（0 封号风险）；评论分析强烈建议走「评价文本导入」',
+    safeDefault: '默认免登录仅提正文与图文（0 封号风险）；评论分析建议走「评价文本导入」',
     antiBanNotes: [
       '默认绝不启动自动化浏览器或携带主号 Cookie',
       '受限评论模式硬封顶 60 条，命中 300013/验证码立即熔断停机并冷却 6 小时'
     ],
     cooldownUntil: null
+  },
+  taobao: {
+    id: 'taobao',
+    available: true,
+    reason: 'ok',
+    authMode: 'login_guarded',
+    riskLevel: 'high',
+    safeDefault: '默认安全探测不发全量评接口；商品评价建议用「评价文本/JSON导入」或小号低频取评',
+    antiBanNotes: ['仅建议绑定非主力小号低频取评，触发滑块/风控立即熔断并冷却 6 小时'],
+    cooldownUntil: null
+  },
+  jd: {
+    id: 'jd',
+    available: true,
+    reason: 'ok',
+    authMode: 'login_guarded',
+    riskLevel: 'high',
+    safeDefault: '默认安全探测提取商品公开信息；全量评价建议走「评价文本/JSON导入」或小号低频取评',
+    antiBanNotes: ['仅建议绑定非主力小号低频取评，触发频率/安全限制立即熔断冷却 2 小时'],
+    cooldownUntil: null
   }
 }
 
-const capabilities = ref<Record<SocialCapId, PlatformCapabilityItem>>({ ...DEFAULT_CAPABILITIES })
+const capabilities = ref<Record<SocialLinkPlatform, PlatformCapabilityItem>>({ ...DEFAULT_CAPABILITIES })
 
 const {
   url,
@@ -80,6 +99,8 @@ const {
   applySuggestedBudget,
   resetBudgetDefaults,
   xhsMode,
+  ecomMode,
+  reviewFilter,
   loading,
   error,
   result,
@@ -124,6 +145,9 @@ const finderInitialQuery = computed(() =>
 const creatorMid = computed(() => detectBilibiliCreatorSpace(url.value))
 const isCreatorMode = computed(() => Boolean(creatorMid.value))
 const isXhsMode = computed(() => !isCreatorMode.value && detectedPlatform.value === 'xiaohongshu')
+const isEcomMode = computed(
+  () => !isCreatorMode.value && (detectedPlatform.value === 'taobao' || detectedPlatform.value === 'jd')
+)
 
 watch(isXhsMode, (next) => {
   if (!next) xhsMode.value = 'safe_note_only'
@@ -136,70 +160,24 @@ watch(maxComments, (val) => {
   }
 })
 
-function toggleXhsGuarded(checked: boolean) {
-  if (checked) {
-    xhsMode.value = 'guarded_comments'
-    if (!Number.isFinite(maxComments.value) || maxComments.value < 1 || maxComments.value > 60) {
-      maxComments.value = 60
-    }
-    return
+watch(xhsMode, (mode) => {
+  if (mode === 'guarded_comments' && (!Number.isFinite(maxComments.value) || maxComments.value < 1 || maxComments.value > 60)) {
+    maxComments.value = 60
   }
-  xhsMode.value = 'safe_note_only'
-}
-
-function formatCooldownHm(iso: string | null | undefined): string | null {
-  if (!iso) return null
-  const date = new Date(iso)
-  const ms = date.getTime()
-  if (Number.isNaN(ms) || ms <= Date.now()) return null
-  const pad = (n: number) => String(n).padStart(2, '0')
-  return `${pad(date.getHours())}:${pad(date.getMinutes())}`
-}
-
-function capTooltip(cap: PlatformCapabilityItem): string {
-  const parts = [cap.safeDefault, ...(cap.antiBanNotes ?? [])].filter(Boolean)
-  return parts.join(' ｜ ')
-}
-
-const statusBadges = computed(() => {
-  const bili = capabilities.value.bilibili ?? DEFAULT_CAPABILITIES.bilibili
-  const dy = capabilities.value.douyin ?? DEFAULT_CAPABILITIES.douyin
-  const xhs = capabilities.value.xiaohongshu ?? DEFAULT_CAPABILITIES.xiaohongshu
-
-  const dyCooldown = formatCooldownHm(dy.cooldownUntil)
-  const xhsCooldown = formatCooldownHm(xhs.cooldownUntil)
-
-  return [
-    {
-      id: 'bilibili',
-      name: 'B站',
-      text: '免登录 · 视频/UP主',
-      tone: 'green',
-      title: capTooltip(bili)
-    },
-    {
-      id: 'douyin',
-      name: '抖音',
-      text: dyCooldown ? `冷却至 ${dyCooldown}` : '免登录访客 · 分享链',
-      tone: dyCooldown ? 'amber' : 'green',
-      title: capTooltip(dy)
-    },
-    {
-      id: 'xiaohongshu',
-      name: '小红书',
-      text: xhsCooldown ? `熔断冷却至 ${xhsCooldown}` : '默认免登录正文 · 高风控防护',
-      tone: xhsCooldown ? 'red' : 'amber',
-      title: capTooltip(xhs)
-    }
-  ]
 })
 
 async function refreshCapabilities() {
   try {
     const res = await fetchCapabilities()
-    const next: Record<SocialCapId, PlatformCapabilityItem> = { ...DEFAULT_CAPABILITIES }
+    const next: Record<SocialLinkPlatform, PlatformCapabilityItem> = { ...DEFAULT_CAPABILITIES }
     for (const item of res.platforms) {
-      if (item.id === 'bilibili' || item.id === 'douyin' || item.id === 'xiaohongshu') {
+      if (
+        item.id === 'bilibili' ||
+        item.id === 'douyin' ||
+        item.id === 'xiaohongshu' ||
+        item.id === 'taobao' ||
+        item.id === 'jd'
+      ) {
         next[item.id] = item
       }
     }
@@ -291,129 +269,127 @@ onMounted(() => {
 
 <template>
   <section class="stc">
-    <div class="stc-status" aria-label="三平台防风控安全状态">
-      <span
-        v-for="badge in statusBadges"
-        :key="badge.id"
-        class="stc-badge"
-        :class="`is-${badge.tone}`"
-        :title="badge.title"
-      >
-        <span class="stc-badge__dot" aria-hidden="true" />
-        <strong>{{ badge.name }}</strong>
-        <span>{{ badge.text }}</span>
-      </span>
+    <PlatformSafetyStrip
+      v-model:xhs-mode="xhsMode"
+      v-model:ecom-mode="ecomMode"
+      v-model:review-filter="reviewFilter"
+      :capabilities="capabilities"
+      :detected-platform="detectedPlatform"
+      :is-creator-mode="isCreatorMode"
+      :show-finder="showFinder"
+      :loading="loading"
+      @toggle-finder="showFinder = !showFinder"
+      @go-review-import="emit('go-review-import')"
+    >
+      <SocialCandidateFinder
+        v-if="showFinder"
+        :initial-query="finderInitialQuery"
+        @pick="onPickCandidate"
+        @close="showFinder = false"
+      />
 
-      <button
-        type="button" class="stc-finder-btn" :class="{ 'is-active': showFinder }"
-        title="按关键词检索 B 站候选视频并查看讨论热度与推荐采集预算"
-        @click="showFinder = !showFinder"
-      >
-        搜视频选目标
-      </button>
-    </div>
+      <form class="stc-bar" @submit.prevent="handleSubmit">
+        <div class="stc-input-wrap">
+          <input
+            v-model="url"
+            class="stc-input"
+            placeholder="粘贴 B站 / 抖音 / 小红书 / 淘宝天猫 / 京东 链接，或点「先搜视频」挑选目标"
+            aria-label="目标社媒链接"
+          />
+          <button
+            v-if="url"
+            type="button"
+            class="stc-clear"
+            title="清空链接"
+            aria-label="清空链接"
+            @click="clearTarget"
+          >
+            ×
+          </button>
+        </div>
 
-    <SocialCandidateFinder v-if="showFinder" :initial-query="finderInitialQuery" @pick="onPickCandidate" @close="showFinder = false" />
+        <template v-if="isCreatorMode">
+          <input
+            v-model="creatorKeyword"
+            class="stc-kw"
+            placeholder="投稿关键词（可选）"
+            aria-label="UP主投稿过滤关键词"
+          />
+          <button
+            type="submit"
+            class="stc-btn stc-btn--primary"
+            :disabled="!url.trim() || creatorLoading"
+          >
+            {{ creatorLoading ? '拉取中…' : '拉取投稿' }}
+          </button>
+        </template>
 
-    <form class="stc-bar" @submit.prevent="handleSubmit">
-      <div class="stc-input-wrap">
-        <input
-          v-model="url"
-          class="stc-input"
-          placeholder="粘贴 B站视频/UP主主页、抖音分享链或小红书笔记链接…"
-          aria-label="目标社媒链接"
-        />
-        <button
-          v-if="url"
-          type="button"
-          class="stc-clear"
-          title="清空链接"
-          aria-label="清空链接"
-          @click="clearTarget"
-        >
-          ×
-        </button>
-      </div>
+        <template v-else-if="isXhsMode">
+          <button
+            type="submit"
+            class="stc-btn stc-btn--primary"
+            :disabled="!url.trim() || loading || jobRunning"
+          >
+            {{
+              loading
+                ? xhsMode === 'safe_note_only'
+                  ? '提取中…'
+                  : '采集中…'
+                : xhsMode === 'safe_note_only'
+                  ? '安全提正文'
+                  : '受限采评论'
+            }}
+          </button>
+        </template>
 
-      <template v-if="isCreatorMode">
-        <input
-          v-model="creatorKeyword"
-          class="stc-kw"
-          placeholder="投稿关键词（可选）"
-          aria-label="UP主投稿过滤关键词"
-        />
-        <button
-          type="submit"
-          class="stc-btn stc-btn--primary"
-          :disabled="!url.trim() || creatorLoading"
-        >
-          {{ creatorLoading ? '拉取中…' : '拉取投稿' }}
-        </button>
-      </template>
+        <template v-else-if="isEcomMode && ecomMode === 'safe_probe'">
+          <button
+            type="submit"
+            class="stc-btn stc-btn--primary"
+            :disabled="!url.trim() || loading || jobRunning"
+          >
+            {{ loading ? '探测中…' : '安全探测' }}
+          </button>
+        </template>
 
-      <template v-else-if="isXhsMode">
-        <button
-          type="submit"
-          class="stc-btn stc-btn--primary"
-          :disabled="!url.trim() || loading || jobRunning"
-        >
-          {{
-            loading
-              ? xhsMode === 'safe_note_only'
-                ? '提取中…'
-                : '采集中…'
-              : xhsMode === 'safe_note_only'
-                ? '安全提正文'
-                : '受限采评论'
-          }}
-        </button>
-      </template>
+        <template v-else>
+          <CollectBudgetPopover
+            v-model:sort-mode="sortMode"
+            v-model:max-parent-pages="maxParentPages"
+            v-model:include-replies="includeReplies"
+            v-model:max-reply-roots="maxReplyRoots"
+            v-model:max-reply-pages-per-root="maxReplyPagesPerRoot"
+            v-model:auto-analyze="autoAnalyze"
+            :estimated-requests="estimatedRequests"
+            :disabled="jobRunning"
+            @apply-preset="applyBudgetPreset"
+            @reset-defaults="resetBudgetDefaults"
+          />
 
-      <template v-else>
-        <CollectBudgetPopover
-          v-model:sort-mode="sortMode"
-          v-model:max-parent-pages="maxParentPages"
-          v-model:include-replies="includeReplies"
-          v-model:max-reply-roots="maxReplyRoots"
-          v-model:max-reply-pages-per-root="maxReplyPagesPerRoot"
-          v-model:auto-analyze="autoAnalyze"
-          :estimated-requests="estimatedRequests"
-          :disabled="jobRunning"
-          @apply-preset="applyBudgetPreset"
-          @reset-defaults="resetBudgetDefaults"
-        />
+          <button
+            type="button"
+            class="stc-btn"
+            :disabled="!url.trim() || loading || jobRunning"
+            title="后台全量抓取该内容全部评论"
+            @click="void runCollect(true)"
+          >
+            {{ jobRunning ? '全量中…' : '全量' }}
+          </button>
 
-        <button type="button" class="stc-btn" :disabled="!url.trim() || loading || jobRunning" title="后台全量抓取该内容全部评论" @click="void runCollect(true)">
-          {{ jobRunning ? '全量中…' : '全量' }}
-        </button>
-
-        <button type="submit" class="stc-btn stc-btn--primary" :disabled="!url.trim() || loading || jobRunning">
-          {{ loading && !jobRunning ? '采集中…' : sortMode === 'hot' ? '采热评' : '采评论' }}
-        </button>
-      </template>
-    </form>
-
-    <div v-if="isXhsMode" class="stc-xhs-box">
-      <div class="stc-xhs-tip">
-        <span>免登录安全模式：仅取正文与图文，0 封号风险</span>
-        <button type="button" class="stc-link" @click="emit('go-review-import')">
-          去评价文本导入 →
-        </button>
-      </div>
-      <label class="stc-check stc-xhs-guard">
-        <input
-          type="checkbox"
-          :checked="xhsMode === 'guarded_comments'"
-          :disabled="loading"
-          @change="toggleXhsGuarded(($event.target as HTMLInputElement).checked)"
-        />
-        <span>受限模式抓评论（≤60条，禁用主号）</span>
-      </label>
-    </div>
-
-    <div v-else-if="detectedPlatform && !isCreatorMode" class="stc-hint">
-      已识别 {{ SOCIAL_PLATFORM_LABELS[detectedPlatform] }} 目标链接
-    </div>
+          <button type="submit" class="stc-btn stc-btn--primary" :disabled="!url.trim() || loading || jobRunning">
+            {{
+              loading && !jobRunning
+                ? '采集中…'
+                : isEcomMode
+                  ? '低频取评'
+                  : sortMode === 'hot'
+                    ? '采热评'
+                    : '采评论'
+            }}
+          </button>
+        </template>
+      </form>
+    </PlatformSafetyStrip>
 
     <p v-if="creatorError" class="stc-err">{{ creatorError }}</p>
 
@@ -488,28 +464,6 @@ onMounted(() => {
 
 <style scoped>
 .stc { display: flex; flex-direction: column; gap: 10px; }
-.stc-status { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-.stc-finder-btn {
-  margin-left: auto; height: 26px; padding: 0 10px; border: 1px solid var(--os-border);
-  border-radius: 999px; background: var(--gn-card); color: var(--os-text-2);
-  font-size: 11.5px; font-weight: 500; cursor: pointer; white-space: nowrap;
-}
-.stc-finder-btn:hover,
-.stc-finder-btn.is-active {
-  border-color: var(--os-primary); background: var(--gn-accent-soft); color: var(--os-primary);
-}
-.stc-badge {
-  display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 9px;
-  border-radius: 999px; font-size: 11.5px; white-space: nowrap; cursor: help;
-}
-.stc-badge__dot { width: 6px; height: 6px; border-radius: 50%; flex: none; }
-.stc-badge.is-green { background: var(--dsw-static-green-100); color: var(--os-success); }
-.stc-badge.is-green .stc-badge__dot { background: var(--os-success); }
-.stc-badge.is-amber { background: var(--dsw-static-amber-100); color: var(--os-warn); }
-.stc-badge.is-amber .stc-badge__dot { background: var(--os-warn); }
-.stc-badge.is-red { background: var(--dsw-static-red-50); color: var(--os-danger); }
-.stc-badge.is-red .stc-badge__dot { background: var(--os-danger); }
-
 .stc-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .stc-input-wrap { position: relative; flex: 1 1 280px; min-width: 210px; display: flex; align-items: center; }
 .stc-input, .stc-kw {
@@ -531,28 +485,11 @@ onMounted(() => {
   background: var(--gn-card); color: var(--os-text-2); font-size: 12.5px; cursor: pointer; white-space: nowrap;
 }
 .stc-btn:hover:not(:disabled) { border-color: var(--os-primary); color: var(--os-primary); }
-.stc-btn.is-active { border-color: var(--os-primary); color: var(--os-primary); }
 .stc-btn--primary { border-color: transparent; background: var(--os-primary); color: #fff; font-weight: 500; }
 .stc-btn--primary:hover:not(:disabled) { background: var(--os-primary-hover); color: #fff; }
 .stc-btn--sm { height: 26px; padding: 0 9px; border-radius: 6px; font-size: 11.5px; }
 .stc-btn--accent { border-color: var(--os-primary); color: var(--os-primary); }
 .stc-btn:disabled { opacity: 0.5; cursor: not-allowed; }
-
-.stc-check { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--os-text-2); cursor: pointer; }
-
-.stc-xhs-box { display: flex; flex-direction: column; gap: 6px; }
-.stc-xhs-tip {
-  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
-  padding: 6px 10px; border-radius: 8px; background: var(--dsw-static-amber-100);
-  color: var(--os-warn); font-size: 12px;
-}
-.stc-xhs-guard { padding-left: 2px; font-size: 12px; color: var(--os-text-3); }
-.stc-link {
-  border: none; background: transparent; padding: 0; color: var(--os-primary);
-  font-size: 12px; font-weight: 500; cursor: pointer; white-space: nowrap;
-}
-.stc-link:hover { text-decoration: underline; }
-.stc-hint { font-size: 11.5px; color: var(--os-text-3); }
 .stc-err { margin: 0; font-size: 12.5px; color: var(--os-danger); }
 
 .stc-creator {

@@ -147,6 +147,7 @@ function pctWidth(pct: number): string {
   padding: 1px 7px; border-radius: 999px; font-size: 10.5px; font-weight: 600; white-space: nowrap;
 }
 .cti-kind.is-debunk { background: var(--dsw-static-red-50); color: var(--os-danger); }
+.cti-kind.is-append_reversal { background: #ffefe6; color: #d9480f; }
 .cti-kind.is-answered_qa { background: var(--dsw-static-green-100); color: var(--os-success); }
 .cti-kind.is-echo_pain { background: var(--dsw-static-amber-100); color: var(--os-warn); }
 

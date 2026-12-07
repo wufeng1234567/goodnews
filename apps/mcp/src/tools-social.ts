@@ -24,7 +24,9 @@ const BILIBILI_SPACE_RE = /(?:https?:\/\/)?space\.bilibili\.com\/(\d+)/i
 const SOCIAL_PLATFORM_LABELS: Record<string, string> = {
   bilibili: 'B站',
   douyin: '抖音',
-  xiaohongshu: '小红书'
+  xiaohongshu: '小红书',
+  taobao: '淘宝/天猫',
+  jd: '京东'
 }
 
 type FetchedCommentNode = {
@@ -224,7 +226,7 @@ export function registerSocialCommentTools(
     'goodnews_collect_comments',
     {
       description:
-        'B站 / 抖音 / 小红书定向内容与热评采集：支持先传 discoverQuery 发现并甄别 B 站高价值评测候选视频（输出 collectAdvisory 评分、疑似商单标识与建议请求预算），再传具体视频/笔记 url 按预算抓取父热评与高赞楼中楼（亦支持 space.bilibili.com UP 主近期投稿；小红书默认 safe_note_only 零登录防风控模式）。返回 localContentId（可直接传给 goodnews_comment_insights）、fetchStats 请求预算统计、topParentComments（前15高赞父评）、topSubReplies（前15高赞楼中楼热评）及兼容 comments 列表。',
+        '五大平台（B站 / 抖音 / 小红书 / 淘宝天猫 / 京东）定向内容与热评采集：支持先传 discoverQuery 发现并甄别 B 站高价值评测候选视频（输出 collectAdvisory 与建议请求预算），再传具体视频/笔记/商品 url 按预算抓取父热评与高赞楼中楼或买家追评/商家回复（亦支持 space.bilibili.com UP 主近期投稿；小红书默认 safe_note_only、淘宝/京东默认 safe_probe 零风控探测）。返回 localContentId（可直接传给 goodnews_comment_insights）、fetchStats、topParentComments、topSubReplies 及 comments。',
       inputSchema: {
         url: z
           .string()
@@ -232,7 +234,7 @@ export function registerSocialCommentTools(
           .min(5)
           .max(2000)
           .optional()
-          .describe('B站（含 space.bilibili.com UP 主主页）/ 抖音 / 小红书视频或笔记链接（支持短链与 App 分享链接）；与 discoverQuery 二选一'),
+          .describe('B站（含 space UP 主主页）/ 抖音 / 小红书 / 淘宝天猫 / 京东链接（支持短链与 App 分享链接）；与 discoverQuery 二选一'),
         discoverQuery: z
           .string()
           .trim()
@@ -289,6 +291,18 @@ export function registerSocialCommentTools(
           .optional()
           .describe(
             '可选，小红书防风控模式：safe_note_only（默认零登录仅提正文图文，0 封号风险）或 guarded_comments（受限抓≤60条并带 6h 冷却熔断）'
+          ),
+        ecomMode: z
+          .enum(['safe_probe', 'guarded_comments'])
+          .optional()
+          .describe(
+            '可选，淘宝/天猫/京东防风控模式：safe_probe（默认轻量探测，无高危 Cookie 强抓）或 guarded_comments（受限隔离小号/浏览器抓包，遇验证即停冷却）'
+          ),
+        reviewFilter: z
+          .enum(['all_hot', 'negative', 'append', 'with_media'])
+          .optional()
+          .describe(
+            '可选，电商评价过滤维度：all_hot（全部热评，默认）/ negative（差评痛点）/ append（追评长测）/ with_media（带图实拍）'
           )
       }
     },
@@ -405,7 +419,9 @@ export function registerSocialCommentTools(
             ? { maxReplyPagesPerRoot: args.maxReplyPagesPerRoot }
             : {}),
           ...(args.maxTotalRequests !== undefined ? { maxTotalRequests: args.maxTotalRequests } : {}),
-          ...(args.xhsMode ? { xhsMode: args.xhsMode } : {})
+          ...(args.xhsMode ? { xhsMode: args.xhsMode } : {}),
+          ...(args.ecomMode ? { ecomMode: args.ecomMode } : {}),
+          ...(args.reviewFilter ? { reviewFilter: args.reviewFilter } : {})
         })
         const platform = res.content?.platform ?? 'other'
         const platformLabel = SOCIAL_PLATFORM_LABELS[platform] ?? platform
@@ -449,7 +465,7 @@ export function registerSocialCommentTools(
     'goodnews_comment_insights',
     {
       description:
-        '消费评价与社媒评论口碑洞察引擎：支持三种输入模式（三选一）——① 传入 localContentId 复用刚抓好的 B站/抖音/小红书本地评论；② 传入 url 一键抓取 B站/抖音/小红书评论并分析（支持 sortMode/maxParentPages/maxReplyRoots/maxReplyPagesPerRoot 热评预算透传）；③ 传入 rawText 直接分析用户粘贴的淘宝/京东买家好评差评、追评或自家账号评论区文本（零爬虫风控）。自动折叠水评并输出正/负/疑问统计、hotVoice 高赞声量倒挂预警、topParentHot/topReplyHot、threadDebates 楼层交锋（拔草反转/买前追问解答/痛点共鸣）、品类维度聚类、可执行宣推选题钩子、FAQ、合规提醒与 markdownBrief。',
+        '消费评价与社媒评论口碑洞察引擎：支持三种输入模式（三选一）——① 传入 localContentId 复用刚抓好的五大平台本地评论；② 传入 url 一键抓取 B站/抖音/小红书/淘宝/京东评论并分析（支持 sortMode/ecomMode/reviewFilter 与热评预算透传）；③ 传入 rawText 直接分析用户粘贴的淘宝/京东/小红书/抖音/B站网页评价文本或 DevTools Network 抓包 JSON/JSONP（自动提取热评/追评/规格/赞数，零爬虫风控）。自动折叠水评并输出 hotVoice 高赞声量倒挂预警、topParentHot/topReplyHot、threadDebates 楼层交锋（拔草反转/首评好评→追评翻车/买前追问解答/痛点共鸣）、品类维度聚类、宣推选题钩子、FAQ 与 markdownBrief。',
       inputSchema: {
         contentId: z
           .string()
@@ -462,13 +478,13 @@ export function registerSocialCommentTools(
           .trim()
           .max(2000)
           .optional()
-          .describe('可选，直接抓取 B站 / 抖音 / 小红书视频或笔记评论并一键分析'),
+          .describe('可选，直接抓取 B站 / 抖音 / 小红书 / 淘宝天猫 / 京东目标评论并一键分析'),
         rawText: z
           .string()
           .trim()
           .max(120_000)
           .optional()
-          .describe('可选，直接粘贴淘宝 / 京东买家评价、追评或自家账号评论区文本（零爬虫风控）'),
+          .describe('可选，直接粘贴网页买家评价、追评文本或浏览器 DevTools Network 原始 JSON/JSONP（零爬虫风控）'),
         sourcePlatform: z
           .enum(['bilibili', 'douyin', 'xiaohongshu', 'taobao', 'jd', 'pasted', 'other'])
           .optional()
@@ -495,6 +511,14 @@ export function registerSocialCommentTools(
           .enum(['hot', 'latest'])
           .optional()
           .describe('可选，url 实时抓取模式下的评论排序：hot（默认热评）或 latest（最新）'),
+        ecomMode: z
+          .enum(['safe_probe', 'guarded_comments'])
+          .optional()
+          .describe('可选，url 为淘宝/京东时的抓取模式：safe_probe（默认）或 guarded_comments（小号/受限抓包）'),
+        reviewFilter: z
+          .enum(['all_hot', 'negative', 'append', 'with_media'])
+          .optional()
+          .describe('可选，url 为淘宝/京东时的评价筛选：all_hot / negative / append / with_media'),
         maxParentPages: z
           .number()
           .int()
@@ -543,6 +567,8 @@ export function registerSocialCommentTools(
           ...(args.maxComments !== undefined ? { maxComments: args.maxComments } : {}),
           ...(args.includeReplies !== undefined ? { includeReplies: args.includeReplies } : {}),
           ...(args.sortMode ? { sortMode: args.sortMode } : {}),
+          ...(args.ecomMode ? { ecomMode: args.ecomMode } : {}),
+          ...(args.reviewFilter ? { reviewFilter: args.reviewFilter } : {}),
           ...(args.maxParentPages !== undefined ? { maxParentPages: args.maxParentPages } : {}),
           ...(args.maxReplyRoots !== undefined ? { maxReplyRoots: args.maxReplyRoots } : {}),
           ...(args.maxReplyPagesPerRoot !== undefined

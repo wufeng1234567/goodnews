@@ -11,6 +11,8 @@ import {
   type CommentJobView,
   type CommentSortMode,
   type CollectResponse,
+  type EcommerceCollectMode,
+  type ReviewFilter,
   type XhsCollectMode
 } from '@/api/resources'
 import { detectSocialPlatform } from './detect-social-link'
@@ -27,9 +29,14 @@ export type CollectBudgetConfig = {
   maxReplyRoots: number
   maxReplyPagesPerRoot: number
   autoAnalyze: boolean
+  ecomMode: EcommerceCollectMode
+  reviewFilter: ReviewFilter
 }
 
-export type SuggestedCollectBudget = Omit<CollectBudgetConfig, 'autoAnalyze'>
+export type SuggestedCollectBudget = Omit<
+  CollectBudgetConfig,
+  'autoAnalyze' | 'ecomMode' | 'reviewFilter'
+>
 
 const DEFAULT_BUDGET: CollectBudgetConfig = {
   sortMode: 'hot',
@@ -37,8 +44,12 @@ const DEFAULT_BUDGET: CollectBudgetConfig = {
   includeReplies: true,
   maxReplyRoots: 5,
   maxReplyPagesPerRoot: 1,
-  autoAnalyze: true
+  autoAnalyze: true,
+  ecomMode: 'safe_probe',
+  reviewFilter: 'all_hot'
 }
+
+const VALID_REVIEW_FILTERS = new Set<ReviewFilter>(['all_hot', 'negative', 'append', 'with_media'])
 
 function clampInt(val: unknown, min: number, max: number, fallback: number): number {
   const num = typeof val === 'number' ? val : Number(val)
@@ -47,13 +58,18 @@ function clampInt(val: unknown, min: number, max: number, fallback: number): num
 }
 
 function normalizeBudget(raw: Partial<CollectBudgetConfig> | null | undefined): CollectBudgetConfig {
+  const reviewFilter = VALID_REVIEW_FILTERS.has(raw?.reviewFilter as ReviewFilter)
+    ? (raw?.reviewFilter as ReviewFilter)
+    : DEFAULT_BUDGET.reviewFilter
   return {
     sortMode: raw?.sortMode === 'latest' ? 'latest' : 'hot',
     maxParentPages: clampInt(raw?.maxParentPages, 1, 25, DEFAULT_BUDGET.maxParentPages),
     includeReplies: typeof raw?.includeReplies === 'boolean' ? raw.includeReplies : DEFAULT_BUDGET.includeReplies,
     maxReplyRoots: clampInt(raw?.maxReplyRoots, 0, 30, DEFAULT_BUDGET.maxReplyRoots),
     maxReplyPagesPerRoot: clampInt(raw?.maxReplyPagesPerRoot, 1, 5, DEFAULT_BUDGET.maxReplyPagesPerRoot),
-    autoAnalyze: typeof raw?.autoAnalyze === 'boolean' ? raw.autoAnalyze : DEFAULT_BUDGET.autoAnalyze
+    autoAnalyze: typeof raw?.autoAnalyze === 'boolean' ? raw.autoAnalyze : DEFAULT_BUDGET.autoAnalyze,
+    ecomMode: raw?.ecomMode === 'guarded_comments' ? 'guarded_comments' : 'safe_probe',
+    reviewFilter
   }
 }
 
@@ -86,6 +102,8 @@ export function useCollect() {
   const maxReplyPagesPerRoot = ref(initialBudget.maxReplyPagesPerRoot)
   const autoAnalyze = ref(initialBudget.autoAnalyze)
   const xhsMode = ref<XhsCollectMode>('safe_note_only')
+  const ecomMode = ref<EcommerceCollectMode>(initialBudget.ecomMode)
+  const reviewFilter = ref<ReviewFilter>(initialBudget.reviewFilter)
   const loading = ref(false)
   const error = ref<string | null>(null)
   const result = ref<CollectResponse | null>(null)
@@ -117,8 +135,17 @@ export function useCollect() {
   })
 
   watch(
-    [sortMode, maxParentPages, includeReplies, maxReplyRoots, maxReplyPagesPerRoot, autoAnalyze],
-    ([sort, pages, replies, roots, rpages, analyze]) => {
+    [
+      sortMode,
+      maxParentPages,
+      includeReplies,
+      maxReplyRoots,
+      maxReplyPagesPerRoot,
+      autoAnalyze,
+      ecomMode,
+      reviewFilter
+    ],
+    ([sort, pages, replies, roots, rpages, analyze, ecom, rfilter]) => {
       saveBudget(
         normalizeBudget({
           sortMode: sort,
@@ -126,14 +153,21 @@ export function useCollect() {
           includeReplies: replies,
           maxReplyRoots: roots,
           maxReplyPagesPerRoot: rpages,
-          autoAnalyze: analyze
+          autoAnalyze: analyze,
+          ecomMode: ecom,
+          reviewFilter: rfilter
         })
       )
     }
   )
 
   function applySuggestedBudget(b: SuggestedCollectBudget) {
-    const next = normalizeBudget({ ...b, autoAnalyze: autoAnalyze.value })
+    const next = normalizeBudget({
+      ...b,
+      autoAnalyze: autoAnalyze.value,
+      ecomMode: ecomMode.value,
+      reviewFilter: reviewFilter.value
+    })
     sortMode.value = next.sortMode
     maxParentPages.value = next.maxParentPages
     maxComments.value = next.maxParentPages * 20
@@ -175,6 +209,8 @@ export function useCollect() {
   function resetBudgetDefaults() {
     applySuggestedBudget({ ...DEFAULT_BUDGET })
     autoAnalyze.value = DEFAULT_BUDGET.autoAnalyze
+    ecomMode.value = DEFAULT_BUDGET.ecomMode
+    reviewFilter.value = DEFAULT_BUDGET.reviewFilter
   }
 
   const jobRunning = computed(
@@ -211,6 +247,7 @@ export function useCollect() {
     exportTip.value = null
     try {
       const platform = detectSocialPlatform(url.value)
+      const isEcommerce = platform === 'taobao' || platform === 'jd'
       result.value = await collectComments({
         url: url.value.trim(),
         maxComments: maxComments.value,
@@ -220,7 +257,8 @@ export function useCollect() {
         maxReplyRoots: maxReplyRoots.value,
         maxReplyPagesPerRoot: maxReplyPagesPerRoot.value,
         maxTotalRequests: estimatedRequests.value,
-        ...(platform === 'xiaohongshu' ? { xhsMode: xhsMode.value } : {})
+        ...(platform === 'xiaohongshu' ? { xhsMode: xhsMode.value } : {}),
+        ...(isEcommerce ? { ecomMode: ecomMode.value, reviewFilter: reviewFilter.value } : {})
       })
     } catch (cause) {
       error.value = cause instanceof Error ? cause.message : '采集失败'
@@ -241,12 +279,14 @@ export function useCollect() {
     exportTip.value = null
     try {
       const platform = detectSocialPlatform(url.value)
+      const isEcommerce = platform === 'taobao' || platform === 'jd'
       const created = await createCommentJob({
         url: url.value.trim(),
         maxComments: 0,
         includeReplies: includeReplies.value,
         sortMode: sortMode.value,
-        ...(platform === 'xiaohongshu' ? { xhsMode: xhsMode.value } : {})
+        ...(platform === 'xiaohongshu' ? { xhsMode: xhsMode.value } : {}),
+        ...(isEcommerce ? { ecomMode: ecomMode.value, reviewFilter: reviewFilter.value } : {})
       })
       await pollJob(created.id)
     } catch (cause) {
@@ -375,6 +415,8 @@ export function useCollect() {
     applySuggestedBudget,
     resetBudgetDefaults,
     xhsMode,
+    ecomMode,
+    reviewFilter,
     loading,
     error,
     result,

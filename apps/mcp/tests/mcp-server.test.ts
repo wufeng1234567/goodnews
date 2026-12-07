@@ -2034,5 +2034,49 @@ describe('@goodnews/mcp server protocol integration (Phase 92)', () => {
     }
     expect(parsedInsights.hotVoice?.sentimentInverted).toBe(true)
     expect(parsedInsights.threadDebates?.[0]?.kind).toBe('answered_qa')
+
+    const jdCollect = await client.callTool({
+      name: 'goodnews_collect_comments',
+      arguments: {
+        url: 'https://item.jd.com/100012043978.html',
+        ecomMode: 'guarded_comments',
+        reviewFilter: 'append',
+        maxParentPages: 2
+      }
+    })
+    expect(jdCollect.isError).toBeFalsy()
+    expect(calls[4]).toEqual({
+      method: 'POST',
+      path: '/comments/fetch',
+      body: {
+        url: 'https://item.jd.com/100012043978.html',
+        maxComments: 80,
+        includeReplies: true,
+        maxParentPages: 2,
+        ecomMode: 'guarded_comments',
+        reviewFilter: 'append'
+      }
+    })
+
+    const tbInsights = await client.callTool({
+      name: 'goodnews_comment_insights',
+      arguments: {
+        url: 'https://detail.tmall.com/item.htm?id=675803888565',
+        ecomMode: 'guarded_comments',
+        reviewFilter: 'negative',
+        sourcePlatform: 'taobao'
+      }
+    })
+    expect(tbInsights.isError).toBeFalsy()
+    expect(calls[5]).toEqual({
+      method: 'POST',
+      path: '/comments/insights',
+      body: {
+        url: 'https://detail.tmall.com/item.htm?id=675803888565',
+        sourcePlatform: 'taobao',
+        ecomMode: 'guarded_comments',
+        reviewFilter: 'negative'
+      }
+    })
   })
 })

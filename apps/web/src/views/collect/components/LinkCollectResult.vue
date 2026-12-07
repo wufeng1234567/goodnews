@@ -44,6 +44,11 @@ const hasComments = computed(
   () => props.tableRows.length > 0 && (props.result?.totalFetched ?? 0) > 0
 )
 
+const isEcommerceResult = computed(
+  () => props.result?.content.platform === 'taobao' || props.result?.content.platform === 'jd'
+)
+const replyGroupLabel = computed(() => (isEcommerceResult.value ? '追评/回复' : '楼中楼'))
+
 const fetchStats = computed(() => props.result?.fetchStats ?? null)
 
 const parentRowCount = computed(
@@ -168,9 +173,12 @@ const WARNING_TEXT: Record<string, string> = {
   douyin_replies_need_login: '抖音楼中楼需要登录态，本次仅采集一级评论',
   douyin_replies_failed: '部分抖音楼中楼采集失败',
   douyin_guest_mode: '抖音免登录访客模式：详情来自移动分享页，评论受匿名限制（安全无封号风险）',
+  douyin_browser_assisted: '已通过本机隔离浏览器安全补齐抖音父热评与高赞楼中楼',
   douyin_rate_limited: '抖音触发频控保护（已自动进入 15 分钟冷却）',
   bilibili_rate_limited: 'B 站接口频控限流（-412/-352），已自动停机保留已采数据',
   bilibili_wbi_fallback: 'WBI 签名未就绪，已回退 classic 评论接口',
+  bilibili_guest_top_preview:
+    'B站匿名访客仅返回前 3–4 条置顶/父热评（楼中楼热评已完整展开）；设置页登录可解锁多页父评',
   xiaohongshu_detail_unavailable: '未捕获到小红书笔记详情，标题为占位',
   xiaohongshu_zero_login_note_only:
     '免登录安全模式：仅提取笔记正文、标签与公开互动，零封号风险；如需分析评论请用「评价文本导入」',
@@ -179,7 +187,14 @@ const WARNING_TEXT: Record<string, string> = {
     '小红书子评论接口触发风控（错误码 300013），本次仅保留已加载的楼中楼，请稍后降低频率重试',
   xiaohongshu_replies_partial: '小红书部分楼中楼未展开（页面未加载完）',
   xiaohongshu_truncated: '已达到评论数量上限',
-  xiaohongshu_comments_empty: '未捕获到评论，可能该笔记已关闭评论'
+  xiaohongshu_comments_empty: '未捕获到评论，可能该笔记已关闭评论',
+  taobao_auth_or_paste_required:
+    '未绑定淘宝/天猫小号：默认安全探测不发全量评接口，可在设置页小号登录或改用右侧零风控「评价文本/JSON导入」',
+  taobao_risk_cooldown:
+    '淘宝/天猫触发风控验证，已立即熔断保护并进入 6 小时冷却；请直接粘贴页面评价或 Network JSON 分析',
+  jd_auth_or_paste_required:
+    '京东匿名态受限未拉取全量评价，可在设置页登录小号、勾选小号低频取评，或改用零风控「评价文本/JSON导入」',
+  jd_risk_cooldown: '京东触发频率/安全限制，已熔断冷却 2 小时保护账号'
 }
 
 function warningText(key: string): string {
@@ -220,7 +235,7 @@ function warningText(key: string): string {
           </p>
           <p v-if="fetchStats" class="lcr__stats-line">
             实际请求 {{ fetchStats.totalRequestsUsed }}/{{ fetchStats.requestBudget }} 次 · 父评
-            {{ fetchStats.parentCommentsCount }} 条 · 楼中楼
+            {{ fetchStats.parentCommentsCount }} 条 · {{ replyGroupLabel }}
             {{ fetchStats.replyCommentsCount }} 条（{{
               fetchStats.sortMode === 'hot' ? '热评排序' : '最新排序'
             }}）
@@ -307,7 +322,7 @@ function warningText(key: string): string {
             :class="{ 'is-active': commentFilter === 'reply' }"
             @click="commentFilter = 'reply'"
           >
-            仅楼中楼热评 ({{ replyRowCount }})
+            {{ isEcommerceResult ? `仅追评/回复 (${replyRowCount})` : `仅楼中楼热评 (${replyRowCount})` }}
           </button>
         </div>
 
@@ -329,7 +344,7 @@ function warningText(key: string): string {
                 <td>{{ comment.replyCount }}</td>
                 <td class="lcr__text" :class="{ 'is-reply': comment.parentPlatformCommentId !== null }">
                   <span v-if="comment.parentPlatformCommentId !== null" class="lcr__reply-tag">
-                    ↳ 楼中楼
+                    ↳ {{ replyGroupLabel }}
                   </span>
                   {{ comment.text }}
                 </td>

@@ -1,6 +1,8 @@
 import { apiFetch } from './client'
 
 export type XhsCollectMode = 'safe_note_only' | 'guarded_comments'
+export type EcommerceCollectMode = 'safe_probe' | 'guarded_comments'
+export type ReviewFilter = 'all_hot' | 'negative' | 'append' | 'with_media'
 export type PlatformAuthMode = 'guest_free' | 'guest_first' | 'login_guarded'
 export type PlatformRiskLevel = 'low' | 'medium' | 'high'
 export type CommentSortMode = 'hot' | 'latest'
@@ -12,7 +14,7 @@ export type CollectContentKind =
   | 'general'
 export type CollectWorthinessTier = 'recommended' | 'worth_trying' | 'low_value'
 export type DiscoverSocialVideosOrder = 'smart' | 'comments' | 'pubdate' | 'click' | 'totalrank'
-export type CommentThreadDebateKind = 'debunk' | 'answered_qa' | 'echo_pain'
+export type CommentThreadDebateKind = 'debunk' | 'append_reversal' | 'answered_qa' | 'echo_pain'
 
 export type CommentFetchStats = {
   sortMode: CommentSortMode
@@ -46,7 +48,7 @@ export type CollectCandidateAdvisory = {
 }
 
 export type SocialVideoCandidate = {
-  platform: 'bilibili' | 'douyin' | 'xiaohongshu'
+  platform: 'bilibili' | 'douyin' | 'xiaohongshu' | 'taobao' | 'jd'
   contentId: string
   bvid?: string
   aid?: number
@@ -182,6 +184,8 @@ export function collectComments(input: {
   maxComments: number
   includeReplies: boolean
   xhsMode?: XhsCollectMode
+  ecomMode?: EcommerceCollectMode
+  reviewFilter?: ReviewFilter
   sortMode?: CommentSortMode
   maxParentPages?: number
   maxReplyRoots?: number
@@ -277,6 +281,8 @@ export function createCommentJob(input: {
   maxComments: number
   includeReplies: boolean
   xhsMode?: XhsCollectMode
+  ecomMode?: EcommerceCollectMode
+  reviewFilter?: ReviewFilter
   sortMode?: CommentSortMode
   maxParentPages?: number
   maxReplyRoots?: number

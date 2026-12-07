@@ -180,9 +180,11 @@ export {
   type CommentThreadDebateKind,
   type DiscoverSocialVideosOrder,
   type DiscoverSocialVideosResult,
+  type EcommerceCollectMode,
   type PlatformAuthMode,
   type PlatformCapabilityItem,
   type PlatformRiskLevel,
+  type ReviewFilter,
   type SocialVideoCandidate,
   type StoredCommentRow,
   type XhsCollectMode
@@ -243,7 +245,7 @@ export function getAgentSession(
   return apiFetch(`/agent/sessions/${id}`)
 }
 
-export type PlatformName = 'bilibili' | 'douyin' | 'xiaohongshu' | 'x'
+export type PlatformName = 'bilibili' | 'douyin' | 'xiaohongshu' | 'taobao' | 'jd' | 'x'
 
 export type PlatformCredentialView = {
   platform: PlatformName
