@@ -18,7 +18,7 @@ import type { ModelConfigService } from '../model-config/service.js'
 import type { XSearchApiConfigService } from '../x-public/search-api-config.js'
 import {
   CHANNEL_LABELS, TIME_RANGE_HOURS, isContentFarmOrCourseSpam, isCourseLeadSpamText,
-  isOfficialOrCuratedLearnHost, runDomesticNewsChannel, runGithubChannel,
+  isGuideUrlBlocked, isOfficialOrCuratedLearnHost, runDomesticNewsChannel, runGithubChannel,
   runHnChannel, runXSearchChannel, runZhGuidesChannel
 } from './channels.js'
 import { runAiWebSearchChannel, runRedditChannel } from './web-channels.js'
@@ -251,6 +251,7 @@ export function dedupeAndSort(
   const byUrl = new Map<string, KeywordSearchItem>()
   const byTitleKey = new Map<string, KeywordSearchItem>()
   for (const item of items) {
+    if ((item.channel === 'web' || item.channel === 'zh_guides') && isGuideUrlBlocked(item.url)) continue
     if (byUrl.has(item.url)) continue
     const tKey = buildTitleKey(item.title)
     if (tKey.length >= 8 && byTitleKey.has(tKey)) continue
@@ -509,8 +510,13 @@ export class KeywordSearchService {
 
         if (channel === 'web') {
           const res = await runAiWebSearchChannel(query, scope, timeRange, channelSignal, channelModelConfig, plan.keywords ?? [], plan.intent)
-          const { kept, relaxed } = filterWithEvergreenFallback(res.items, timeRange, Date.now(), plan.keywords ?? [], plan.intent)
-          recordChannel({ ...res.stat, count: kept.length, ...(relaxed ? { message: '近时段暂无新帖，已展示近期有效官网与攻略' } : {}) }, kept)
+          const liveItems = res.items.filter((item) => !isGuideUrlBlocked(item.url))
+          const { kept, relaxed } = filterWithEvergreenFallback(liveItems, timeRange, Date.now(), plan.keywords ?? [], plan.intent)
+          recordChannel({
+            ...res.stat, count: kept.length,
+            ...(kept.length === 0 && res.stat.status === 'ok' ? { status: 'empty' as const, message: '未检索到有效页面' } : {}),
+            ...(relaxed ? { message: '近时段暂无新帖，已展示近期有效官网与攻略' } : {})
+          }, kept)
           return
         }
 

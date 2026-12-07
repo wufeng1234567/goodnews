@@ -141,7 +141,8 @@ const BLOCKED_GUIDE_PATH_RE = /\/(?:intl|webhp|sign_in|login|signin|auth)\b/i
 const BLOCKED_GUIDE_HOSTS = [
   'baike.baidu.com', 'hanyu.baidu.com', 'dict.baidu.com', 'zdic.net', 'stargazers.cn',
   'codekk.com', 'stringers.io', 'kkgithub.com', 'bgithub.xyz', 'dgithub.xyz',
-  'gitclone.com', 'githubfast.com', 'gitcode.net', 'blog.gitcode.com'
+  'gitclone.com', 'githubfast.com', 'gitcode.net', 'blog.gitcode.com',
+  'bk.taobao.com', 'goods.taobao.com'
 ]
 
 const CONTENT_FARM_HOSTS = [
@@ -598,7 +599,9 @@ export async function runZhGuidesChannel(
 
     const deduped = new Map<string, KeywordSearchItem>()
     for (const directItem of directCommunityItems) {
-      if (!deduped.has(directItem.url)) deduped.set(directItem.url, directItem)
+      if (!isGuideUrlBlocked(directItem.url) && !deduped.has(directItem.url)) {
+        deduped.set(directItem.url, directItem)
+      }
       if (deduped.size >= 12) break
     }
     const appendGuideHits = (
@@ -657,8 +660,7 @@ export async function runZhGuidesChannel(
       }
     }
 
-    const items = [...deduped.values()]
-    await enrichMissingDates(items, 5, signal)
+    const items = await enrichMissingDates([...deduped.values()], 5, signal)
     return {
       stat: {
         channel: 'zh_guides',

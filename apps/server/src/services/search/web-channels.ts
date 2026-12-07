@@ -157,13 +157,90 @@ export function extractPublishedDateFromHtmlSnippet(html: string, url = ''): str
   return inferExactDateFromTextOrUrl(visibleHeader, url)
 }
 
-async function readResponsePrefixUtf8(
+const DEAD_URL_PATH_RE =
+  /(?:^|\/)(?:404|not[-_]?found|page[-_]?not[-_]?found|deleted|expired)(?:\.s?html?)?(?:\/|$)/i
+const SOFT_404_SIGNAL_RE =
+  /商品百科\s*404|页面(?:已经?)?失效|页面不存在|已失效或已经?下架|该页面已被?删除|内容已被?删除|内容不存在|404\s*Not\s*Found|Page\s*Not\s*Found|This\s+page\s+(?:cannot|could\s+not)\s+be\s+found|Sorry,\s*this\s+page\s+isn['’]?t\s+available/i
+const EXPLICIT_DEAD_BODY_CUE_RE =
+  /商品百科\s*404|很抱歉|您访问的页面|已经?下架|已(?:被)?删除|This\s+page\s+(?:cannot|could\s+not)\s+be\s+found|Sorry,\s*this\s+page\s+isn['’]?t\s+available/i
+const TITLE_ONLY_404_RE =
+  /^(?:404(?:\s*(?:error|错误|页面))?|error\s*404|找不到(?:该)?页面|您访问的页面(?:不存在|已失效))(?:\s*[-_|·—]\s*.*)?$|(?:^|[-_|·—]\s*)404(?:\s*页面)?$/i
+const TECH_404_ARTICLE_RE =
+  /(?:(?:如何|怎么|排查|排障|修复|解决|处理|详解|配置|自定义|nginx|apache|http\s*状态码)|(?:\b(?:how\s+to|fix(?:ing)?|solve|troubleshoot(?:ing)?|debug(?:ging)?|handle|handling|custom)\b))[^。！？\n]{0,36}(?:404|页面不存在|not\s*found)|(?:404|not\s*found)[^。！？\n]{0,24}(?:报错|排查|排障|修复|解决|教程|指南|原理|详解|状态码|错误原因|\b(?:fix|solution|troubleshoot(?:ing)?|tutorial|guide|handling)\b)/i
+const HIGH_RISK_DEADLINK_HOST_RE =
+  /(?:^|\.)(?:taobao\.com|tmall\.com|jd\.com|1688\.com|pinduoduo\.com|suning\.com|vip\.com|smzdm\.com|zhidao\.baidu\.com|wenwen\.sogou\.com|wenda\.so\.com|baike\.sogou\.com|baike\.so\.com)$/i
+
+const SOFT_404_SHORT_BODY_MAX_CHARS = 1_200
+
+function isHighRiskDeadLinkHost(rawUrl: string): boolean {
+  try {
+    return HIGH_RISK_DEADLINK_HOST_RE.test(new URL(rawUrl).hostname.toLowerCase())
+  } catch {
+    return false
+  }
+}
+
+/** 判定网页响应是否为硬 404 / 重定向 404 / 软 404 失效页，同时放行 401/403/429 反爬页与正常 404 排障博客。 */
+export function isDeadOrSoft404Response(input: {
+  status: number
+  finalUrl?: string | null
+  html?: string | null
+}): boolean {
+  const { status, finalUrl, html } = input
+  if (status === 401 || status === 403 || status === 429) return false
+  if (status === 404 || status === 410 || status === 451 || status >= 500) return true
+
+  if (finalUrl) {
+    let pathname = finalUrl
+    try {
+      pathname = new URL(finalUrl).pathname
+    } catch {
+      pathname = finalUrl.split(/[?#]/)[0] ?? finalUrl
+    }
+    if (DEAD_URL_PATH_RE.test(pathname)) return true
+  }
+
+  if (!html) return false
+  const headSlice = html.slice(0, 16_384)
+  const titleMatch = headSlice.match(/<title\b[^>]*>([\s\S]*?)<\/title>/i)
+  const title = titleMatch?.[1] ? cleanText(decodeEntities(titleMatch[1])) : ''
+  const isTech404Title = Boolean(title) && TECH_404_ARTICLE_RE.test(title)
+
+  if (title && !isTech404Title && (SOFT_404_SIGNAL_RE.test(title) || TITLE_ONLY_404_RE.test(title))) {
+    return true
+  }
+
+  const bodyRaw = html
+    .slice(0, WEB_DATE_PROBE_MAX_BYTES)
+    .replace(/<head\b[^>]*>[\s\S]*?<\/head>/gi, ' ')
+    .replace(/<title\b[^>]*>[\s\S]*?<\/title>/gi, ' ')
+    .replace(
+      /<(?:script|style|noscript|svg|template)\b[^>]*>[\s\S]*?(?:<\/(?:script|style|noscript|svg|template)>|$)/gi,
+      ' '
+    )
+  const visibleText = cleanText(decodeEntities(stripHtml(bodyRaw)))
+  const bodySample = visibleText.slice(0, 8_192)
+  if (!bodySample || !SOFT_404_SIGNAL_RE.test(bodySample)) return false
+  if (isTech404Title || TECH_404_ARTICLE_RE.test(bodySample)) return false
+
+  return visibleText.length <= SOFT_404_SHORT_BODY_MAX_CHARS || EXPLICIT_DEAD_BODY_CUE_RE.test(bodySample)
+}
+
+async function readResponsePrefixText(
   res: Awaited<ReturnType<typeof proxyFetch>>,
-  maxBytes: number
+  maxBytes: number,
+  contentType = ''
 ): Promise<string> {
   const reader = res.body?.getReader?.()
   if (!reader) return (await res.text()).slice(0, maxBytes)
-  const decoder = new TextDecoder('utf-8', { fatal: false })
+  const charset = /charset\s*=\s*["']?(gbk|gb2312|gb18030)/i.test(contentType) ? 'gb18030' : 'utf-8'
+  const decoder = (() => {
+    try {
+      return new TextDecoder(charset, { fatal: false })
+    } catch {
+      return new TextDecoder('utf-8', { fatal: false })
+    }
+  })()
   let total = 0
   let out = ''
   try {
@@ -182,11 +259,21 @@ async function readResponsePrefixUtf8(
   return out
 }
 
-async function probeWebpagePublishedAt(url: string, signal?: AbortSignal): Promise<string | null> {
-  if (!isSafePublicProbeUrl(url) || signal?.aborted) return null
+export type WebpageProbeResult = {
+  dead: boolean
+  publishedAt: string | null
+}
+
+/** 复用单轮前 64KB 轻量读取同时核验链接活性（硬/重定向/软 404）并提取真实发布日期。 */
+export async function probeWebpageLivenessAndDate(
+  url: string,
+  signal?: AbortSignal,
+  fetchFn: typeof proxyFetch = proxyFetch
+): Promise<WebpageProbeResult> {
+  if (!isSafePublicProbeUrl(url) || signal?.aborted) return { dead: false, publishedAt: null }
   try {
-    // 不发送 Range 头，避免 gzip/br 响应返回半截压缩流触发 Z_BUF_ERROR；readResponsePrefixUtf8 读满 64KB 后自动取消流
-    const res = await proxyFetch(
+    // 不发送 Range 头，避免 gzip/br 响应返回半截压缩流触发 Z_BUF_ERROR；readResponsePrefixText 读满 64KB 后自动取消流
+    const res = await fetchFn(
       url,
       {
         headers: {
@@ -197,6 +284,11 @@ async function probeWebpagePublishedAt(url: string, signal?: AbortSignal): Promi
       },
       { mode: 'auto' }
     )
+    const finalUrl = res.url || url
+    if (isDeadOrSoft404Response({ status: res.status, finalUrl })) {
+      await res.body?.cancel?.().catch(() => undefined)
+      return { dead: true, publishedAt: null }
+    }
     const contentType = (res.headers?.get?.('content-type') ?? '').toLowerCase()
     if (
       !res.ok ||
@@ -206,32 +298,78 @@ async function probeWebpagePublishedAt(url: string, signal?: AbortSignal): Promi
         !contentType.includes('text/'))
     ) {
       await res.body?.cancel?.().catch(() => undefined)
-      return null
+      return { dead: false, publishedAt: null }
     }
-    return extractPublishedDateFromHtmlSnippet(
-      await readResponsePrefixUtf8(res, WEB_DATE_PROBE_MAX_BYTES),
-      url
-    )
+    const html = await readResponsePrefixText(res, WEB_DATE_PROBE_MAX_BYTES, contentType)
+    if (isDeadOrSoft404Response({ status: res.status, finalUrl, html })) {
+      return { dead: true, publishedAt: null }
+    }
+    return {
+      dead: false,
+      publishedAt: extractPublishedDateFromHtmlSnippet(html, finalUrl)
+    }
   } catch {
-    return null
+    return { dead: false, publishedAt: null }
   }
 }
 
-/** 对缺失发布时间的网页/攻略条目并发轻量读取前 64KB HTML 提取真实发布日期。 */
+function selectProbeTargets(items: KeywordSearchItem[], maxProbes: number): KeywordSearchItem[] {
+  if (maxProbes <= 0 || items.length === 0) return []
+  const chosen: KeywordSearchItem[] = []
+  const seen = new Set<KeywordSearchItem>()
+  const pushIfEligible = (item: KeywordSearchItem) => {
+    if (chosen.length >= maxProbes || seen.has(item) || !isSafePublicProbeUrl(item.url)) return
+    try {
+      if (new URL(item.url).hostname.toLowerCase() === 'news.google.com') return
+    } catch {
+      return
+    }
+    seen.add(item)
+    chosen.push(item)
+  }
+  for (const item of items) if (isHighRiskDeadLinkHost(item.url)) pushIfEligible(item)
+  for (const item of items) if (item.publishedAt === null) pushIfEligible(item)
+  for (const item of items) pushIfEligible(item)
+  return chosen
+}
+
+export type EnrichDateProbeOptions = {
+  probeFn?: (url: string, signal?: AbortSignal) => Promise<WebpageProbeResult>
+}
+
+/** 对网页/攻略条目并发轻量读取前 64KB HTML：补齐缺失发布日期并自动剔除硬/软 404 死链。 */
 export async function enrichMissingDates(
   items: KeywordSearchItem[],
   maxProbes = WEB_DATE_PROBE_TOP_N,
-  signal?: AbortSignal
-): Promise<void> {
-  if (process.env.NODE_ENV === 'test' || signal?.aborted || items.length === 0) return
-  const undatedTargets = items.filter((item) => item.publishedAt === null).slice(0, maxProbes)
-  if (undatedTargets.length === 0) return
+  signal?: AbortSignal,
+  options?: EnrichDateProbeOptions
+): Promise<KeywordSearchItem[]> {
+  const probeFn = options?.probeFn
+  if ((!probeFn && process.env.NODE_ENV === 'test') || signal?.aborted || items.length === 0) {
+    return items
+  }
+  const targets = selectProbeTargets(items, maxProbes)
+  if (targets.length === 0) return items
+  const runProbe = probeFn ?? probeWebpageLivenessAndDate
+  const deadItems = new Set<KeywordSearchItem>()
   await Promise.allSettled(
-    undatedTargets.map(async (target) => {
-      const probed = await probeWebpagePublishedAt(target.url, signal)
-      if (probed) target.publishedAt = probed
+    targets.map(async (target) => {
+      const probed = await runProbe(target.url, signal)
+      if (probed.dead) {
+        deadItems.add(target)
+        return
+      }
+      if (target.publishedAt === null && probed.publishedAt) {
+        target.publishedAt = probed.publishedAt
+      }
     })
   )
+  if (deadItems.size > 0) {
+    for (let i = items.length - 1; i >= 0; i -= 1) {
+      if (deadItems.has(items[i]!)) items.splice(i, 1)
+    }
+  }
+  return items
 }
 
 export async function runAiWebSearchChannel(
@@ -362,8 +500,7 @@ export async function runAiWebSearchChannel(
     for (const hit of orderHitsForLearn(sogouRes.value)) appendHit(hit, 'domestic', true)
   }
 
-  const items = [...deduped.values()]
-  await enrichMissingDates(items, WEB_DATE_PROBE_TOP_N, signal)
+  const items = await enrichMissingDates([...deduped.values()], WEB_DATE_PROBE_TOP_N, signal)
 
   const llmErr =
     llmRes.status === 'rejected'

@@ -24,7 +24,6 @@ import {
   parseGithubTrendingQueryIntent
 } from '../src/services/search/dev-channels.js'
 import { queryLocalBloggerPool, stripXHotBoilerplate } from '../src/services/search/x-local-pool.js'
-import { buildCompactCommunityQuery } from '../src/services/search/web-channels.js'
 import {
   buildHeuristicPlan,
   buildRulePlan,
@@ -47,10 +46,14 @@ import {
   synthesizeKeywordSearch
 } from '../src/services/search/synthesizer.js'
 import {
+  buildCompactCommunityQuery,
+  enrichMissingDates,
   extractPublishedDateFromHtmlSnippet,
   getRedditCooldownUntilForTest,
   inferRedditSubredditsForQuery,
+  isDeadOrSoft404Response,
   parseRedditSearchPayload,
+  probeWebpageLivenessAndDate,
   resetRedditCircuitBreakerForTest,
   runRedditChannel
 } from '../src/services/search/web-channels.js'
@@ -1401,5 +1404,168 @@ describe('keyword cross-search (Phase 73)', () => {
       }
     })
     expect(seenPrompts[0]).toContain('Focus Angle (LEARN)')
+  })
+
+  it('blocks Taobao SEO encyclopedia hosts and removes hard/redirect/soft-404 dead links without hurting anti-bot or 404 tech guides', async () => {
+    // 1. 淘宝自动 SEO 百科域名拦截
+    expect(isGuideUrlBlocked('https://bk.taobao.com/k/xxx.html')).toBe(true)
+    expect(isGuideUrlBlocked('https://bk.taobao.com/k/nongsuoxiyiye_12420/abc123.html')).toBe(true)
+    expect(isGuideUrlBlocked('https://goods.taobao.com/item/998877.html')).toBe(true)
+    expect(isGuideUrlBlocked('https://item.taobao.com/item.htm?id=998877')).toBe(false)
+
+    // 2. 硬死链状态码 vs 正常大站反爬状态码
+    expect(isDeadOrSoft404Response({ status: 404 })).toBe(true)
+    expect(isDeadOrSoft404Response({ status: 410 })).toBe(true)
+    expect(isDeadOrSoft404Response({ status: 451 })).toBe(true)
+    expect(isDeadOrSoft404Response({ status: 500 })).toBe(true)
+    expect(isDeadOrSoft404Response({ status: 503 })).toBe(true)
+
+    expect(isDeadOrSoft404Response({ status: 401, html: '<title>Unauthorized</title>' })).toBe(false)
+    expect(isDeadOrSoft404Response({ status: 403, html: '<title>Just a moment</title>' })).toBe(false)
+    expect(isDeadOrSoft404Response({ status: 429, html: '<title>Too Many Requests</title>' })).toBe(false)
+
+    // 3. 404 跳转路径与淘宝商品百科软 404
+    expect(
+      isDeadOrSoft404Response({
+        status: 200,
+        finalUrl: 'https://bk.taobao.com/404.html',
+        html: '<html><head><title>淘宝 - 商品百科404</title></head><body><p>很抱歉，您访问的页面已经失效或已经下架</p></body></html>'
+      })
+    ).toBe(true)
+    expect(
+      isDeadOrSoft404Response({
+        status: 200,
+        finalUrl: 'https://bk.taobao.com/404.html'
+      })
+    ).toBe(true)
+    expect(
+      isDeadOrSoft404Response({
+        status: 200,
+        finalUrl: 'https://example.com/article/page-not-found.html'
+      })
+    ).toBe(true)
+    expect(
+      isDeadOrSoft404Response({
+        status: 200,
+        finalUrl: 'https://example.com/item/detail',
+        html: '<html><head><title>淘宝 - 商品百科404</title></head><body><div>很抱歉，您访问的页面已经失效或已经下架</div></body></html>'
+      })
+    ).toBe(true)
+    expect(
+      isDeadOrSoft404Response({
+        status: 200,
+        finalUrl: 'https://example.com/item/detail',
+        html: `<html><head><title>某商城</title></head><body><div>很抱歉，您访问的页面已经失效或已经下架</div><div>${'猜你喜欢推荐商品'.repeat(240)}</div></body></html>`
+      })
+    ).toBe(true)
+    expect(
+      isDeadOrSoft404Response({
+        status: 200,
+        finalUrl: 'https://example.com/post/deleted-entry',
+        html: '<html><head><title>社区</title></head><body><p>该页面已被删除</p></body></html>'
+      })
+    ).toBe(true)
+    expect(
+      isDeadOrSoft404Response({
+        status: 200,
+        finalUrl: 'https://example.com/en/missing',
+        html: "<html><head><title>Site</title></head><body><p>Sorry, this page isn't available.</p></body></html>"
+      })
+    ).toBe(true)
+
+    // 4. 正常技术排障文章讨论 HTTP 404 错误不得误杀
+    expect(
+      isDeadOrSoft404Response({
+        status: 200,
+        finalUrl: 'https://blog.example.com/how-to-fix-http-404',
+        html: '<html><head><title>如何修复 HTTP 404 错误</title></head><body><article><h1>如何修复 HTTP 404 错误</h1><p>当访问 Nginx 接口出现 404 Not Found 或页面不存在时，检查 try_files 与路由配置即可解决。</p></article></body></html>'
+      })
+    ).toBe(false)
+    expect(
+      isDeadOrSoft404Response({
+        status: 200,
+        finalUrl: 'https://blog.example.com/nginx-notes',
+        html: `<html><head><title>Nginx 生产运维手记</title></head><body><article>${'常规配置说明与性能调优经验总结。'.repeat(120)} 当后端路由缺失时会返回 404 Not Found 状态码。</article></body></html>`
+      })
+    ).toBe(false)
+
+    // 5. probeWebpageLivenessAndDate 复用单次前 64KB 响应完成活性核验与日期提取
+    const mockFetch = vi.fn(async (url: string) => {
+      if (url.includes('dead-redirect')) {
+        const res = new Response('<html><title>淘宝 - 商品百科404</title></html>', {
+          status: 200,
+          headers: { 'content-type': 'text/html; charset=utf-8' }
+        })
+        Object.defineProperty(res, 'url', { value: 'https://bk.taobao.com/404.html' })
+        return res
+      }
+      if (url.includes('anti-bot')) {
+        return new Response('Forbidden', { status: 403, headers: { 'content-type': 'text/html' } })
+      }
+      if (url.includes('hard-410')) {
+        return new Response('Gone', { status: 410, headers: { 'content-type': 'text/html' } })
+      }
+      return new Response(
+        '<html><head><title>帕尼日化洗衣液实测</title><meta property="article:published_time" content="2026-12-06T08:00:00Z"></head><body><p>正常测评正文</p></body></html>',
+        { status: 200, headers: { 'content-type': 'text/html; charset=utf-8' } }
+      )
+    })
+
+    await expect(
+      probeWebpageLivenessAndDate('https://example.com/dead-redirect', undefined, mockFetch as never)
+    ).resolves.toEqual({ dead: true, publishedAt: null })
+    await expect(
+      probeWebpageLivenessAndDate('https://example.com/anti-bot', undefined, mockFetch as never)
+    ).resolves.toEqual({ dead: false, publishedAt: null })
+    await expect(
+      probeWebpageLivenessAndDate('https://example.com/hard-410', undefined, mockFetch as never)
+    ).resolves.toEqual({ dead: true, publishedAt: null })
+    await expect(
+      probeWebpageLivenessAndDate('https://example.com/live-article', undefined, mockFetch as never)
+    ).resolves.toEqual({ dead: false, publishedAt: '2026-12-06T08:00:00.000Z' })
+
+    // 6. enrichMissingDates 剔除死链（含带日期的高风险站点）并回填存活条目日期
+    const mkWebItem = (id: string, url: string, publishedAt: string | null): KeywordSearchItem => ({
+      id,
+      channel: 'web',
+      sourceName: 'AI 联网',
+      region: 'domestic',
+      title: `帕尼日化洗衣液 ${id}`,
+      zhBrief: null,
+      summary: '帕尼日化 洗衣液 实测',
+      url,
+      author: null,
+      publishedAt,
+      metrics: {},
+      isAdOrReseller: false,
+      tags: []
+    })
+
+    const probeItems = [
+      mkWebItem('dead-taobao', 'https://item.taobao.com/item.htm?id=404', '2026-12-01'),
+      mkWebItem('live-undated', 'https://example.com/review-live', null),
+      mkWebItem('dead-undated', 'https://example.com/review-404', null),
+      mkWebItem('antibot-403', 'https://zhuanlan.zhihu.com/p/123456', null)
+    ]
+    const alive = await enrichMissingDates(probeItems, 4, undefined, {
+      probeFn: async (url) => {
+        if (url.includes('404')) return { dead: true, publishedAt: null }
+        if (url.includes('review-live')) return { dead: false, publishedAt: '2026-12-05T00:00:00.000Z' }
+        return { dead: false, publishedAt: null }
+      }
+    })
+    expect(alive.map((i) => i.id)).toEqual(['live-undated', 'antibot-403'])
+    expect(probeItems.map((i) => i.id)).toEqual(['live-undated', 'antibot-403'])
+    expect(alive.find((i) => i.id === 'live-undated')?.publishedAt).toBe('2026-12-05T00:00:00.000Z')
+
+    // 7. service.ts dedupeAndSort 兜底过滤 web 通道中的 bk.taobao.com 拦截域名
+    const dedupedWeb = dedupeAndSort(
+      [
+        mkWebItem('tb-bk', 'https://bk.taobao.com/k/nongsuoxiyiye_12420/123.html', '2026-12-06T00:00:00.000Z'),
+        mkWebItem('ok-web', 'https://example.com/pani-review', '2026-12-06T00:00:00.000Z')
+      ],
+      splitSearchKeywords('帕尼日化 洗衣液')
+    )
+    expect(dedupedWeb.map((i) => i.id)).toEqual(['ok-web'])
   })
 })
