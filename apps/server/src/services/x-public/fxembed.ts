@@ -1,3 +1,4 @@
+import type { IntelLink } from '@goodnews/contracts'
 import type { WebpageContent } from '../../agent/local-web-tools.js'
 import { asArray, asRecord, asString } from '../../collectors/base.js'
 import { proxyFetch } from '../../infra/net/proxy.js'
@@ -7,7 +8,9 @@ import { cleanText } from '../ingest/clean.js'
 import {
   asFiniteNumber,
   extractFullTweetText,
+  extractParentTweetUrl,
   extractQuotedTweetSummary,
+  extractQuotedTweetUrl,
   extractTweetImages,
   extractTweetOutboundLinks,
   makeTweetTitle,
@@ -18,6 +21,8 @@ import {
 } from './fxembed-detail.js'
 
 export {
+  extractParentTweetUrl,
+  extractQuotedTweetUrl,
   extractTweetImages,
   parseFxEmbedTweetDetail,
   parseXTweetUrl,
@@ -85,16 +90,30 @@ async function fetchJson(
   }
 }
 
-/** 解析 FxEmbed v2 `/2/profile/:handle/statuses` 载荷为统一博主推文数组。 */
-export function parseFxEmbedProfilePayload(
+export type PublicXTimelineItem = ParsedXBloggerTweet & {
+  quotedUrl?: string | null
+  images?: string[]
+  links?: IntelLink[]
+}
+
+function parseFxEmbedProfileEntries(
   payload: unknown,
   requestedHandle: string,
-  options: { includeRetweets?: boolean; includeReplies?: boolean } = {}
-): ParsedXBloggerTweet[] {
+  options: { includeRetweets?: boolean; includeReplies?: boolean; allowImageOnly?: boolean } = {}
+): {
+  authorName: string | null
+  items: PublicXTimelineItem[]
+  nextCursor: string | null
+} {
   const cleanRequested = requestedHandle.trim().replace(/^@+/, '')
   const requestedLower = cleanRequested.toLowerCase()
-  const results = asArray(asRecord(payload).results)
-  const out: ParsedXBloggerTweet[] = []
+  const root = asRecord(payload)
+  const results = asArray(root.results)
+  const cursorObj = asRecord(root.cursor)
+  const nextCursor =
+    asString(cursorObj.bottom) || asString(root.cursor_bottom) || asString(root.next_cursor) || null
+  let resolvedAuthorName = asString(asRecord(root.user).name) || null
+  const out: PublicXTimelineItem[] = []
   const seenIds = new Set<string>()
 
   for (const entry of results) {
@@ -106,7 +125,8 @@ export function parseFxEmbedProfilePayload(
     if (lang === 'zxx') continue
 
     const fullText = extractFullTweetText(item)
-    if (!fullText) continue
+    const images = extractTweetImages(item, 4)
+    if (!fullText && (!options.allowImageOnly || images.length === 0)) continue
 
     const author = asRecord(item.author)
     const authorHandle = asString(author.screen_name).replace(/^@+/, '') || cleanRequested
@@ -123,7 +143,12 @@ export function parseFxEmbedProfilePayload(
     const isReply = Boolean(replyingTo && replyingTo.toLowerCase() !== requestedLower)
     if (isReply && !options.includeReplies) continue
 
+    if (!resolvedAuthorName && !isRetweet && authorHandle.toLowerCase() === requestedLower && authorName) {
+      resolvedAuthorName = authorName
+    }
+
     const quotedText = extractQuotedTweetSummary(item)
+    const quotedUrl = extractQuotedTweetUrl(item)
     const postType = isRetweet
       ? 'retweet'
       : isReply
@@ -134,7 +159,13 @@ export function parseFxEmbedProfilePayload(
 
     const rawUrl = asString(item.url) || `https://x.com/${authorHandle}/status/${id}`
     const url = normalizeGlobalUrl(rawUrl)
-    const oneLine = cleanText(fullText)
+    const effectiveText = fullText || `[附图推文 ${images.length} 张]`
+    const oneLine = cleanText(effectiveText)
+    const quoteNode = asRecord(item.quote)
+    const links = extractTweetOutboundLinks([fullText, quotedText ?? ''].filter(Boolean).join('\n'), {
+      rawNodes: [item, ...(Object.keys(quoteNode).length > 0 ? [quoteNode] : [])],
+      selfTweetId: id
+    })
 
     seenIds.add(id)
     out.push({
@@ -142,7 +173,7 @@ export function parseFxEmbedProfilePayload(
       bloggerHandle: isRetweet ? cleanRequested : authorHandle,
       bloggerName: isRetweet ? cleanRequested : authorName,
       postType,
-      title: makeTweetTitle(fullText),
+      title: makeTweetTitle(effectiveText),
       summary: oneLine.slice(0, 1600),
       url,
       publishedAt: parseTweetTimestamp(item.created_timestamp, item.created_at),
@@ -154,11 +185,139 @@ export function parseFxEmbedProfilePayload(
         views: asFiniteNumber(item.views)
       },
       quotedText,
-      lang
+      lang,
+      ...(quotedUrl ? { quotedUrl } : {}),
+      ...(images.length > 0 ? { images } : {}),
+      ...(links.length > 0 ? { links } : {})
     })
   }
 
-  return out
+  return { authorName: resolvedAuthorName, items: out, nextCursor }
+}
+
+/** 解析 FxEmbed v2 `/2/profile/:handle/statuses` 载荷为带引用链接/附图/外链的增强时间线分页。 */
+export function parseFxEmbedTimelinePayload(
+  payload: unknown,
+  requestedHandle: string,
+  options: { includeRetweets?: boolean; includeReplies?: boolean } = {}
+): {
+  authorName: string | null
+  items: PublicXTimelineItem[]
+  nextCursor: string | null
+} {
+  return parseFxEmbedProfileEntries(payload, requestedHandle, {
+    ...options,
+    allowImageOnly: true
+  })
+}
+
+/** 解析 FxEmbed v2 `/2/profile/:handle/statuses` 载荷为统一博主推文数组。 */
+export function parseFxEmbedProfilePayload(
+  payload: unknown,
+  requestedHandle: string,
+  options: { includeRetweets?: boolean; includeReplies?: boolean } = {}
+): ParsedXBloggerTweet[] {
+  return parseFxEmbedProfileEntries(payload, requestedHandle, {
+    ...options,
+    allowImageOnly: false
+  }).items.map(
+    ({ quotedUrl: _q, images: _img, links: _l, ...tweet }): ParsedXBloggerTweet => {
+      void _q
+      void _img
+      void _l
+      return tweet
+    }
+  )
+}
+
+/** 免登录拉取任意 X 用户的近期时间线（支持 cursor 翻页最多 2 页，并提取 quotedUrl / images / links）。 */
+export async function fetchPublicXUserTimeline(
+  handle: string,
+  options: {
+    limit?: number
+    includeReplies?: boolean
+    includeRetweets?: boolean
+    signal?: AbortSignal
+  } = {}
+): Promise<{
+  authorName: string | null
+  items: PublicXTimelineItem[]
+}> {
+  const cleanHandle = handle.trim().replace(/^@+/, '')
+  if (!cleanHandle) return { authorName: null, items: [] }
+
+  const limit = Math.min(50, Math.max(1, Math.floor(options.limit ?? 20)))
+  const count = Math.min(40, Math.max(1, limit))
+  const withReplies = options.includeReplies ? 1 : 0
+  const baseUrl = `${FX_V2}/profile/${encodeURIComponent(cleanHandle)}/statuses?count=${count}&with_replies=${withReplies}`
+
+  const backoffs = [700, 1_400]
+  let lastStatus = 0
+  let firstPage: {
+    authorName: string | null
+    items: PublicXTimelineItem[]
+    nextCursor: string | null
+  } | null = null
+
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    if (options.signal?.aborted) break
+    const res = await fetchJson(baseUrl, PROFILE_TIMEOUT_MS, options.signal)
+    lastStatus = res.status
+    if (res.ok && res.data) {
+      const parsed = parseFxEmbedTimelinePayload(res.data, cleanHandle, options)
+      if (parsed.items.length > 0 || attempt === 2) {
+        firstPage = parsed
+        break
+      }
+    }
+    if (attempt < 2 && (res.status === 404 || res.status >= 500 || res.ok)) {
+      await sleepAbortable(backoffs[attempt] ?? 1_000, options.signal)
+      continue
+    }
+    break
+  }
+
+  if (!firstPage) {
+    if (lastStatus >= 400) {
+      throw new Error(`FxEmbed 接口返回 HTTP ${lastStatus}`)
+    }
+    return { authorName: null, items: [] }
+  }
+
+  let authorName = firstPage.authorName
+  const items: PublicXTimelineItem[] = []
+  const seenIds = new Set<string>()
+  for (const item of firstPage.items) {
+    if (seenIds.has(item.tweetId)) continue
+    seenIds.add(item.tweetId)
+    items.push(item)
+  }
+
+  // 当调用方需要 >20 条历史动态且首屏返回了 bottom cursor 时，最多补拉第 2 页以免超时
+  if (limit > 20 && items.length < limit && firstPage.nextCursor && !options.signal?.aborted) {
+    const page2Count = Math.min(40, Math.max(10, limit - items.length))
+    const page2Url = `${FX_V2}/profile/${encodeURIComponent(cleanHandle)}/statuses?count=${page2Count}&with_replies=${withReplies}&cursor=${encodeURIComponent(firstPage.nextCursor)}`
+    try {
+      const page2Res = await fetchJson(page2Url, PROFILE_TIMEOUT_MS, options.signal)
+      if (page2Res.ok && page2Res.data) {
+        const page2 = parseFxEmbedTimelinePayload(page2Res.data, cleanHandle, options)
+        if (!authorName && page2.authorName) authorName = page2.authorName
+        for (const item of page2.items) {
+          if (seenIds.has(item.tweetId)) continue
+          seenIds.add(item.tweetId)
+          items.push(item)
+          if (items.length >= limit) break
+        }
+      }
+    } catch {
+      // 第 2 页翻页失败不丢弃首屏已拉到的有效时间线
+    }
+  }
+
+  return {
+    authorName,
+    items: items.slice(0, limit)
+  }
 }
 
 /** 免登录拉取指定 X 博主的近期推文列表（基于 FxEmbed v2，瞬态失败自动退避重试最多 2 次）。 */
@@ -249,6 +408,13 @@ export async function fetchPublicXTweetDetail(
       const likes = asFiniteNumber(d.likes)
       const retweets = asFiniteNumber(d.retweets)
       const comments = asFiniteNumber(d.replies)
+      const qrtUrl = asString(d.qrtURL).trim()
+      const quotedUrl = qrtUrl && /^https?:\/\//i.test(qrtUrl) ? normalizeGlobalUrl(qrtUrl) : null
+      const replyingToId = asString(d.replyingToID).trim()
+      const replyingToUser = asString(d.replyingTo).replace(/^@+/, '').trim()
+      const parentUrl = /^\d+$/.test(replyingToId)
+        ? normalizeGlobalUrl(`https://x.com/${replyingToUser || 'i'}/status/${replyingToId}`)
+        : null
       return {
         url: normalizeGlobalUrl(asString(d.tweetURL) || canonicalUrl),
         author: handle,
@@ -262,6 +428,8 @@ export async function fetchPublicXTweetDetail(
         },
         content,
         images,
+        ...(parentUrl ? { parentUrl } : {}),
+        ...(quotedUrl ? { quotedUrl } : {}),
         comments: [],
         links: extractTweetOutboundLinks(text, { rawNodes: [d], selfTweetId: parsed.tweetId })
       }
@@ -290,6 +458,7 @@ export async function fetchPublicXTweetDetail(
       )
       const likes = asFiniteNumber(d.favorite_count)
       const comments = asFiniteNumber(d.conversation_count)
+      const parentUrl = extractParentTweetUrl(d)
       return {
         url: `https://x.com/${handle || pathPrefix}/status/${parsed.tweetId}`,
         author: handle,
@@ -302,6 +471,7 @@ export async function fetchPublicXTweetDetail(
         },
         content,
         images,
+        ...(parentUrl ? { parentUrl } : {}),
         comments: [],
         links: extractTweetOutboundLinks(text, { rawNodes: [d], selfTweetId: parsed.tweetId })
       }

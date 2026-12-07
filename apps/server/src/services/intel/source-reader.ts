@@ -252,6 +252,11 @@ async function readPrimarySourceUrl(
         metrics: detail.metrics,
         content: detail.content || null,
         ...(detail.images.length > 0 ? { images: detail.images } : {}),
+        ...(detail.parentUrl ? { parentUrl: detail.parentUrl } : {}),
+        ...(detail.quotedUrl ? { quotedUrl: detail.quotedUrl } : {}),
+        ...(detail.collapsedLowSignalCount !== undefined && detail.collapsedLowSignalCount > 0
+          ? { collapsedLowSignalCount: detail.collapsedLowSignalCount }
+          : {}),
         comments: detail.comments,
         links: detail.links
       }
@@ -481,7 +486,12 @@ export async function readSourceUrl(
 
   const route = detectSourceRoute(effectiveUrl)
   const primary = await readPrimarySourceUrl(effectiveUrl, route, options)
-  if (!options.followLinks || !primary.ok || primary.links.length === 0) {
+  const hasFollowCandidates =
+    primary.links.length > 0 ||
+    Boolean(primary.quotedUrl) ||
+    Boolean(primary.parentUrl) ||
+    primary.comments.some((c) => Boolean(c.links && c.links.length > 0))
+  if (!options.followLinks || !primary.ok || !hasFollowCandidates) {
     return primary
   }
 

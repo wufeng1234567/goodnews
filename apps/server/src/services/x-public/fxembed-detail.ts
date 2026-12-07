@@ -14,6 +14,9 @@ const MAX_TWEET_COMMENTS = 30
 const MAX_TWEET_IMAGES = 12
 const MAX_REPLY_IMAGES = 4
 const MAX_OUTBOUND_LINKS = 10
+const MAX_COMBINED_LINKS = 12
+const MAX_COMMENT_LINKS = 4
+const MAX_LOW_SIGNAL_FALLBACK_COMMENTS = 3
 
 const LOW_SIGNAL_REPLY_RE =
   /^(?:666+|牛逼|顶|mark|收藏|插眼|好耶|感谢|谢谢|thanks|thx|ok+|lol|lmao|nice|cool|where(?:\s+is|\s*'s)?\s+(?:the\s+)?link|script\s*link|link\s*(?:pls|please)?|how\??|关闭翻译(?:啊|吧)?|嗯+|哦+|好(?:的|吧)?|哈哈+|笑死|收到|已发|私信(?:我)?|看私信)$/i
@@ -35,6 +38,9 @@ export type PublicXTweetDetail = {
   }
   content: string
   images: string[]
+  parentUrl?: string | null
+  quotedUrl?: string | null
+  collapsedLowSignalCount?: number
   comments: ReadSourceComment[]
   links: IntelLink[]
 }
@@ -131,6 +137,39 @@ export function extractQuotedTweetSummary(raw: Record<string, unknown>): string 
   return `${prefix}${cleanText(qText)}`.slice(0, 400)
 }
 
+/** 从推文回复字段还原父推文链接，便于证据溯源向上追查前文语境。 */
+export function extractParentTweetUrl(raw: Record<string, unknown>): string | null {
+  const rawStatusVal = raw.replying_to_status ?? raw.in_reply_to_status_id_str
+  const statusId = (
+    typeof rawStatusVal === 'number' && Number.isFinite(rawStatusVal)
+      ? String(Math.trunc(rawStatusVal))
+      : asString(rawStatusVal)
+  ).trim()
+  if (!/^\d+$/.test(statusId)) return null
+  const replyingTo = (asString(raw.replying_to) || asString(raw.in_reply_to_screen_name))
+    .replace(/^@+/, '')
+    .trim()
+  return normalizeGlobalUrl(`https://x.com/${replyingTo || 'i'}/status/${statusId}`)
+}
+
+/** 从引用推文节点提取标准 X 原帖链接，供 1 跳核验与溯源建边使用。 */
+export function extractQuotedTweetUrl(raw: Record<string, unknown>): string | null {
+  const quote = asRecord(raw.quote)
+  const rawQuoteUrl = asString(quote.url).trim()
+  if (rawQuoteUrl && /^https?:\/\//i.test(rawQuoteUrl)) {
+    return normalizeGlobalUrl(rawQuoteUrl)
+  }
+  const rawIdVal = quote.id
+  const qId = (
+    typeof rawIdVal === 'number' && Number.isFinite(rawIdVal)
+      ? String(Math.trunc(rawIdVal))
+      : asString(rawIdVal)
+  ).trim()
+  if (!/^\d+$/.test(qId)) return null
+  const qAuthor = asString(asRecord(quote.author).screen_name).replace(/^@+/, '').trim()
+  return normalizeGlobalUrl(`https://x.com/${qAuthor || 'i'}/status/${qId}`)
+}
+
 function isMediaOrSelfUrl(urlObj: URL, selfTweetId?: string): boolean {
   const host = urlObj.hostname.toLowerCase().replace(/^www\./, '')
   if (host === 't.co' || host === 'pic.x.com' || host === 'pic.twitter.com') return true
@@ -197,9 +236,10 @@ function pushUniqueLink(
   seen: Set<string>,
   rawUrl: string,
   label: string | undefined,
+  maxLinks: number,
   selfTweetId?: string
 ): void {
-  if (links.length >= MAX_OUTBOUND_LINKS) return
+  if (links.length >= maxLinks) return
   const cleaned = cleanExtractedUrl(rawUrl)
   if (!cleaned) return
   try {
@@ -219,6 +259,7 @@ function collectLinksFromRawNode(
   node: Record<string, unknown>,
   links: IntelLink[],
   seen: Set<string>,
+  maxLinks: number,
   selfTweetId?: string
 ): void {
   for (const entry of asArray(asRecord(node.raw_text).facets)) {
@@ -226,14 +267,14 @@ function collectLinksFromRawNode(
     if (asString(f.type) !== 'url') continue
     const target = asString(f.replacement) || asString(f.original)
     if (target) {
-      pushUniqueLink(links, seen, target, asString(f.display) || undefined, selfTweetId)
+      pushUniqueLink(links, seen, target, asString(f.display) || undefined, maxLinks, selfTweetId)
     }
   }
   for (const entry of asArray(asRecord(node.entities).urls)) {
     const u = asRecord(entry)
     const target = asString(u.expanded_url) || asString(u.url)
     if (target) {
-      pushUniqueLink(links, seen, target, asString(u.display_url) || undefined, selfTweetId)
+      pushUniqueLink(links, seen, target, asString(u.display_url) || undefined, maxLinks, selfTweetId)
     }
   }
 }
@@ -243,19 +284,21 @@ export function extractTweetOutboundLinks(
   options?: {
     rawNodes?: Array<Record<string, unknown>>
     selfTweetId?: string
+    limit?: number
   }
 ): WebpageLink[] {
+  const maxLinks = Math.max(1, Math.floor(options?.limit ?? MAX_OUTBOUND_LINKS))
   const links: WebpageLink[] = []
   const seen = new Set<string>()
   const selfTweetId = options?.selfTweetId
 
   for (const node of options?.rawNodes ?? []) {
-    collectLinksFromRawNode(node, links, seen, selfTweetId)
+    collectLinksFromRawNode(node, links, seen, maxLinks, selfTweetId)
   }
 
   for (const bareUrl of extractBareHttpUrls(text)) {
-    pushUniqueLink(links, seen, bareUrl, undefined, selfTweetId)
-    if (links.length >= MAX_OUTBOUND_LINKS) break
+    pushUniqueLink(links, seen, bareUrl, undefined, maxLinks, selfTweetId)
+    if (links.length >= maxLinks) break
   }
   return links
 }
@@ -288,6 +331,8 @@ function collectConversationEntries(
   primaryAuthorLower: string
 ): {
   comments: ReadSourceComment[]
+  collapsedLowSignalCount: number
+  communityCommentLinks: IntelLink[]
   authorFollowupNodes: Array<Record<string, unknown>>
   authorFollowupTexts: string[]
 } {
@@ -296,6 +341,7 @@ function collectConversationEntries(
   const threadComments: ReadSourceComment[] = []
   const authorReplyRanked: Array<{ comment: ReadSourceComment; signal: number; order: number }> = []
   const communityRanked: Array<{ comment: ReadSourceComment; signal: number; order: number }> = []
+  const lowSignalFallbacks: ReadSourceComment[] = []
   const authorFollowupNodes: Array<Record<string, unknown>> = []
   const authorFollowupTexts: string[] = []
   let seq = 0
@@ -313,8 +359,17 @@ function collectConversationEntries(
     const isAuthor = Boolean(handle && primaryAuthorLower && handle.toLowerCase() === primaryAuthorLower)
     const publishedAt = parseTweetTimestamp(node.created_timestamp, node.created_at)
     const likes = asFiniteNumber(node.likes)
+    const replyCount = asFiniteNumber(node.replies)
     const replyUrl = id ? `https://x.com/${handle || 'i'}/status/${id}` : undefined
     const tag = forceTag ?? (isAuthor ? 'author_reply' : undefined)
+    const rawCommentLinks = extractTweetOutboundLinks(text, {
+      rawNodes: [node],
+      selfTweetId: primaryTweetId || undefined,
+      limit: MAX_COMMENT_LINKS
+    })
+    const commentLinks = id
+      ? rawCommentLinks.filter((l) => !new RegExp(`/status/${id}(?:$|[/?#])`).test(l.url))
+      : rawCommentLinks
 
     const comment: ReadSourceComment = {
       author: handle,
@@ -323,14 +378,30 @@ function collectConversationEntries(
       ...(likes !== undefined ? { score: likes } : {}),
       ...(replyUrl ? { url: replyUrl } : {}),
       ...(tag ? { tag } : {}),
-      ...(images.length > 0 ? { images } : {})
+      ...(images.length > 0 ? { images } : {}),
+      ...(commentLinks.length > 0 ? { links: commentLinks } : {}),
+      ...(replyCount !== undefined ? { replyCount } : {})
+    }
+
+    const core = stripLeadingMentions(cleanText(text))
+    // 纯水回复（无图无外链、低赞且命中水词）直接折叠，避免占满高信号评论配额并浪费上下文
+    const isPureLowSignal =
+      !forceTag &&
+      images.length === 0 &&
+      commentLinks.length === 0 &&
+      (likes ?? 0) <= 1 &&
+      (core.length === 0 || LOW_SIGNAL_REPLY_RE.test(core))
+
+    if (isPureLowSignal) {
+      lowSignalFallbacks.push(comment)
+      return
     }
 
     const signal = scoreReplySignal({
       text,
       likes,
       hasImages: images.length > 0,
-      hasLinks: /https?:\/\/[^\s]+/i.test(text)
+      hasLinks: commentLinks.length > 0 || /https?:\/\/[^\s]+/i.test(text)
     })
 
     if (forceTag === 'thread') {
@@ -366,7 +437,7 @@ function collectConversationEntries(
     }
   }
 
-  // 作者追评按含金量排序：仅将含外链/附图/实质说明的高信号追评置顶，把“关闭翻译”等水回复沉回普通队列
+  // 作者追评按含金量排序：仅将含外链/附图/实质说明的高信号追评置顶，其余沉回普通队列
   authorReplyRanked.sort((a, b) => b.signal - a.signal || a.order - b.order)
   const pinnedAuthorReplies: ReadSourceComment[] = []
   for (const entry of authorReplyRanked) {
@@ -380,11 +451,40 @@ function collectConversationEntries(
   const pinnedAll = [...threadComments, ...pinnedAuthorReplies].slice(0, MAX_TWEET_COMMENTS)
   communityRanked.sort((a, b) => b.signal - a.signal || a.order - b.order)
   const remainingSlots = Math.max(0, MAX_TWEET_COMMENTS - pinnedAll.length)
+  const keptCommunityEntries = communityRanked.slice(0, remainingSlots)
+
+  // 提取高信号社区评论附带的举证外链，便于后续 followLinks 跟踪求证
+  const communityCommentLinks: IntelLink[] = []
+  const seenCommunityLinkUrls = new Set<string>()
+  for (const entry of keptCommunityEntries) {
+    if (entry.signal < 6 || !entry.comment.links?.length) continue
+    for (const link of entry.comment.links) {
+      const key = normalizeGlobalUrl(link.url).toLowerCase()
+      if (seenCommunityLinkUrls.has(key)) continue
+      seenCommunityLinkUrls.add(key)
+      communityCommentLinks.push(link)
+      if (communityCommentLinks.length >= MAX_COMBINED_LINKS) break
+    }
+    if (communityCommentLinks.length >= MAX_COMBINED_LINKS) break
+  }
+
+  const comments: ReadSourceComment[] = [
+    ...pinnedAll,
+    ...keptCommunityEntries.map((entry) => entry.comment)
+  ]
+
+  let collapsedLowSignalCount = lowSignalFallbacks.length
+  if (comments.length === 0 && lowSignalFallbacks.length > 0) {
+    // 若全部回复均为水回复，保底保留最多 3 条以免评论区看起来完全空白
+    const fallbackKept = lowSignalFallbacks.slice(0, MAX_LOW_SIGNAL_FALLBACK_COMMENTS)
+    comments.push(...fallbackKept)
+    collapsedLowSignalCount = Math.max(0, lowSignalFallbacks.length - fallbackKept.length)
+  }
+
   return {
-    comments: [
-      ...pinnedAll,
-      ...communityRanked.slice(0, remainingSlots).map((entry) => entry.comment)
-    ],
+    comments,
+    collapsedLowSignalCount,
+    communityCommentLinks,
     authorFollowupNodes,
     authorFollowupTexts
   }
@@ -435,10 +535,18 @@ export function parseFxEmbedTweetDetail(
   if (stats.length > 0) sections.push(`互动：${stats.join(' · ')}`)
   if (text) sections.push('', text)
 
+  const parentUrl = extractParentTweetUrl(tweet)
+  const quotedUrl = extractQuotedTweetUrl(tweet)
   const quoted = extractQuotedTweetSummary(tweet)
   if (quoted) sections.push('', `引用推文：${quoted}`)
 
-  const { comments, authorFollowupNodes, authorFollowupTexts } = collectConversationEntries(
+  const {
+    comments,
+    collapsedLowSignalCount,
+    communityCommentLinks,
+    authorFollowupNodes,
+    authorFollowupTexts
+  } = collectConversationEntries(
     conversationPayload,
     tweetId,
     (handle ?? '').toLowerCase()
@@ -446,7 +554,7 @@ export function parseFxEmbedTweetDetail(
 
   const quoteNode = asRecord(tweet.quote)
   const linkScanText = [text, quoted ?? '', ...authorFollowupTexts].filter(Boolean).join('\n')
-  const links = extractTweetOutboundLinks(linkScanText, {
+  const primaryLinks = extractTweetOutboundLinks(linkScanText, {
     rawNodes: [
       tweet,
       ...(Object.keys(quoteNode).length > 0 ? [quoteNode] : []),
@@ -454,6 +562,17 @@ export function parseFxEmbedTweetDetail(
     ],
     selfTweetId: tweetId || undefined
   })
+
+  // 将高信号评论举证外链合入 links（位于主帖/引用/作者追评外链之后），支持 followLinks 一跳追踪
+  const links: IntelLink[] = [...primaryLinks]
+  const seenLinkUrls = new Set(links.map((item) => normalizeGlobalUrl(item.url).toLowerCase()))
+  for (const commentLink of communityCommentLinks) {
+    if (links.length >= MAX_COMBINED_LINKS) break
+    const key = normalizeGlobalUrl(commentLink.url).toLowerCase()
+    if (seenLinkUrls.has(key)) continue
+    seenLinkUrls.add(key)
+    links.push(commentLink)
+  }
 
   const content = sections.join('\n').trim().slice(0, MAX_CONTENT_CHARS)
   const titleSeed = text || `[附图推文 ${images.length} 张]`
@@ -471,6 +590,9 @@ export function parseFxEmbedTweetDetail(
     },
     content,
     images,
+    ...(parentUrl ? { parentUrl } : {}),
+    ...(quotedUrl ? { quotedUrl } : {}),
+    ...(collapsedLowSignalCount > 0 ? { collapsedLowSignalCount } : {}),
     comments,
     links
   }

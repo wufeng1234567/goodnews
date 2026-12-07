@@ -110,6 +110,35 @@ export type LinkedSourceReaderFn = (
   opts: { signal?: AbortSignal; followLinks?: boolean }
 ) => Promise<ReadSourceResult>
 
+/** 汇总主帖外链、引用/父推链接以及评论区举证外链，作为 1 跳深读的完整候选集合。 */
+function collectFollowCandidates(primary: ReadSourceResult): IntelLink[] {
+  const candidates: IntelLink[] = [...primary.links]
+  const seenPrimary = new Set(
+    primary.links.map((item) => normalizeGlobalUrl(item.url).toLowerCase())
+  )
+
+  if (primary.quotedUrl) {
+    const key = normalizeGlobalUrl(primary.quotedUrl).toLowerCase()
+    if (!seenPrimary.has(key)) {
+      seenPrimary.add(key)
+      candidates.push({ text: '引用推文', url: primary.quotedUrl })
+    }
+  }
+  if (primary.parentUrl) {
+    const key = normalizeGlobalUrl(primary.parentUrl).toLowerCase()
+    if (!seenPrimary.has(key)) {
+      seenPrimary.add(key)
+      candidates.push({ text: '父推文', url: primary.parentUrl })
+    }
+  }
+
+  for (const comment of primary.comments ?? []) {
+    if (!comment.links || comment.links.length === 0) continue
+    candidates.push(...comment.links)
+  }
+  return candidates
+}
+
 /** 对主结果提取出的高信号外链执行严格 1 跳并发深读（单链失败或超时不影响主结果）。 */
 export async function attachLinkedSources(
   primary: ReadSourceResult,
@@ -119,8 +148,10 @@ export async function attachLinkedSources(
     reader: LinkedSourceReaderFn
   }
 ): Promise<ReadSourceResult> {
-  if (!primary.ok || primary.links.length === 0) return primary
-  const targetUrls = selectFollowableLinks(primary.url, primary.links, options.maxFollowLinks ?? 3)
+  if (!primary.ok) return primary
+  const candidateLinks = collectFollowCandidates(primary)
+  if (candidateLinks.length === 0) return primary
+  const targetUrls = selectFollowableLinks(primary.url, candidateLinks, options.maxFollowLinks ?? 3)
   if (targetUrls.length === 0) return primary
 
   const summaries = await Promise.all(

@@ -7,6 +7,7 @@ import { v19Migrations } from './migrations-v19.js'
 import { v20Migrations } from './migrations-v20.js'
 import { v21Migrations } from './migrations-v21.js'
 import { v22Migrations } from './migrations-v22.js'
+import { v23Migrations } from './migrations-v23.js'
 
 export type Migration = {
   version: number
@@ -539,5 +540,6 @@ CREATE INDEX IF NOT EXISTS idx_keyword_searches_created ON keyword_searches(crea
   ...v19Migrations,
   ...v20Migrations,
   ...v21Migrations,
-  ...v22Migrations
+  ...v22Migrations,
+  ...v23Migrations
 ]
