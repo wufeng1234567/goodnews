@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import {
   analyzeCommentInsights,
   type CollectResponse,
@@ -27,6 +27,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   (event: 'stop-job'): void
   (event: 'export', format: 'md' | 'xlsx' | 'txt'): void
+  (event: 'go-review-import'): void
 }>()
 
 const insightOpen = ref(false)
@@ -34,6 +35,43 @@ const insightLoading = ref(false)
 const insightError = ref<string | null>(null)
 const insightResult = ref<CommentInsightsResult | null>(null)
 let insightController: AbortController | null = null
+
+const hasComments = computed(
+  () => props.tableRows.length > 0 && (props.result?.totalFetched ?? 0) > 0
+)
+
+const METRIC_LABELS: Record<string, string> = {
+  likes: '赞',
+  collects: '收藏',
+  comments: '评论',
+  shares: '分享'
+}
+
+function formatMetricCount(value: number): string {
+  if (value >= 10000) return `${(value / 10000).toFixed(1).replace(/\.0$/, '')}万`
+  return String(value)
+}
+
+const rawSummary = computed(() => {
+  const raw = props.result?.content.raw
+  if (!raw) return null
+  const desc = typeof raw.desc === 'string' ? raw.desc.trim() : ''
+  const tags = Array.isArray(raw.tags)
+    ? raw.tags.filter((t): t is string => typeof t === 'string' && t.trim().length > 0)
+    : []
+  const metricSource = raw.metrics ?? raw.stats
+  const metrics = metricSource
+    ? Object.entries(metricSource)
+        .filter(([, val]) => typeof val === 'number' && Number.isFinite(val))
+        .map(([key, val]) => ({
+          key,
+          label: METRIC_LABELS[key] ?? key,
+          value: formatMetricCount(val)
+        }))
+    : []
+  if (!desc && tags.length === 0 && metrics.length === 0) return null
+  return { desc, tags, metrics }
+})
 
 function resetInsights() {
   insightController?.abort()
@@ -49,7 +87,7 @@ onBeforeUnmount(() => insightController?.abort())
 
 async function runInsights() {
   const contentId = props.result?.localContentId?.trim()
-  if (!contentId) return
+  if (!contentId || !hasComments.value) return
   insightController?.abort()
   const controller = new AbortController()
   insightController = controller
@@ -72,7 +110,7 @@ async function runInsights() {
 }
 
 function toggleInsights() {
-  if (insightLoading.value) return
+  if (insightLoading.value || !hasComments.value) return
   if (insightOpen.value) {
     insightOpen.value = false
     return
@@ -88,7 +126,14 @@ const WARNING_TEXT: Record<string, string> = {
   douyin_detail_unavailable: '抖音详情接口未启用，标题为分享页尽力获取结果',
   douyin_replies_need_login: '抖音楼中楼需要登录态，本次仅采集一级评论',
   douyin_replies_failed: '部分抖音楼中楼采集失败',
+  douyin_guest_mode: '抖音免登录访客模式：详情来自移动分享页，评论受匿名限制（安全无封号风险）',
+  douyin_rate_limited: '抖音触发频控保护（已自动进入 15 分钟冷却）',
+  bilibili_rate_limited: 'B 站接口频控限流（-412/-352），已自动停机保留已采数据',
+  bilibili_wbi_fallback: 'WBI 签名未就绪，已回退 classic 评论接口',
   xiaohongshu_detail_unavailable: '未捕获到小红书笔记详情，标题为占位',
+  xiaohongshu_zero_login_note_only:
+    '免登录安全模式：仅提取笔记正文、标签与公开互动，零封号风险；如需分析评论请用「评价文本导入」',
+  xiaohongshu_risk_cooldown: '小红书触发风控冷却（6小时内自动禁用评论抓包，保护账号）',
   xiaohongshu_sub_comments_blocked:
     '小红书子评论接口触发风控（错误码 300013），本次仅保留已加载的楼中楼，请稍后降低频率重试',
   xiaohongshu_replies_partial: '小红书部分楼中楼未展开（页面未加载完）',
@@ -120,16 +165,16 @@ function warningText(key: string): string {
     </div>
 
     <p v-else-if="!result && !job && !error" class="lcr__empty">
-      已识别内容链接，点击右上角「采评论」或「全量」开始抓取评论。
+      粘贴社媒链接后点击右上角按钮即可定向采集，结果与导出均展示在此处。
     </p>
 
     <div v-if="result" class="lcr__card">
       <header class="lcr__head">
-        <div>
+        <div class="lcr__title-wrap">
           <h3>{{ result.content.title }}</h3>
           <p class="lcr__meta">
             {{ result.content.platform }} · {{ result.content.author ?? '未知作者' }} · 共
-            {{ result.totalFetched }} 条 ·
+            {{ result.totalFetched }} 条评论 ·
             <a :href="result.content.url" target="_blank" rel="noreferrer">打开原链接 ↗</a>
           </p>
         </div>
@@ -137,8 +182,12 @@ function warningText(key: string): string {
           <button
             type="button"
             class="lcr__insight-btn"
-            :disabled="insightLoading || !result.localContentId"
-            title="提炼评论正负痛点、高频疑问与宣推选题"
+            :disabled="insightLoading || !result.localContentId || !hasComments"
+            :title="
+              hasComments
+                ? '提炼评论正负痛点、高频疑问与宣推选题'
+                : '需有至少 1 条评论才可做口碑洞察，请改用「评价文本导入」'
+            "
             @click="toggleInsights"
           >
             {{ insightLoading ? '洞察中…' : insightOpen ? '收起洞察' : '口碑洞察' }}
@@ -148,6 +197,18 @@ function warningText(key: string): string {
           <button type="button" @click="emit('export', 'txt')">导出 TXT</button>
         </div>
       </header>
+
+      <div v-if="rawSummary" class="lcr__summary">
+        <div v-if="rawSummary.metrics.length > 0" class="lcr__metrics">
+          <span v-for="m in rawSummary.metrics" :key="m.key" class="lcr__metric">
+            {{ m.label }} <strong>{{ m.value }}</strong>
+          </span>
+        </div>
+        <p v-if="rawSummary.desc" class="lcr__desc">{{ rawSummary.desc }}</p>
+        <div v-if="rawSummary.tags.length > 0" class="lcr__tags">
+          <span v-for="tag in rawSummary.tags" :key="tag" class="lcr__tag">#{{ tag }}</span>
+        </div>
+      </div>
 
       <ul v-if="result.warnings.length > 0" class="lcr__warnings">
         <li v-for="warning in result.warnings" :key="warning">{{ warningText(warning) }}</li>
@@ -167,7 +228,14 @@ function warningText(key: string): string {
         />
       </div>
 
-      <div class="lcr__table-wrap">
+      <div v-if="tableRows.length === 0" class="lcr__no-comments">
+        <span>未抓取到评论数据（已提取正文与公开信息）；如需分析评论请使用评价文本导入。</span>
+        <button type="button" class="lcr__go-import" @click="emit('go-review-import')">
+          去评价文本导入分析评论 →
+        </button>
+      </div>
+
+      <div v-else class="lcr__table-wrap">
         <table class="lcr__table">
           <thead>
             <tr>
@@ -215,7 +283,8 @@ function warningText(key: string): string {
   background: var(--gn-card); padding: 13px 15px; display: flex; flex-direction: column; gap: 10px;
 }
 .lcr__head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; }
-.lcr__head h3 { margin: 0; font-size: 14.5px; color: var(--os-text); }
+.lcr__title-wrap { min-width: 0; flex: 1; }
+.lcr__head h3 { margin: 0; font-size: 14.5px; color: var(--os-text); word-break: break-word; }
 .lcr__meta { margin: 4px 0 0; font-size: 12px; color: var(--os-text-3); }
 .lcr__meta a { color: var(--os-primary); text-decoration: none; }
 .lcr__meta a:hover { text-decoration: underline; }
@@ -230,9 +299,34 @@ function warningText(key: string): string {
 }
 .lcr__exports .lcr__insight-btn:hover:not(:disabled) { background: var(--os-primary-hover); color: #fff; }
 .lcr__exports .lcr__insight-btn:disabled { opacity: 0.55; cursor: not-allowed; }
+.lcr__summary {
+  display: flex; flex-direction: column; gap: 7px; padding: 9px 11px;
+  border-radius: 8px; background: var(--os-bg-subtle);
+}
+.lcr__metrics { display: flex; flex-wrap: wrap; gap: 10px 14px; font-size: 12px; color: var(--os-text-3); }
+.lcr__metric strong { color: var(--os-text); font-weight: 600; font-variant-numeric: tabular-nums; }
+.lcr__desc {
+  margin: 0; max-height: 150px; overflow-y: auto; white-space: pre-wrap; word-break: break-word;
+  font-size: 12.5px; line-height: 1.55; color: var(--os-text-2);
+}
+.lcr__tags { display: flex; flex-wrap: wrap; gap: 5px; }
+.lcr__tag {
+  padding: 1px 7px; border-radius: 999px; background: var(--gn-card);
+  border: 1px solid var(--os-border-soft); color: var(--os-text-3); font-size: 11px;
+}
 .lcr__insights { padding-top: 10px; border-top: 1px solid var(--os-border-soft); }
-.lcr__warnings { margin: 0; padding-left: 18px; color: var(--os-warn); font-size: 12px; }
+.lcr__warnings { margin: 0; padding-left: 18px; color: var(--os-warn); font-size: 12px; line-height: 1.5; }
 .lcr__tip { margin: 0; font-size: 12px; color: var(--os-text-3); }
+.lcr__no-comments {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  padding: 9px 12px; border-radius: 8px; border: 1px dashed var(--os-border);
+  background: var(--os-bg-subtle); font-size: 12px; color: var(--os-text-2);
+}
+.lcr__go-import {
+  height: 26px; padding: 0 10px; border: 1px solid var(--os-primary); border-radius: 6px;
+  background: var(--gn-card); color: var(--os-primary); font-size: 12px; font-weight: 500; cursor: pointer; white-space: nowrap;
+}
+.lcr__go-import:hover { background: var(--gn-accent-soft); }
 .lcr__table-wrap { max-height: 420px; overflow: auto; border-top: 1px solid var(--os-border-soft); }
 .lcr__table-wrap::-webkit-scrollbar { width: 4px; height: 4px; }
 .lcr__table-wrap::-webkit-scrollbar-track { background: transparent; }

@@ -1,12 +1,11 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, ref } from 'vue'
+import { useRouter } from 'vue-router'
 import { addXBloggers, listXBloggers } from '@/api/x-bloggers'
 import ContextMenu, { type ContextMenuItem } from '@/components/ContextMenu.vue'
-import PasteReviewInsightModal from '@/components/PasteReviewInsightModal.vue'
 import { useDelayedLoading } from '@/composables/useDelayedLoading'
 import { confirmAction } from '@/composables/useDialog'
 import { detectSocialPlatform, SOCIAL_PLATFORM_LABELS } from '../composables/detect-social-link'
-import { useCollect } from '../composables/useCollect'
 import { useKeywordSearch } from '../composables/useKeywordSearch'
 import {
   SEARCH_CHANNEL_LABEL_MAP,
@@ -17,14 +16,11 @@ import {
   type SearchScenePreset
 } from '../composables/keyword-search-presets'
 import KeywordSearchResultList from './KeywordSearchResultList.vue'
-import LinkCollectResult from './LinkCollectResult.vue'
 import SearchFilterPopover from './SearchFilterPopover.vue'
 import SearchHistoryPopover from './SearchHistoryPopover.vue'
 import type { KeywordSearchHistoryEntry, KeywordSearchMethod } from '@/api/search'
 
-const props = defineProps<{
-  focusLinkHint?: boolean
-}>()
+const router = useRouter()
 
 const {
   query,
@@ -64,31 +60,7 @@ const {
   exportCsv
 } = useKeywordSearch()
 
-const {
-  url: linkUrl,
-  maxComments,
-  includeReplies,
-  loading: linkLoading,
-  error: linkError,
-  result: linkResult,
-  exportTip: linkExportTip,
-  job: linkJob,
-  jobRunning: linkJobRunning,
-  tableRows: linkTableRows,
-  collect: collectLinkComments,
-  collectAll: collectAllLinkComments,
-  stopJob: stopLinkJob,
-  exportAs: exportLinkAs
-} = useCollect()
-
 const inputRef = ref<HTMLInputElement | null>(null)
-const linkOptsRoot = ref<HTMLElement | null>(null)
-const showLinkOpts = ref(false)
-const forceKeywordMode = ref(false)
-const showLinkResult = ref(false)
-const showReviewModal = ref(false)
-const lastDetectedText = ref('')
-
 const activeSceneCat = ref(SEARCH_SCENE_CATEGORIES[0]?.id ?? 'deals')
 const historyMenu = ref<{ id: string; query: string; x: number; y: number } | null>(null)
 const toast = ref('')
@@ -96,22 +68,6 @@ const trackedHandles = ref<Set<string>>(new Set())
 const trackingHandle = ref<string | null>(null)
 
 const detectedPlatform = computed(() => detectSocialPlatform(query.value))
-const isLinkMode = computed(() => Boolean(detectedPlatform.value) && !forceKeywordMode.value)
-const showingLinkArea = computed(() => isLinkMode.value || showLinkResult.value)
-
-watch(query, (val) => {
-  linkUrl.value = val
-  const trimmed = val.trim()
-  if (!detectSocialPlatform(val)) {
-    forceKeywordMode.value = false
-    lastDetectedText.value = ''
-    return
-  }
-  if (trimmed !== lastDetectedText.value) {
-    forceKeywordMode.value = false
-    lastDetectedText.value = trimmed
-  }
-})
 
 function showToast(text: string) {
   toast.value = text
@@ -119,19 +75,6 @@ function showToast(text: string) {
     if (toast.value === text) toast.value = ''
   }, 2000)
 }
-
-function focusLinkPromptIfNeeded() {
-  if (!props.focusLinkHint) return
-  inputRef.value?.focus()
-  showToast('已合并至全网搜：直接粘贴 B站 / 抖音 / 小红书链接即可采评论')
-}
-
-watch(
-  () => props.focusLinkHint,
-  (val) => {
-    if (val) focusLinkPromptIfNeeded()
-  }
-)
 
 function normalizeAuthorHandle(author: string | null): string | null {
   if (!author) return null
@@ -165,29 +108,12 @@ async function trackAuthor(author: string | null) {
   }
 }
 
-function onDocPointerDown(ev: MouseEvent) {
-  if (!showLinkOpts.value || !linkOptsRoot.value) return
-  if (!linkOptsRoot.value.contains(ev.target as Node)) showLinkOpts.value = false
-}
-
-function onDocKeyDown(ev: KeyboardEvent) {
-  if (ev.key === 'Escape' && showLinkOpts.value) showLinkOpts.value = false
-}
-
 onMounted(() => {
   void listXBloggers()
     .then((res) => {
       trackedHandles.value = new Set(res.items.map((b) => b.handle.toLowerCase()))
     })
     .catch(() => undefined)
-  window.addEventListener('pointerdown', onDocPointerDown)
-  window.addEventListener('keydown', onDocKeyDown)
-  focusLinkPromptIfNeeded()
-})
-
-onBeforeUnmount(() => {
-  window.removeEventListener('pointerdown', onDocPointerDown)
-  window.removeEventListener('keydown', onDocKeyDown)
 })
 
 const HISTORY_MENU_ITEMS: ContextMenuItem[] = [
@@ -240,28 +166,15 @@ const listSkeletonCaption = computed(() => {
 })
 
 function handleSubmit() {
-  if (isLinkMode.value) {
-    void runLinkCollect(false)
-    return
-  }
-  showLinkResult.value = false
   void search()
 }
 
-function runLinkCollect(all: boolean) {
-  const target = query.value.trim()
-  if (!target) return
-  linkUrl.value = target
-  showLinkOpts.value = false
-  showLinkResult.value = true
-  if (all) void collectAllLinkComments()
-  else void collectLinkComments()
+function goSocialCollect() {
+  void router.push({ path: '/collect', query: { tab: 'social', url: query.value.trim() } })
 }
 
 function clearInput() {
   query.value = ''
-  forceKeywordMode.value = false
-  showLinkResult.value = false
   inputRef.value?.focus()
 }
 
@@ -277,14 +190,10 @@ function resetSearchFilters() {
 }
 
 function onSelectPreset(preset: SearchScenePreset) {
-  forceKeywordMode.value = false
-  showLinkResult.value = false
   applyScenePreset(preset)
 }
 
 function onSelectHistory(id: string) {
-  forceKeywordMode.value = false
-  showLinkResult.value = false
   void selectHistory(id)
 }
 
@@ -351,8 +260,8 @@ function stepClass(target: 'planning' | 'searching' | 'synthesizing'): string {
           ref="inputRef"
           v-model="query"
           class="ks-input"
-          placeholder="搜关键词（空格分词），或粘贴 B站/抖音/小红书链接采评论…"
-          aria-label="关键词搜索或社交链接"
+          placeholder="输入关键词全网检索（空格分词），或选下方场景一键搜…"
+          aria-label="关键词全网检索"
         />
         <button
           v-if="query"
@@ -366,305 +275,227 @@ function stepClass(target: 'planning' | 'searching' | 'synthesizing'): string {
         </button>
       </div>
 
-      <template v-if="isLinkMode">
-        <div ref="linkOptsRoot" class="ks-link-pop">
-          <button
-            type="button"
-            class="ks-btn"
-            :class="{ 'is-active': showLinkOpts }"
-            :disabled="linkJobRunning"
-            @click="showLinkOpts = !showLinkOpts"
-          >
-            {{ maxComments }}条{{ includeReplies ? ' · 含楼中楼' : '' }} ▾
-          </button>
-          <div v-if="showLinkOpts" class="ks-link-panel" role="dialog" aria-label="评论采集设置">
-            <label class="ks-link-field">
-              <span>评论数量</span>
-              <input v-model.number="maxComments" type="number" min="1" max="50000" />
-            </label>
-            <label class="ks-check">
-              <input v-model="includeReplies" type="checkbox" />
-              <span>包含楼中楼</span>
-            </label>
-          </div>
-        </div>
+      <SearchFilterPopover
+        :scope="scope"
+        :time-range="timeRange"
+        :focus-preset="focusPreset"
+        :custom-prompt="customPrompt"
+        :channels="channels"
+        :x-sort="xSort"
+        :use-llm="useLlm"
+        :hide-ads="hideAds"
+        :disabled="searching"
+        @update:scope="scope = $event"
+        @update:time-range="timeRange = $event"
+        @update:focus-preset="focusPreset = $event"
+        @update:custom-prompt="customPrompt = $event"
+        @update:x-sort="xSort = $event"
+        @update:use-llm="useLlm = $event"
+        @update:hide-ads="hideAds = $event"
+        @toggle-channel="toggleChannel"
+        @reset="resetSearchFilters"
+      />
 
-        <button
-          type="button"
-          class="ks-btn"
-          :disabled="linkLoading || linkJobRunning"
-          title="后台全量抓取该内容全部评论"
-          @click="runLinkCollect(true)"
-        >
-          {{ linkJobRunning ? '全量中…' : '全量' }}
-        </button>
+      <SearchHistoryPopover
+        :history="history"
+        :active-id="report?.id ?? null"
+        :disabled="searching"
+        @select-history="onSelectHistory"
+        @select-preset="onSelectPreset"
+        @open-history-menu="openHistoryMenu"
+      />
 
-        <button
-          type="submit"
-          class="ks-btn ks-btn--primary"
-          :disabled="linkLoading || linkJobRunning"
-        >
-          {{ linkLoading && !linkJobRunning ? '采集中…' : '采评论' }}
-        </button>
-      </template>
-
-      <template v-else>
-        <SearchFilterPopover
-          :scope="scope"
-          :time-range="timeRange"
-          :focus-preset="focusPreset"
-          :custom-prompt="customPrompt"
-          :channels="channels"
-          :x-sort="xSort"
-          :use-llm="useLlm"
-          :hide-ads="hideAds"
-          :disabled="searching"
-          @update:scope="scope = $event"
-          @update:time-range="timeRange = $event"
-          @update:focus-preset="focusPreset = $event"
-          @update:custom-prompt="customPrompt = $event"
-          @update:x-sort="xSort = $event"
-          @update:use-llm="useLlm = $event"
-          @update:hide-ads="hideAds = $event"
-          @toggle-channel="toggleChannel"
-          @reset="resetSearchFilters"
-        />
-
-        <SearchHistoryPopover
-          :history="history"
-          :active-id="report?.id ?? null"
-          :disabled="searching"
-          @select-history="onSelectHistory"
-          @select-preset="onSelectPreset"
-          @open-history-menu="openHistoryMenu"
-        />
-
-        <button type="button" class="ks-btn" title="粘贴淘宝/京东评价或评论区文本，提炼痛点与宣推选题" @click="showReviewModal = true">
-          评价洞察
-        </button>
-
-        <button v-if="!searching" type="submit" class="ks-btn ks-btn--primary" :disabled="!query.trim()">
-          搜索
-        </button>
-        <button v-else type="button" class="ks-btn ks-btn--stop" @click="abortSearch">停止</button>
-      </template>
+      <button v-if="!searching" type="submit" class="ks-btn ks-btn--primary" :disabled="!query.trim()">
+        搜索
+      </button>
+      <button v-else type="button" class="ks-btn ks-btn--stop" @click="abortSearch">停止</button>
     </form>
 
     <div v-if="detectedPlatform" class="ks-mode-bar">
-      <span v-if="isLinkMode">
-        已识别 {{ SOCIAL_PLATFORM_LABELS[detectedPlatform] }} 链接 · 自动切换评论采集
-      </span>
-      <span v-else>当前按关键词全网检索</span>
-      <button type="button" class="ks-mode-switch" @click="forceKeywordMode = !forceKeywordMode">
-        {{ isLinkMode ? '改按关键词搜' : '切回评论采集' }}
-      </button>
+      <span>已识别 {{ SOCIAL_PLATFORM_LABELS[detectedPlatform] }} 链接（属明确对象采集）</span>
+      <button type="button" class="ks-mode-switch" @click="goSocialCollect">去定向采集 ↗</button>
     </div>
 
-    <div v-else-if="showLinkResult" class="ks-mode-bar">
-      <span>评论采集结果</span>
-      <button type="button" class="ks-mode-switch" @click="showLinkResult = false">← 返回全网搜</button>
+    <div v-if="searching" class="ks-live" role="status">
+      <div class="ks-steps">
+        <span class="ks-step" :class="stepClass('planning')">① 拆解切词</span>
+        <span class="ks-step" :class="stepClass('searching')">② 并行抓源</span>
+        <span class="ks-step" :class="stepClass('synthesizing')">③ 提炼要点</span>
+      </div>
+      <span class="ks-live-msg">{{ stageMessage }}</span>
+      <div v-if="activeChannelStats.length > 0" class="ks-stat-chips">
+        <span
+          v-for="st in activeChannelStats"
+          :key="st.channel"
+          class="ks-stat"
+          :class="`is-${st.status}`"
+          :title="st.message ?? undefined"
+        >
+          {{ st.label }} {{ st.count }}
+        </span>
+      </div>
     </div>
 
-    <LinkCollectResult
-      v-if="showingLinkArea"
-      :result="linkResult"
-      :table-rows="linkTableRows"
-      :job="linkJob"
-      :job-running="linkJobRunning"
-      :loading="linkLoading"
-      :error="linkError"
-      :export-tip="linkExportTip"
-      @stop-job="stopLinkJob"
-      @export="exportLinkAs"
-    />
+    <div v-if="(livePlan?.keywords?.length ?? 0) > 1 && (searching || report)" class="ks-kw-strip">
+      <span class="ks-kw-label">切词：</span>
+      <span v-for="kw in livePlan?.keywords" :key="kw" class="ks-kw-chip">{{ kw }}</span>
+    </div>
 
-    <template v-else>
-      <div v-if="searching" class="ks-live" role="status">
-        <div class="ks-steps">
-          <span class="ks-step" :class="stepClass('planning')">① 拆解切词</span>
-          <span class="ks-step" :class="stepClass('searching')">② 并行抓源</span>
-          <span class="ks-step" :class="stepClass('synthesizing')">③ 提炼要点</span>
-        </div>
-        <span class="ks-live-msg">{{ stageMessage }}</span>
-        <div v-if="activeChannelStats.length > 0" class="ks-stat-chips">
-          <span
-            v-for="st in activeChannelStats"
-            :key="st.channel"
-            class="ks-stat"
-            :class="`is-${st.status}`"
-            :title="st.message ?? undefined"
-          >
-            {{ st.label }} {{ st.count }}
-          </span>
-        </div>
-      </div>
+    <p v-if="error" class="ks-error">{{ error }}</p>
 
-      <div v-if="(livePlan?.keywords?.length ?? 0) > 1 && (searching || report)" class="ks-kw-strip">
-        <span class="ks-kw-label">切词：</span>
-        <span v-for="kw in livePlan?.keywords" :key="kw" class="ks-kw-chip">{{ kw }}</span>
-      </div>
-
-      <p v-if="error" class="ks-error">{{ error }}</p>
-
-      <div v-if="!hasResultView" class="ks-idle">
-        <div class="ks-scenes">
-          <div class="ks-scenes__head">
-            <span class="ks-opt-label">常用场景</span>
-            <div class="ks-scopes" role="tablist" aria-label="场景分类">
-              <button
-                v-for="cat in SEARCH_SCENE_CATEGORIES"
-                :key="cat.id"
-                type="button"
-                class="ks-pill"
-                :class="{ 'is-active': activeSceneCat === cat.id }"
-                @click="activeSceneCat = cat.id"
-              >
-                {{ cat.label }}
-              </button>
-            </div>
-          </div>
-          <div class="ks-starters">
+    <div v-if="!hasResultView" class="ks-idle">
+      <div class="ks-scenes">
+        <div class="ks-scenes__head">
+          <span class="ks-opt-label">常用场景</span>
+          <div class="ks-scopes" role="tablist" aria-label="场景分类">
             <button
-              v-for="preset in currentScenePresets"
-              :key="preset.label"
+              v-for="cat in SEARCH_SCENE_CATEGORIES"
+              :key="cat.id"
               type="button"
-              class="ks-chip"
-              :disabled="searching"
-              :title="preset.customPrompt ?? preset.query"
-              @click="onSelectPreset(preset)"
+              class="ks-pill"
+              :class="{ 'is-active': activeSceneCat === cat.id }"
+              @click="activeSceneCat = cat.id"
             >
-              {{ preset.label }}
+              {{ cat.label }}
             </button>
           </div>
         </div>
-
-        <p class="ks-empty">
-          粘贴 B站 / 抖音 / 小红书链接或分享文案自动切换评论采集，或点击上方场景一键全网搜。
-          <button v-if="linkResult" type="button" class="ks-mode-switch" @click="showLinkResult = true">
-            查看上次链接结果
+        <div class="ks-starters">
+          <button
+            v-for="preset in currentScenePresets"
+            :key="preset.label"
+            type="button"
+            class="ks-chip"
+            :disabled="searching"
+            :title="preset.customPrompt ?? preset.query"
+            @click="onSelectPreset(preset)"
+          >
+            {{ preset.label }}
           </button>
-        </p>
+        </div>
       </div>
 
-      <template v-if="hasResultView">
-        <div v-if="showSummarySkeleton" class="ks-card ks-card-skeleton" aria-busy="true">
-          <div class="ks-sk-bar ks-sk-bar--title" />
-          <div class="ks-sk-bar ks-sk-bar--wide" />
-          <div class="ks-sk-bar ks-sk-bar--mid" />
-        </div>
+      <p class="ks-empty">输入关键词或点击上方场景一键全网搜；已知 B站/抖音/小红书链接请走左侧「定向采集」。</p>
+    </div>
 
-        <div v-else-if="report" class="ks-card">
-          <header class="ks-card__head">
-            <div class="ks-card__title-row">
-              <strong>AI 要点提炼</strong>
-              <span v-if="report.timeRange" class="ks-stat">{{ SEARCH_TIME_RANGE_LABELS[report.timeRange] }}</span>
-              <span v-if="activeReportFocus" class="ks-stat" :title="activeReportFocus.tip">
-                {{ activeReportFocus.label }}
+    <template v-if="hasResultView">
+      <div v-if="showSummarySkeleton" class="ks-card ks-card-skeleton" aria-busy="true">
+        <div class="ks-sk-bar ks-sk-bar--title" />
+        <div class="ks-sk-bar ks-sk-bar--wide" />
+        <div class="ks-sk-bar ks-sk-bar--mid" />
+      </div>
+
+      <div v-else-if="report" class="ks-card">
+        <header class="ks-card__head">
+          <div class="ks-card__title-row">
+            <strong>AI 要点提炼</strong>
+            <span v-if="report.timeRange" class="ks-stat">{{ SEARCH_TIME_RANGE_LABELS[report.timeRange] }}</span>
+            <span v-if="activeReportFocus" class="ks-stat" :title="activeReportFocus.tip">
+              {{ activeReportFocus.label }}
+            </span>
+            <div class="ks-stat-chips">
+              <span
+                v-for="st in report.channelStats"
+                :key="st.channel"
+                class="ks-stat"
+                :class="`is-${st.status}`"
+                :title="st.message ?? undefined"
+              >
+                {{ st.label }} {{ st.count }}
               </span>
-              <div class="ks-stat-chips">
-                <span
-                  v-for="st in report.channelStats"
-                  :key="st.channel"
-                  class="ks-stat"
-                  :class="`is-${st.status}`"
-                  :title="st.message ?? undefined"
-                >
-                  {{ st.label }} {{ st.count }}
+            </div>
+          </div>
+          <div class="ks-card__actions">
+            <button type="button" class="ks-btn ks-btn--sm" @click="copySummary">
+              {{ copied ? '已复制' : '复制清单' }}
+            </button>
+            <button type="button" class="ks-btn ks-btn--sm" :disabled="displayItems.length === 0" @click="exportCsv">
+              导出 CSV
+            </button>
+            <button type="button" class="ks-btn ks-btn--sm" @click="summaryCollapsed = !summaryCollapsed">
+              {{ summaryCollapsed ? '展开' : '收起' }}
+            </button>
+          </div>
+        </header>
+
+        <template v-if="!summaryCollapsed">
+          <p class="ks-summary">{{ report.summary }}</p>
+
+          <ul v-if="report.warnings.length > 0" class="ks-warnings">
+            <li v-for="w in report.warnings" :key="w">{{ w }}</li>
+          </ul>
+
+          <ul v-if="report.methods.length > 0" class="ks-methods">
+            <li v-for="(m, idx) in report.methods" :key="idx" class="ks-method">
+              <div class="ks-method__top">
+                <span class="ks-tag-prod">{{ m.product }}</span>
+                <span class="ks-tag-region">{{ m.regionOrChannel }}</span>
+                <strong>{{ m.title }}</strong>
+              </div>
+              <p class="ks-method__body">{{ m.howTo }}</p>
+              <div class="ks-method__foot">
+                <span v-if="m.caveat" class="ks-method__caveat">注意：{{ m.caveat }}</span>
+                <span class="ks-method__links">
+                  <a v-for="src in methodSources(m)" :key="src.url" :href="src.url" target="_blank" rel="noreferrer">
+                    {{ src.label }} ↗
+                  </a>
                 </span>
               </div>
-            </div>
-            <div class="ks-card__actions">
-              <button type="button" class="ks-btn ks-btn--sm" @click="copySummary">
-                {{ copied ? '已复制' : '复制清单' }}
-              </button>
-              <button type="button" class="ks-btn ks-btn--sm" :disabled="displayItems.length === 0" @click="exportCsv">
-                导出 CSV
-              </button>
-              <button type="button" class="ks-btn ks-btn--sm" @click="summaryCollapsed = !summaryCollapsed">
-                {{ summaryCollapsed ? '展开' : '收起' }}
-              </button>
-            </div>
-          </header>
+            </li>
+          </ul>
+        </template>
+      </div>
 
-          <template v-if="!summaryCollapsed">
-            <p class="ks-summary">{{ report.summary }}</p>
-
-            <ul v-if="report.warnings.length > 0" class="ks-warnings">
-              <li v-for="w in report.warnings" :key="w">{{ w }}</li>
-            </ul>
-
-            <ul v-if="report.methods.length > 0" class="ks-methods">
-              <li v-for="(m, idx) in report.methods" :key="idx" class="ks-method">
-                <div class="ks-method__top">
-                  <span class="ks-tag-prod">{{ m.product }}</span>
-                  <span class="ks-tag-region">{{ m.regionOrChannel }}</span>
-                  <strong>{{ m.title }}</strong>
-                </div>
-                <p class="ks-method__body">{{ m.howTo }}</p>
-                <div class="ks-method__foot">
-                  <span v-if="m.caveat" class="ks-method__caveat">注意：{{ m.caveat }}</span>
-                  <span class="ks-method__links">
-                    <a v-for="src in methodSources(m)" :key="src.url" :href="src.url" target="_blank" rel="noreferrer">
-                      {{ src.label }} ↗
-                    </a>
-                  </span>
-                </div>
-              </li>
-            </ul>
-          </template>
-        </div>
-
-        <div class="ks-filter-bar">
-          <div class="ks-tabs">
-            <button type="button" class="ks-tab" :class="{ 'is-active': channelFilter === 'all' }" @click="channelFilter = 'all'">
-              全部 ({{ totalVisibleItems }})
-            </button>
-            <button
-              v-for="ch in visibleChannelTabs"
-              :key="ch.id"
-              type="button"
-              class="ks-tab"
-              :class="{ 'is-active': channelFilter === ch.id }"
-              @click="channelFilter = ch.id"
-            >
-              <span v-if="isChannelLoading(ch.id)" class="ks-tab-dot" aria-hidden="true" />
-              <span>{{ ch.label }}</span>
-              <span v-if="isChannelLoading(ch.id)" class="ks-tab-ing">抓取中</span>
-              <span v-else-if="channelItemCount(ch.id) > 0">({{ channelItemCount(ch.id) }})</span>
-            </button>
-          </div>
-
-          <button v-if="hiddenAdCount > 0" type="button" class="ks-ad-toggle" @click="hideAds = !hideAds">
-            {{ hideAds ? `已隐藏 ${hiddenAdCount} 条代过广告（点此查看）` : '隐藏代过/小店广告' }}
+      <div class="ks-filter-bar">
+        <div class="ks-tabs">
+          <button type="button" class="ks-tab" :class="{ 'is-active': channelFilter === 'all' }" @click="channelFilter = 'all'">
+            全部 ({{ totalVisibleItems }})
+          </button>
+          <button
+            v-for="ch in visibleChannelTabs"
+            :key="ch.id"
+            type="button"
+            class="ks-tab"
+            :class="{ 'is-active': channelFilter === ch.id }"
+            @click="channelFilter = ch.id"
+          >
+            <span v-if="isChannelLoading(ch.id)" class="ks-tab-dot" aria-hidden="true" />
+            <span>{{ ch.label }}</span>
+            <span v-if="isChannelLoading(ch.id)" class="ks-tab-ing">抓取中</span>
+            <span v-else-if="channelItemCount(ch.id) > 0">({{ channelItemCount(ch.id) }})</span>
           </button>
         </div>
 
-        <div v-if="showListSkeleton" class="ks-skeleton-wrap" aria-busy="true">
-          <p class="ks-skeleton-tip">
-            <span class="ks-tab-dot" aria-hidden="true" />
-            <span>{{ listSkeletonCaption }}</span>
-          </p>
-          <ul class="ks-skeletons">
-            <li v-for="n in 5" :key="n" class="ks-skeleton-row">
-              <div class="ks-sk-bar ks-sk-bar--wide" />
-              <div class="ks-sk-bar ks-sk-bar--mid" />
-            </li>
-          </ul>
-        </div>
+        <button v-if="hiddenAdCount > 0" type="button" class="ks-ad-toggle" @click="hideAds = !hideAds">
+          {{ hideAds ? `已隐藏 ${hiddenAdCount} 条代过广告（点此查看）` : '隐藏代过/小店广告' }}
+        </button>
+      </div>
 
-        <p v-else-if="displayItems.length === 0 && !searching && !loadingHistoryDetail" class="ks-empty">
-          该来源暂无匹配结果，可切换「全部」或其他通道查看。
+      <div v-if="showListSkeleton" class="ks-skeleton-wrap" aria-busy="true">
+        <p class="ks-skeleton-tip">
+          <span class="ks-tab-dot" aria-hidden="true" />
+          <span>{{ listSkeletonCaption }}</span>
         </p>
+        <ul class="ks-skeletons">
+          <li v-for="n in 5" :key="n" class="ks-skeleton-row">
+            <div class="ks-sk-bar ks-sk-bar--wide" />
+            <div class="ks-sk-bar ks-sk-bar--mid" />
+          </li>
+        </ul>
+      </div>
 
-        <KeywordSearchResultList
-          v-else-if="displayItems.length > 0"
-          :items="displayItems"
-          :tracking-handle="trackingHandle"
-          :normalize-author-handle="normalizeAuthorHandle"
-          :is-tracked-author="isTrackedAuthor"
-          @track-author="trackAuthor"
-        />
-      </template>
+      <p v-else-if="displayItems.length === 0 && !searching && !loadingHistoryDetail" class="ks-empty">
+        该来源暂无匹配结果，可切换「全部」或其他通道查看。
+      </p>
+
+      <KeywordSearchResultList
+        v-else-if="displayItems.length > 0"
+        :items="displayItems"
+        :tracking-handle="trackingHandle"
+        :normalize-author-handle="normalizeAuthorHandle"
+        :is-tracked-author="isTrackedAuthor"
+        @track-author="trackAuthor"
+      />
     </template>
 
     <ContextMenu
@@ -675,8 +506,6 @@ function stepClass(target: 'planning' | 'searching' | 'synthesizing'): string {
       @select="handleHistoryMenuSelect"
       @close="historyMenu = null"
     />
-
-    <PasteReviewInsightModal :open="showReviewModal" @close="showReviewModal = false" />
 
     <Teleport to="body">
       <p v-if="toast" class="ks-toast" role="status">{{ toast }}</p>

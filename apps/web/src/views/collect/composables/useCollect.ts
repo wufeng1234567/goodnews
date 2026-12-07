@@ -9,8 +9,10 @@ import {
   getExport,
   listStoredComments,
   type CommentJobView,
-  type CollectResponse
+  type CollectResponse,
+  type XhsCollectMode
 } from '@/api/resources'
+import { detectSocialPlatform } from './detect-social-link'
 
 const POLL_INTERVAL_MS = 1500
 
@@ -18,6 +20,7 @@ export function useCollect() {
   const url = ref('')
   const maxComments = ref(20)
   const includeReplies = ref(false)
+  const xhsMode = ref<XhsCollectMode>('safe_note_only')
   const loading = ref(false)
   const error = ref<string | null>(null)
   const result = ref<CollectResponse | null>(null)
@@ -59,10 +62,12 @@ export function useCollect() {
     error.value = null
     exportTip.value = null
     try {
+      const platform = detectSocialPlatform(url.value)
       result.value = await collectComments({
         url: url.value.trim(),
         maxComments: maxComments.value,
-        includeReplies: includeReplies.value
+        includeReplies: includeReplies.value,
+        ...(platform === 'xiaohongshu' ? { xhsMode: xhsMode.value } : {})
       })
     } catch (cause) {
       error.value = cause instanceof Error ? cause.message : '采集失败'
@@ -82,10 +87,12 @@ export function useCollect() {
     error.value = null
     exportTip.value = null
     try {
+      const platform = detectSocialPlatform(url.value)
       const created = await createCommentJob({
         url: url.value.trim(),
         maxComments: 0,
-        includeReplies: includeReplies.value
+        includeReplies: includeReplies.value,
+        ...(platform === 'xiaohongshu' ? { xhsMode: xhsMode.value } : {})
       })
       await pollJob(created.id)
     } catch (cause) {
@@ -191,10 +198,20 @@ export function useCollect() {
     }
   }
 
+  function reset() {
+    stopPolling()
+    job.value = null
+    loading.value = false
+    error.value = null
+    result.value = null
+    exportTip.value = null
+  }
+
   return {
     url,
     maxComments,
     includeReplies,
+    xhsMode,
     loading,
     error,
     result,
@@ -205,6 +222,7 @@ export function useCollect() {
     collect,
     collectAll,
     stopJob,
-    exportAs
+    exportAs,
+    reset
   }
 }

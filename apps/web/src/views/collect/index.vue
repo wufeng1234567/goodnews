@@ -1,19 +1,18 @@
 <script setup lang="ts">
 import { onMounted, provide, ref, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { useSourceReader } from '@/composables/useSourceReader'
-import DailyBriefBar from './components/DailyBriefBar.vue'
 import GlobalHotAuthPopover from './components/GlobalHotAuthPopover.vue'
-import KeywordSearchPanel from './components/KeywordSearchPanel.vue'
-import UnifiedFeedPanel from './components/UnifiedFeedPanel.vue'
+import ReviewTextImportPanel from './components/ReviewTextImportPanel.vue'
+import SocialTargetCollectPanel from './components/SocialTargetCollectPanel.vue'
 import XBloggerPanel from './components/XBloggerPanel.vue'
 import { SHARED_X_AUTH_KEY, useSharedXAuth } from './composables/useSharedXAuth'
 
-const COLLECT_TAB_KEY = 'goodnews:collect:tab:v1'
-const COLLECT_FEED_REGION_KEY = 'goodnews:collect:feed-region:v1'
+const COLLECT_TAB_KEY = 'goodnews:targeted-collect:tab:v1'
 
-type CollectTab = 'search' | 'feed' | 'bloggers'
-type FeedRegion = 'overseas' | 'domestic'
+type CollectTab = 'social' | 'bloggers' | 'reviews'
+
+const LEGACY_SEARCH_TABS = new Set(['search', 'feed', 'global', 'sources'])
 
 const HUMAN_REASON_LABEL: Record<string, string> = {
   CAPTCHA: '人机验证',
@@ -23,49 +22,38 @@ const HUMAN_REASON_LABEL: Record<string, string> = {
   MANUAL_LOGIN_REQUIRED: '需要手动登录'
 }
 
-function mapLegacyValue(raw: unknown): {
-  tab?: CollectTab
-  region?: FeedRegion
-  linkHint?: boolean
-} {
-  if (raw === 'search') return { tab: 'search' }
-  if (raw === 'link') return { tab: 'search', linkHint: true }
-  if (raw === 'feed') return { tab: 'feed' }
-  if (raw === 'global') return { tab: 'feed', region: 'overseas' }
-  if (raw === 'sources') return { tab: 'feed', region: 'domestic' }
-  if (raw === 'bloggers') return { tab: 'bloggers' }
-  return {}
+function queryScalar(raw: unknown): string {
+  if (typeof raw === 'string') return raw
+  if (Array.isArray(raw) && typeof raw[0] === 'string') return raw[0]
+  return ''
 }
 
-function readSavedTab(): { tab: CollectTab; region?: FeedRegion } {
-  try {
-    const mapped = mapLegacyValue(localStorage.getItem(COLLECT_TAB_KEY))
-    return {
-      tab: mapped.tab ?? 'search',
-      ...(mapped.region ? { region: mapped.region } : {})
-    }
-  } catch {
-    return { tab: 'search' }
-  }
+function mapTab(raw: unknown): CollectTab | null {
+  const val = queryScalar(raw)
+  if (val === 'social' || val === 'link') return 'social'
+  if (val === 'bloggers') return 'bloggers'
+  if (val === 'reviews') return 'reviews'
+  return null
 }
 
-function readSavedRegion(fallback?: FeedRegion): FeedRegion {
-  if (fallback) return fallback
+function readSavedTab(): CollectTab {
   try {
-    const raw = localStorage.getItem(COLLECT_FEED_REGION_KEY)
-    return raw === 'domestic' ? 'domestic' : 'overseas'
+    return mapTab(localStorage.getItem(COLLECT_TAB_KEY)) ?? 'social'
   } catch {
-    return 'overseas'
+    return 'social'
   }
 }
 
 const route = useRoute()
-const queryMapped = mapLegacyValue(route.query.tab)
-const savedTabInfo = readSavedTab()
+const router = useRouter()
 
-const tab = ref<CollectTab>(queryMapped.tab ?? savedTabInfo.tab)
-const feedRegion = ref<FeedRegion>(queryMapped.region ?? readSavedRegion(savedTabInfo.region))
-const preferLinkHint = ref<boolean>(Boolean(queryMapped.linkHint))
+if (LEGACY_SEARCH_TABS.has(queryScalar(route.query.tab))) {
+  void router.replace({ path: '/search', query: route.query })
+}
+
+const initialUrl = queryScalar(route.query.url).trim()
+const incomingUrl = ref<string>(initialUrl)
+const tab = ref<CollectTab>(initialUrl ? 'social' : (mapTab(route.query.tab) ?? readSavedTab()))
 
 watch(tab, (val) => {
   try {
@@ -75,21 +63,21 @@ watch(tab, (val) => {
   }
 })
 
-watch(feedRegion, (val) => {
-  try {
-    localStorage.setItem(COLLECT_FEED_REGION_KEY, val)
-  } catch {
-    // 忽略无痕模式写入受限
-  }
-})
-
 watch(
-  () => route.query.tab,
-  (val) => {
-    const mapped = mapLegacyValue(val)
-    if (mapped.tab) tab.value = mapped.tab
-    if (mapped.region) feedRegion.value = mapped.region
-    if (mapped.linkHint) preferLinkHint.value = true
+  () => [route.query.tab, route.query.url],
+  ([nextTab, nextUrlRaw]) => {
+    if (LEGACY_SEARCH_TABS.has(queryScalar(nextTab))) {
+      void router.replace({ path: '/search', query: route.query })
+      return
+    }
+    const nextUrl = queryScalar(nextUrlRaw).trim()
+    if (nextUrl) {
+      incomingUrl.value = nextUrl
+      tab.value = 'social'
+      return
+    }
+    const mapped = mapTab(nextTab)
+    if (mapped) tab.value = mapped
   }
 )
 
@@ -128,22 +116,14 @@ onMounted(() => {
 <template>
   <section class="collect">
     <header class="collect__head">
-      <nav class="collect__tabs" role="tablist" aria-label="信息采集模块">
+      <nav class="collect__tabs" role="tablist" aria-label="定向采集模块">
         <button
           type="button"
           class="collect__tab"
-          :class="{ 'is-active': tab === 'search' }"
-          @click="tab = 'search'"
+          :class="{ 'is-active': tab === 'social' }"
+          @click="tab = 'social'"
         >
-          全网搜
-        </button>
-        <button
-          type="button"
-          class="collect__tab"
-          :class="{ 'is-active': tab === 'feed' }"
-          @click="tab = 'feed'"
-        >
-          热点订阅
+          社媒定向
         </button>
         <button
           type="button"
@@ -151,7 +131,15 @@ onMounted(() => {
           :class="{ 'is-active': tab === 'bloggers' }"
           @click="tab = 'bloggers'"
         >
-          关注博主
+          X 重点博主
+        </button>
+        <button
+          type="button"
+          class="collect__tab"
+          :class="{ 'is-active': tab === 'reviews' }"
+          @click="tab = 'reviews'"
+        >
+          评价文本导入
         </button>
       </nav>
 
@@ -220,24 +208,22 @@ onMounted(() => {
       </div>
     </div>
 
-    <DailyBriefBar />
-
     <KeepAlive>
-      <KeywordSearchPanel v-if="tab === 'search'" :focus-link-hint="preferLinkHint" />
-      <UnifiedFeedPanel v-else-if="tab === 'feed'" v-model:region="feedRegion" />
-      <XBloggerPanel v-else />
+      <SocialTargetCollectPanel
+        v-if="tab === 'social'"
+        :initial-url="incomingUrl"
+        @go-review-import="tab = 'reviews'"
+      />
+      <XBloggerPanel v-else-if="tab === 'bloggers'" />
+      <ReviewTextImportPanel v-else />
     </KeepAlive>
   </section>
 </template>
 
 <style scoped>
 .collect {
-  height: 100%;
-  overflow-y: auto;
-  padding: 10px 20px 40px;
-  max-width: 1000px;
-  margin: 0 auto;
-  container-type: inline-size;
+  height: 100%; overflow-y: auto; padding: 10px 20px 40px;
+  max-width: 1000px; margin: 0 auto; container-type: inline-size;
 }
 .collect::-webkit-scrollbar { width: 4px; }
 .collect::-webkit-scrollbar-track { background: transparent; }
@@ -246,168 +232,53 @@ onMounted(() => {
 .collect::-webkit-scrollbar-thumb:hover { background: rgba(22, 29, 41, 0.28); }
 
 .collect__head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  margin-bottom: 14px;
-  border-bottom: 1px solid var(--os-border-soft);
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  gap: 10px; margin-bottom: 14px; border-bottom: 1px solid var(--os-border-soft);
 }
-
-.collect__tabs {
-  display: flex;
-  align-items: center;
-  gap: 20px;
-}
-
+.collect__tabs { display: flex; align-items: center; gap: 20px; }
 .collect__tab {
-  position: relative;
-  height: 40px;
-  padding: 0 2px;
-  border: none;
-  background: transparent;
-  color: var(--os-text-3);
-  font-family: inherit;
-  font-size: 13.5px;
-  font-weight: 500;
-  cursor: pointer;
-  white-space: nowrap;
+  position: relative; height: 40px; padding: 0 2px; border: none; background: transparent;
+  color: var(--os-text-3); font-family: inherit; font-size: 13.5px; font-weight: 500;
+  cursor: pointer; white-space: nowrap;
 }
-
-.collect__tab:hover {
-  color: var(--os-text);
-}
-
-.collect__tab.is-active {
-  color: var(--os-text);
-  font-weight: 600;
-}
-
+.collect__tab:hover { color: var(--os-text); }
+.collect__tab.is-active { color: var(--os-text); font-weight: 600; }
 .collect__tab.is-active::after {
-  content: '';
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: -1px;
-  height: 2px;
-  border-radius: 2px;
-  background: var(--os-primary);
+  content: ''; position: absolute; left: 0; right: 0; bottom: -1px;
+  height: 2px; border-radius: 2px; background: var(--os-primary);
 }
 
-.collect__status {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding-bottom: 4px;
-}
-
+.collect__status { display: flex; align-items: center; gap: 10px; padding-bottom: 4px; }
 .collect__reader-btn {
-  display: inline-flex;
-  align-items: center;
-  height: 30px;
-  padding: 0 11px;
-  border: 1px solid var(--os-border);
-  border-radius: 8px;
-  background: var(--gn-card);
-  color: var(--os-text-2);
-  font-size: 12.5px;
-  cursor: pointer;
-  white-space: nowrap;
+  display: inline-flex; align-items: center; height: 30px; padding: 0 11px;
+  border: 1px solid var(--os-border); border-radius: 8px; background: var(--gn-card);
+  color: var(--os-text-2); font-size: 12.5px; cursor: pointer; white-space: nowrap;
 }
-
-.collect__reader-btn:hover {
-  border-color: var(--os-primary);
-  color: var(--os-primary);
-}
-
+.collect__reader-btn:hover { border-color: var(--os-primary); color: var(--os-primary); }
 .collect__reader-btn.is-active {
-  border-color: var(--os-primary);
-  background: var(--gn-accent-soft);
-  color: var(--os-primary);
-  font-weight: 500;
+  border-color: var(--os-primary); background: var(--gn-accent-soft);
+  color: var(--os-primary); font-weight: 500;
 }
-
 .collect__proxy {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  font-size: 11.5px;
-  color: var(--os-text-3);
-  white-space: nowrap;
+  display: inline-flex; align-items: center; gap: 5px;
+  font-size: 11.5px; color: var(--os-text-3); white-space: nowrap;
 }
-
-.collect__proxy-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--os-text-4);
-}
-
-.collect__proxy.is-on .collect__proxy-dot {
-  background: var(--os-success);
-}
+.collect__proxy-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--os-text-4); }
+.collect__proxy.is-on .collect__proxy-dot { background: var(--os-success); }
 
 .collect__login-bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin-bottom: 12px;
-  padding: 8px 12px;
-  border-radius: 9px;
-  background: var(--os-bg-subtle);
-  font-size: 12.5px;
-  color: var(--os-text-2);
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  gap: 8px; margin-bottom: 12px; padding: 8px 12px; border-radius: 9px;
+  background: var(--os-bg-subtle); font-size: 12.5px; color: var(--os-text-2);
 }
-
-.collect__login-info {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  flex: 1;
-}
-
-.collect__login-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--os-primary);
-  flex: none;
-}
-
-.collect__login-dot.is-warn {
-  background: var(--os-warn);
-}
-
-.collect__login-actions {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
+.collect__login-info { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1; }
+.collect__login-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--os-primary); flex: none; }
+.collect__login-dot.is-warn { background: var(--os-warn); }
+.collect__login-actions { display: flex; align-items: center; gap: 6px; }
 .collect__btn {
-  height: 28px;
-  padding: 0 11px;
-  border: 1px solid var(--os-border);
-  border-radius: 7px;
-  background: var(--gn-card);
-  color: var(--os-text-2);
-  font-size: 12px;
-  cursor: pointer;
+  height: 28px; padding: 0 11px; border: 1px solid var(--os-border); border-radius: 7px;
+  background: var(--gn-card); color: var(--os-text-2); font-size: 12px; cursor: pointer;
 }
-
-.collect__btn--primary {
-  border-color: transparent;
-  background: var(--os-primary);
-  color: #fff;
-  font-weight: 500;
-}
-
-.collect__btn:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
+.collect__btn--primary { border-color: transparent; background: var(--os-primary); color: #fff; font-weight: 500; }
+.collect__btn:disabled { opacity: 0.5; cursor: not-allowed; }
 </style>

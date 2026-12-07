@@ -11,13 +11,19 @@ export const router = createRouter({
     },
     {
       path: '/diagnose',
-      redirect: '/collect'
+      redirect: '/search'
+    },
+    {
+      path: '/search',
+      name: 'search',
+      component: () => import('@/views/search/index.vue'),
+      meta: { title: '信息搜索', hint: '全网搜 · 热点订阅' }
     },
     {
       path: '/collect',
       name: 'collect',
       component: () => import('@/views/collect/index.vue'),
-      meta: { title: '信息采集', hint: '全网搜 · 热点订阅 · 关注博主' }
+      meta: { title: '定向采集', hint: '社媒定向 · X 博主 · 评价导入' }
     },
     {
       path: '/history',
