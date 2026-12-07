@@ -1,7 +1,14 @@
 <script setup lang="ts">
-import type { CollectResponse, CommentJobView } from '@/api/resources'
+import { onBeforeUnmount, ref, watch } from 'vue'
+import {
+  analyzeCommentInsights,
+  type CollectResponse,
+  type CommentInsightsResult,
+  type CommentJobView
+} from '@/api/resources'
+import CommentInsightsPanel from '@/components/CommentInsightsPanel.vue'
 
-defineProps<{
+const props = defineProps<{
   result: CollectResponse | null
   tableRows: Array<{
     platformCommentId: string
@@ -21,6 +28,61 @@ const emit = defineEmits<{
   (event: 'stop-job'): void
   (event: 'export', format: 'md' | 'xlsx' | 'txt'): void
 }>()
+
+const insightOpen = ref(false)
+const insightLoading = ref(false)
+const insightError = ref<string | null>(null)
+const insightResult = ref<CommentInsightsResult | null>(null)
+let insightController: AbortController | null = null
+
+function resetInsights() {
+  insightController?.abort()
+  insightController = null
+  insightOpen.value = false
+  insightLoading.value = false
+  insightError.value = null
+  insightResult.value = null
+}
+
+watch(() => props.result, resetInsights)
+onBeforeUnmount(() => insightController?.abort())
+
+async function runInsights() {
+  const contentId = props.result?.localContentId?.trim()
+  if (!contentId) return
+  insightController?.abort()
+  const controller = new AbortController()
+  insightController = controller
+  insightOpen.value = true
+  insightLoading.value = true
+  insightError.value = null
+  try {
+    const res = await analyzeCommentInsights({ contentId }, { signal: controller.signal })
+    if (controller.signal.aborted) return
+    insightResult.value = res
+  } catch (cause) {
+    if (cause instanceof Error && cause.name === 'AbortError') return
+    insightError.value = cause instanceof Error ? cause.message : '口碑洞察分析失败'
+  } finally {
+    if (insightController === controller) {
+      insightLoading.value = false
+      insightController = null
+    }
+  }
+}
+
+function toggleInsights() {
+  if (insightLoading.value) return
+  if (insightOpen.value) {
+    insightOpen.value = false
+    return
+  }
+  if (insightResult.value) {
+    insightOpen.value = true
+    return
+  }
+  void runInsights()
+}
 
 const WARNING_TEXT: Record<string, string> = {
   douyin_detail_unavailable: '抖音详情接口未启用，标题为分享页尽力获取结果',
@@ -72,6 +134,15 @@ function warningText(key: string): string {
           </p>
         </div>
         <div class="lcr__exports">
+          <button
+            type="button"
+            class="lcr__insight-btn"
+            :disabled="insightLoading || !result.localContentId"
+            title="提炼评论正负痛点、高频疑问与宣推选题"
+            @click="toggleInsights"
+          >
+            {{ insightLoading ? '洞察中…' : insightOpen ? '收起洞察' : '口碑洞察' }}
+          </button>
           <button type="button" @click="emit('export', 'md')">导出 MD</button>
           <button type="button" @click="emit('export', 'xlsx')">导出 Excel</button>
           <button type="button" @click="emit('export', 'txt')">导出 TXT</button>
@@ -83,6 +154,18 @@ function warningText(key: string): string {
       </ul>
 
       <p v-if="exportTip" class="lcr__tip">{{ exportTip }}</p>
+
+      <div v-if="insightOpen" class="lcr__insights">
+        <CommentInsightsPanel
+          :result="insightResult"
+          :loading="insightLoading"
+          :error="insightError"
+          closable
+          retryable
+          @close="insightOpen = false"
+          @retry="void runInsights()"
+        />
+      </div>
 
       <div class="lcr__table-wrap">
         <table class="lcr__table">
@@ -142,6 +225,12 @@ function warningText(key: string): string {
   background: var(--gn-card); color: var(--os-text-2); font-size: 12px; cursor: pointer;
 }
 .lcr__exports button:hover { border-color: var(--os-primary); color: var(--os-primary); }
+.lcr__exports .lcr__insight-btn {
+  border-color: transparent; background: var(--os-primary); color: #fff; font-weight: 500;
+}
+.lcr__exports .lcr__insight-btn:hover:not(:disabled) { background: var(--os-primary-hover); color: #fff; }
+.lcr__exports .lcr__insight-btn:disabled { opacity: 0.55; cursor: not-allowed; }
+.lcr__insights { padding-top: 10px; border-top: 1px solid var(--os-border-soft); }
 .lcr__warnings { margin: 0; padding-left: 18px; color: var(--os-warn); font-size: 12px; }
 .lcr__tip { margin: 0; font-size: 12px; color: var(--os-text-3); }
 .lcr__table-wrap { max-height: 420px; overflow: auto; border-top: 1px solid var(--os-border-soft); }

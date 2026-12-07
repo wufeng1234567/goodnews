@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { addXBloggers, listXBloggers } from '@/api/x-bloggers'
 import ContextMenu, { type ContextMenuItem } from '@/components/ContextMenu.vue'
+import PasteReviewInsightModal from '@/components/PasteReviewInsightModal.vue'
 import { confirmAction } from '@/composables/useDialog'
 import { detectSocialPlatform, SOCIAL_PLATFORM_LABELS } from '../composables/detect-social-link'
 import { useCollect } from '../composables/useCollect'
@@ -84,6 +85,7 @@ const linkOptsRoot = ref<HTMLElement | null>(null)
 const showLinkOpts = ref(false)
 const forceKeywordMode = ref(false)
 const showLinkResult = ref(false)
+const showReviewModal = ref(false)
 const lastDetectedText = ref('')
 
 const activeSceneCat = ref(SEARCH_SCENE_CATEGORIES[0]?.id ?? 'deals')
@@ -434,6 +436,10 @@ function stepClass(target: 'planning' | 'searching' | 'synthesizing'): string {
           @open-history-menu="openHistoryMenu"
         />
 
+        <button type="button" class="ks-btn" title="粘贴淘宝/京东评价或评论区文本，提炼痛点与宣推选题" @click="showReviewModal = true">
+          评价洞察
+        </button>
+
         <button v-if="!searching" type="submit" class="ks-btn ks-btn--primary" :disabled="!query.trim()">
           搜索
         </button>
@@ -666,6 +672,8 @@ function stepClass(target: 'planning' | 'searching' | 'synthesizing'): string {
       @select="handleHistoryMenuSelect"
       @close="historyMenu = null"
     />
+
+    <PasteReviewInsightModal :open="showReviewModal" @close="showReviewModal = false" />
 
     <Teleport to="body">
       <p v-if="toast" class="ks-toast" role="status">{{ toast }}</p>

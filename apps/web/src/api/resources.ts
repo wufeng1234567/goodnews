@@ -200,13 +200,7 @@ export function collectComments(input: {
   })
 }
 
-export type CommentJobStatus =
-  | 'queued'
-  | 'running'
-  | 'completed'
-  | 'failed'
-  | 'cancelled'
-  | 'interrupted'
+export type CommentJobStatus = 'queued' | 'running' | 'completed' | 'failed' | 'cancelled' | 'interrupted'
 
 export type CommentJobView = {
   id: string
@@ -344,20 +338,10 @@ export function removePlatformCredential(
 ): Promise<{ platform: string; removed: boolean }> {
   return apiFetch(`/platforms/${platform}/auth`, { method: 'DELETE' })
 }
-export type PlatformLoginStatus =
-  | 'pending'
-  | 'needs_human'
-  | 'success'
-  | 'failed'
-  | 'cancelled'
-  | 'timeout'
+export type PlatformLoginStatus = 'pending' | 'needs_human' | 'success' | 'failed' | 'cancelled' | 'timeout'
 
 export type HumanInterventionReason =
-  | 'CAPTCHA'
-  | 'X_USERNAME_OR_PHONE'
-  | 'EMAIL_OTP'
-  | 'HARDWARE_KEY'
-  | 'MANUAL_LOGIN_REQUIRED'
+  | 'CAPTCHA' | 'X_USERNAME_OR_PHONE' | 'EMAIL_OTP' | 'HARDWARE_KEY' | 'MANUAL_LOGIN_REQUIRED'
 
 export type PlatformLoginView = {
   loginId: string
@@ -381,13 +365,8 @@ export function cancelPlatformLogin(loginId: string): Promise<PlatformLoginView>
   return apiFetch(`/platforms/login/${loginId}/cancel`, { method: 'POST', body: '{}' })
 }
 export type DiagnosisTag =
-  | 'context_omission'
-  | 'stale_content'
-  | 'ai_generated'
-  | 'misleading_image'
-  | 'speech_attribution'
-  | 'unverified'
-  | 'no_issue_found'
+  | 'context_omission' | 'stale_content' | 'ai_generated' | 'misleading_image'
+  | 'speech_attribution' | 'unverified' | 'no_issue_found'
 
 export type DiagnosisEntity = {
   id: string
@@ -447,13 +426,7 @@ export type DiagnosisDomainStatus = {
   message: string | null
 }
 
-export type DiagnosisSourceIdentity =
-  | 'primary'
-  | 'wire'
-  | 'official_response'
-  | 'fact_check'
-  | 'media'
-  | 'personal'
+export type DiagnosisSourceIdentity = 'primary' | 'wire' | 'official_response' | 'fact_check' | 'media' | 'personal'
 
 export type DiagnosisPoint = {
   id: string
@@ -521,52 +494,30 @@ export type DiagnosisCard = {
 }
 
 export const DIAGNOSIS_TAG_LABELS: Record<DiagnosisTag, string> = {
-  context_omission: '语境缺失',
-  stale_content: '过时消息',
-  ai_generated: 'AI 生成',
-  misleading_image: '配图误导',
-  speech_attribution: '言论归属',
-  unverified: '未找到原始来源',
-  no_issue_found: '未见明显问题'
+  context_omission: '语境缺失', stale_content: '过时消息', ai_generated: 'AI 生成',
+  misleading_image: '配图误导', speech_attribution: '言论归属',
+  unverified: '未找到原始来源', no_issue_found: '未见明显问题'
 }
 
 export const DIAGNOSIS_IDENTITY_LABELS: Record<DiagnosisSourceIdentity, string> = {
-  primary: '原始文件',
-  wire: '国际通讯社',
-  official_response: '官方回应',
-  fact_check: '事实核查网站',
-  media: '一般媒体',
-  personal: '个人观点'
+  primary: '原始文件', wire: '国际通讯社', official_response: '官方回应',
+  fact_check: '事实核查网站', media: '一般媒体', personal: '个人观点'
 }
 
-export const DIAGNOSIS_QUESTION_LABELS: Record<
-  DiagnosisEntityProfile['questionType'],
-  string
-> = {
-  statement: '言论核实',
-  verification: '事实核对',
-  timeline: '时间线',
-  price: '价格核实',
-  other: '综合问题'
+export const DIAGNOSIS_QUESTION_LABELS: Record<DiagnosisEntityProfile['questionType'], string> = {
+  statement: '言论核实', verification: '事实核对', timeline: '时间线', price: '价格核实', other: '综合问题'
 }
 
 export const DIAGNOSIS_REVIEWER_LABELS: Record<DiagnosisReviewerId, string> = {
-  evidence: '来源核对',
-  attribution: '出处与时间',
-  redteam: '反方挑错'
+  evidence: '来源核对', attribution: '出处与时间', redteam: '反方挑错'
 }
 
 export const DIAGNOSIS_SEVERITY_LABELS: Record<DiagnosisReviewSeverity, string> = {
-  blocker: '严重',
-  warning: '注意',
-  info: '提示'
+  blocker: '严重', warning: '注意', info: '提示'
 }
 
 export const DIAGNOSIS_RELATION_LABELS: Record<DiagnosisPoint['relation'], string> = {
-  supports: '支持',
-  refutes: '反驳',
-  context: '补充语境',
-  unknown: '待判断'
+  supports: '支持', refutes: '反驳', context: '补充语境', unknown: '待判断'
 }
 
 export type DiagnosisStreamEvent =
@@ -681,4 +632,59 @@ export function listDocuments(
   if (platform.trim()) query.set('platform', platform.trim())
   query.set('limit', String(limit))
   return apiFetch<{ items: StoredDocument[] }>(`/documents?${query.toString()}`)
+}
+
+export type CommentInsightStance = 'praise' | 'complaint' | 'question' | 'neutral'
+
+export type CommentInsightSourcePlatform =
+  | 'bilibili' | 'douyin' | 'xiaohongshu' | 'taobao' | 'jd' | 'pasted' | 'other'
+
+export type CommentInsightSnippet = {
+  id: string; text: string; author?: string | null; likeCount: number
+  replyCount: number; stance: CommentInsightStance; dimensions: string[]; isReply?: boolean
+}
+
+export type CommentInsightDimensionSummary = {
+  key: string; label: string; totalHits: number; praiseCount: number
+  complaintCount: number; questionCount: number; sampleQuotes: string[]
+}
+
+export type CommentInsightTopicIdea = {
+  angle: string; hookTitle: string; targetPain: string; evidenceCount: number
+}
+
+export type CommentInsightFaqItem = { question: string; frequency: number; sampleComment: string }
+
+export type CommentInsightsInput = {
+  contentId?: string; url?: string; rawText?: string
+  sourcePlatform?: CommentInsightSourcePlatform; productName?: string
+  category?: 'auto' | 'daily_care' | 'general'; maxComments?: number; includeReplies?: boolean
+}
+
+export type CommentInsightsResult = {
+  ok: boolean
+  source: {
+    mode: 'content_id' | 'url_collect' | 'pasted_text'; platform: CommentInsightSourcePlatform
+    title: string; url: string | null; author: string | null; contentId: string | null
+    productName: string | null; category: 'daily_care' | 'general'
+  }
+  stats: {
+    totalRaw: number; effectiveCount: number; collapsedWaterCount: number
+    praiseCount: number; complaintCount: number; questionCount: number; neutralCount: number
+  }
+  dimensions: CommentInsightDimensionSummary[]
+  topPraises: CommentInsightSnippet[]; topComplaints: CommentInsightSnippet[]; topQuestions: CommentInsightSnippet[]
+  faqItems: CommentInsightFaqItem[]; topicIdeas: CommentInsightTopicIdea[]
+  complianceReminders: string[]; warnings: string[]; markdownBrief: string; generatedAt: string
+}
+
+export function analyzeCommentInsights(
+  input: CommentInsightsInput,
+  options?: { signal?: AbortSignal }
+): Promise<CommentInsightsResult> {
+  return apiFetch<CommentInsightsResult>('/comments/insights', {
+    method: 'POST',
+    body: JSON.stringify(input),
+    ...(options?.signal ? { signal: options.signal } : {})
+  })
 }
