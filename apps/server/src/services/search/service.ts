@@ -130,20 +130,22 @@ export function dedupeAndSort(
   let unique = [...byUrl.values()]
   if (keywords.length > 0) {
     const primaryAnchors = extractPrimaryEntityAnchors(keywords)
-    const mainstreamOnlyAnchors =
-      primaryAnchors.length > 0 &&
-      primaryAnchors.every((a) =>
-        /^(?:claude|anthropic|chatgpt|openai|gpt|gemini|google|deepseek|qwen|通义(?:千问)?|千问|豆包|cursor)$/i.test(
-          a.trim()
-        )
-      )
+    const broadRe =
+      /^(?:claude|anthropic|chatgpt|openai|gpt|codex|gemini|google|antigravity|grok|deepseek|qwen|通义(?:千问)?|千问|豆包|cursor)$/i
+    const hasBroadAnchor = primaryAnchors.some((a) => broadRe.test(a.trim()))
+    const specificAnchors = primaryAnchors.filter((a) => !broadRe.test(a.trim()))
     unique = unique.filter((item) => {
       const hay = buildItemMatchHaystack(item)
       const rel = matchesQueryRelevance(hay, keywords)
       if (!rel.relevant) return false
-      if (mainstreamOnlyAnchors && rel.coreHits <= 1 && !isCanonicalAnchorRepo(item, keywords)) {
-        const topicCheck = countSpecificTopicHits(hay, keywords)
-        if (topicCheck.specificTopicCount >= 2 && topicCheck.specificTopicHits === 0) {
+      if (hasBroadAnchor && rel.coreHits <= 1 && !isCanonicalAnchorRepo(item, keywords)) {
+        const hayLower = hay.toLowerCase()
+        const hitSpecific = specificAnchors.some((a) =>
+          expandTokenSynonyms(a).some((v) => matchesVariantInText(hayLower, v))
+        )
+        const topic = countSpecificTopicHits(hay, keywords)
+        // 带大品牌词且另有具体排障锚点或 >=2 议题词时，剔除仅泛提品牌词的无关帖
+        if (!hitSpecific && topic.specificTopicHits === 0 && (specificAnchors.length > 0 || topic.specificTopicCount >= 2)) {
           return false
         }
       }

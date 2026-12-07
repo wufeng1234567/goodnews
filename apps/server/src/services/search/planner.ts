@@ -62,6 +62,7 @@ const TOKEN_SYNONYMS: Array<[RegExp, string[]]> = [
   [/^rate$/i, ['rate limit', 'rate-limit', 'ratelimit', '429', '限流']],
   [/^(?:扫码|二维码|qr|qrcode)$/i, ['扫码', '二维码', 'qr', 'qrcode', 'scan']],
   [/^(?:报错|错误|异常|error)$/i, ['报错', '错误', '异常', '失败', 'error', 'errors', 'failed', 'issue', 'bug']],
+  [/^(?:热门(?:项目|仓库)?|热榜|趋势|飙升榜?|trending)$/i, ['trending', '热门', '热门项目', '热榜', '趋势', '飙升']],
   [/^(?:生图|画图|绘图|图片)$/, ['生图', '画图', '图像', '图片', 'image', 'imagen', 'nano banana']],
   [/^api$/i, ['api', 'key', 'quota', '额度', 'token']]
 ]
@@ -84,6 +85,7 @@ const TOKEN_TO_EN: Array<[RegExp, string]> = [
   [/尼日利亚/, 'nigeria'],
   [/会员|订阅/, 'pro'],
   [/教程|攻略|怎么/, 'guide'],
+  [/热门(?:项目|仓库)?|热榜|趋势|飙升榜?/, 'trending'],
   [/生图|画图|图片/, 'image'],
   [/谷歌/, 'Google'],
   [/模型|大模型/, 'AI']
@@ -115,6 +117,7 @@ export function splitSearchKeywords(query: string): string[] {
   for (const token of rawMatches) {
     const cleaned = token.replace(/^"+|"+$/g, '').trim()
     if (!cleaned || /^[-_.:;!?。！？]+$/.test(cleaned)) continue
+    if (cleaned === 'OR' || cleaned === 'AND') continue
     const key = cleaned.toLowerCase()
     if (seen.has(key)) continue
     seen.add(key)
@@ -377,6 +380,15 @@ function applyScope(plan: KeywordSearchPlan, scope: KeywordSearchScope): Keyword
   return plan
 }
 
+const GITHUB_LOW_SIGNAL_EXTRA_RE =
+  /^(?:or|and|the|for|with|from|issue|issues|bug|bugs|error|errors|problem|help|question|switch|account|window|context|desktop|app|cli|use|using)$/i
+
+function scoreGithubExtraTerm(term: string): number {
+  if (/^\d{3,7}$/.test(term)) return 5
+  if (/[_-]/.test(term) || /[a-z][A-Z]/.test(term)) return 4
+  return GITHUB_LOW_SIGNAL_EXTRA_RE.test(term) ? 0 : term.length >= 5 ? 3 : 2
+}
+
 function buildMixedGithubQuery(
   keywords: string[],
   enTerms: string[],
@@ -386,53 +398,51 @@ function buildMixedGithubQuery(
   const literalAscii: string[] = []
   const errorCodes: string[] = []
   const seen = new Set<string>()
-
   for (const token of keywords) {
     const cleaned = token.trim().replace(/^["']+|["']+$/g, '').trim()
     if (!cleaned) continue
-    if (/^(?:400|401|403|404|408|409|422|429|500|502|503|504)$/.test(cleaned)) {
-      if (!seen.has(cleaned)) {
-        seen.add(cleaned)
-        errorCodes.push(cleaned)
-      }
+    if (/^\d{3,7}$/.test(cleaned) && !/^20[23]\d$/.test(cleaned)) {
+      if (!seen.has(cleaned)) { seen.add(cleaned); errorCodes.push(cleaned) }
       continue
     }
     if (/^[A-Za-z0-9._+/-]{2,}$/.test(cleaned) && /[A-Za-z]/.test(cleaned)) {
       const low = cleaned.toLowerCase()
-      if (!SHORT_QUERY_STOPWORDS.has(low) && !seen.has(low)) {
-        seen.add(low)
-        literalAscii.push(cleaned)
-      }
+      if (!SHORT_QUERY_STOPWORDS.has(low) && !seen.has(low)) { seen.add(low); literalAscii.push(cleaned) }
     }
   }
-
   if (literalAscii.length === 0 && brandsEn.length > 0) {
-    const brandClean = brandsEn[0]!.replace(/["']/g, '').trim()
-    if (brandClean) {
-      for (const part of brandClean.split(/\s+/)) {
-        const low = part.toLowerCase()
-        if (part.length >= 2 && !seen.has(low)) {
-          seen.add(low)
-          literalAscii.push(part)
-        }
-      }
+    for (const part of brandsEn[0]!.replace(/["']/g, '').trim().split(/\s+/)) {
+      const low = part.toLowerCase()
+      if (part.length >= 2 && !seen.has(low)) { seen.add(low); literalAscii.push(part) }
     }
   }
-
-  // 若输入已包含精确仓库/包标识（如 google-qr-sms-helper 或 owner/repo），单独检索该标识以免多余词 AND 交集归零
-  const exactRepoSlug = literalAscii.find(
-    (t) =>
-      /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(t) ||
-      /^[A-Za-z0-9]+(?:-[A-Za-z0-9]+){2,}$/.test(t)
-  )
-  if (exactRepoSlug) {
-    return exactRepoSlug
+  // 精确 owner/repo 查询：保留仓库名 + 至多 3 个高区分度排障词（错误码/标识符优先），避免丢词只扫全仓最新 Issue
+  const exactOwnerRepo = literalAscii.find((t) => /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(t))
+  if (exactOwnerRepo) {
+    const picked = [...errorCodes, ...literalAscii.filter((t) => t !== exactOwnerRepo)]
+      .sort((a, b) => scoreGithubExtraTerm(b) - scoreGithubExtraTerm(a))
+      .slice(0, 3)
+    return picked.length > 0 ? `${exactOwnerRepo} ${picked.join(' ')}` : exactOwnerRepo
   }
-
-  // 当已有明确英文技术词 + 状态码（如 "Antigravity 403"）或 >=2 个原生英文词时，直接输出干净精简组合
+  const hasGithubTrendingCue =
+    keywords.some((k) => /github/i.test(k)) &&
+    keywords.some((k) => /trending|热门|热榜|趋势|飙升/i.test(k))
+  if (hasGithubTrendingCue && errorCodes.length === 0) {
+    const langSet = new Set(['python', 'typescript', 'javascript', 'rust', 'go', 'golang', 'java', 'cpp', 'c++', 'csharp', 'swift', 'kotlin', 'php', 'ruby', 'shell', 'vue'])
+    const extras = literalAscii.filter((t) => !/^(?:github|trending|hot|top|popular|daily|weekly|monthly|today|repos?|projects?)$/i.test(t))
+    if (extras.every((t) => langSet.has(t.toLowerCase()))) {
+      const lang = extras[0]?.toLowerCase()
+      const period = keywords.some((k) => /周榜|本周|weekly/i.test(k)) ? ' weekly' : keywords.some((k) => /月榜|本月|monthly/i.test(k)) ? ' monthly' : ''
+      return lang ? `github trending ${lang}${period}` : `github trending${period}`
+    }
+  }
+  const exactPackageSlug = literalAscii.find((t) => /^[A-Za-z0-9]+(?:-[A-Za-z0-9]+){2,}$/.test(t))
+  if (exactPackageSlug) return exactPackageSlug
   if (literalAscii.length > 0 && (errorCodes.length > 0 || literalAscii.length >= 2)) {
-    const combined = [...literalAscii.slice(0, 2), ...errorCodes.slice(0, 1)]
-    return compactShortEnQuery(combined.join(' '), fallback)
+    const restRanked = [...errorCodes, ...literalAscii.slice(1)].sort(
+      (a, b) => scoreGithubExtraTerm(b) - scoreGithubExtraTerm(a)
+    )
+    return compactShortEnQuery([literalAscii[0]!, ...restRanked.slice(0, 2)].join(' '), fallback)
   }
 
   // 若仅有 1 个英文实体且无状态码（如 "gemini 免费"），拼入映射后的英文意图词；无英文实体时绝不只输出泛修饰词

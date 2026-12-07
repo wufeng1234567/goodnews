@@ -75,6 +75,17 @@ export function normalizeXStatusUrl(rawUrl: string): string {
   return normalizeGlobalUrl(unified)
 }
 
+/** 剥离 X Explore 热榜固定元信息（如 `Only on X · Trending · 418K posts`），避免搜 `trending` 时误召回无关娱乐标签。 */
+export function stripXHotBoilerplate(text: string): string {
+  return cleanText(
+    text
+      .replace(/\bOnly\s+on\s+X\b/gi, ' ')
+      .replace(/\bTrending(?:\s+in\s+[^·\n]+)?\b/gi, ' ')
+      .replace(/\b[\d.,]+\s*[KMB]?\s*posts?\b/gi, ' ')
+      .replace(/[·•|]+/g, ' ')
+  )
+}
+
 /** 将长需求拆解为最多 4 组短词无引号 `site:x.com/status` 检索式（避免引号与 OR 拖慢网关搜索）。 */
 export function buildXFanoutQueries(plan: KeywordSearchPlan, keywords: string[]): string[] {
   const quotedMatch = (plan.xEnQuery || '').match(/"([^"]{3,40})"/)
@@ -301,6 +312,10 @@ export function queryLocalBloggerPool(
 
   for (const row of hotXRows) {
     const urlAuthor = row.url.match(/x\.com\/([A-Za-z0-9_]{1,30})\/status\//i)?.[1] ?? null
+    const isTrendClickUrl = /\/search\?[^#]*src=trend_click/i.test(row.url)
+    const cleanHotSummary = isTrendClickUrl
+      ? stripXHotBoilerplate(row.summary)
+      : row.summary.replace(/\bOnly\s+on\s+X\s*·\s*Trending\b/gi, ' ')
     pushCandidate({
       url: row.url,
       sourceName: 'X · 全球热榜',
@@ -310,7 +325,7 @@ export function queryLocalBloggerPool(
         ? cleanText(`${row.zh_brief} ${row.summary}`).slice(0, 320)
         : row.summary,
       zhBrief: row.zh_brief,
-      matchText: `${row.title} ${row.summary} ${row.zh_brief ?? ''}`,
+      matchText: `${row.title} ${cleanHotSummary} ${row.zh_brief ?? ''}`,
       publishedAt: row.published_at ?? row.fetched_at,
       metricsJson: row.metrics_json
     })
