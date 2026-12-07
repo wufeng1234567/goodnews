@@ -53,4 +53,15 @@ describe('filterRelevantHits', () => {
 
     expect(filterRelevantHits(hits, 'lanqiao cup')).toHaveLength(1)
   })
+
+  it('keeps English official hits when mixed Chinese+English query shares the Latin term', () => {
+    const hits = [
+      hit('https://github.com/MiniMax-AI/MiniMax-M4', 'MiniMax-M4 Open-Weight MoE Release'),
+      hit('https://example.com/unrelated', 'Cooking recipes 2026')
+    ]
+
+    const kept = filterRelevantHits(hits, 'MiniMax-M4 开源 模型 发布')
+    expect(kept).toHaveLength(1)
+    expect(kept[0]?.url).toBe('https://github.com/MiniMax-AI/MiniMax-M4')
+  })
 })

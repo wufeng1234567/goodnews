@@ -124,13 +124,17 @@ describe('api routes', () => {
     }
     expect(search.providers.map((provider) => provider.id)).toEqual([
       'deepseek-tools',
+      'llm-web-search',
       'html-engines',
       'manual-links'
     ])
     expect(search.providers.find((provider) => provider.id === 'deepseek-tools')?.available).toBe(
       false
     )
-    expect(search.activeProvider).toBe('html-engines')
+    expect(search.providers.find((provider) => provider.id === 'llm-web-search')?.available).toBe(
+      true
+    )
+    expect(search.activeProvider).toBe('llm-web-search')
   })
 
   it('rejects write requests without origin', async () => {

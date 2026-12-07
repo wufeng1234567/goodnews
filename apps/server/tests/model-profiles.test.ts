@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -90,10 +90,73 @@ describe('model profiles', () => {
     }
   })
 
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
   it('rejects unknown profile ids', () => {
     const { service, cleanup } = createService('sk-test-key')
     try {
       expect(() => service.activateProfile('remote')).toThrow(/未知模型档案/)
+    } finally {
+      cleanup()
+    }
+  })
+
+  it('lists gateway models sorted with flash recommended first and probes real capabilities', async () => {
+    const { service, cleanup } = createService('sk-test-key')
+    service.activateProfile('local')
+
+    const fetchMock = vi.fn<(input: string | URL, init?: RequestInit) => Promise<Response>>()
+    fetchMock.mockImplementation(async (url, init) => {
+      const target = String(url)
+      if (target.endsWith('/models')) {
+        return new Response(
+          JSON.stringify({
+            data: [
+              { id: 'glm-5.4-pro', modalities: { input: ['text'] } },
+              {
+                id: 'workbuddy/deepseek-v4.1-flash',
+                modalities: { input: ['text', 'image'] }
+              }
+            ]
+          }),
+          { status: 200 }
+        )
+      }
+      if (target.endsWith('/chat/completions')) {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { tools?: Array<{ type: string }> }
+        if (body.tools?.some((t) => t.type === 'web_search')) {
+          return new Response(JSON.stringify({ id: 'ok' }), { status: 200 })
+        }
+        return new Response(JSON.stringify({ id: 'ok' }), { status: 200 })
+      }
+      return new Response('', { status: 404 })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    try {
+      const available = await service.listAvailableModels()
+      expect(available.models.map((m) => m.id)).toEqual([
+        'workbuddy/deepseek-v4.1-flash',
+        'glm-5.4-pro'
+      ])
+      expect(available.models[0]).toMatchObject({
+        recommended: true,
+        vision: true,
+        webSearch: true,
+        costTier: 'flash'
+      })
+      expect(available.models[1]?.costTier).toBe('high')
+
+      const probe = await service.test()
+      expect(probe).toMatchObject({
+        ok: true,
+        text: true,
+        tools: true,
+        vision: true,
+        webSearch: true
+      })
     } finally {
       cleanup()
     }

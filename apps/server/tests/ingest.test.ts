@@ -1,10 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { openDatabase } from '../src/infra/db/connection.js'
 import { runMigrations } from '../src/infra/db/migrate.js'
+import { MIGRATIONS } from '../src/infra/db/migrations.js'
 import { IngestService } from '../src/services/ingest/service.js'
 import { hashUrl, normalizeUrl, stripHtml } from '../src/services/ingest/clean.js'
 import { parseFeed } from '../src/services/ingest/rss.js'
 import { parseWeiboHot } from '../src/services/ingest/sources.js'
+import { weiboSearchUrl } from '../src/services/ingest/weibo.js'
 
 const RSS = `<?xml version="1.0" encoding="UTF-8"?>
 <rss version="2.0"><channel>
@@ -55,15 +57,76 @@ describe('clean helpers', () => {
 })
 
 describe('parseWeiboHot', () => {
-  it('maps hot words to search links', () => {
+  it('maps hot words to weibo mobile search links', () => {
     const items = parseWeiboHot({
       data: { realtime: [{ word: '测试热搜', note: '说明', num: 12345 }] }
     })
 
     expect(items).toHaveLength(1)
     expect(items[0]?.title).toBe('测试热搜')
-    expect(items[0]?.url).toContain('baidu.com')
-    expect(items[0]?.content).toContain('需登录')
+    expect(items[0]?.url).toBe(weiboSearchUrl('测试热搜'))
+    expect(items[0]?.url).toContain('m.weibo.cn/search')
+    expect(items[0]?.url).not.toContain('baidu.com')
+    expect(items[0]?.content).toContain('微博站内搜索结果')
+  })
+})
+
+describe('weibo hot link migration', () => {
+  it('rewrites legacy baidu links and keeps dedupe by the new hash', async () => {
+    const db = openDatabase(':memory:')
+    runMigrations(
+      db,
+      MIGRATIONS.filter((migration) => migration.version <= 11)
+    )
+
+    const legacyUrl = `https://www.baidu.com/s?wd=${encodeURIComponent('测试热搜')}`
+    db.prepare(
+      `INSERT INTO documents
+         (id, source_id, platform, title, content, author, published_at, url, url_hash, fetched_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      'doc-legacy',
+      'src-weibo-hot',
+      'weibo',
+      '测试热搜',
+      '旧内容',
+      null,
+      null,
+      legacyUrl,
+      hashUrl(legacyUrl),
+      new Date().toISOString()
+    )
+
+    expect(runMigrations(db)).toContain(12)
+
+    const migrated = db
+      .prepare('SELECT url, url_hash FROM documents WHERE id = ?')
+      .get('doc-legacy') as { url: string; url_hash: string }
+    expect(migrated.url).toBe(normalizeUrl(weiboSearchUrl('测试热搜')))
+    expect(migrated.url_hash).toBe(hashUrl(migrated.url))
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        async () =>
+          new Response(JSON.stringify({ data: { realtime: [{ word: '测试热搜', num: 1 }] } }), {
+            status: 200
+          })
+      )
+    )
+    const service = new IngestService(db)
+
+    try {
+      const summary = await service.collectSource('src-weibo-hot')
+      expect(summary?.inserted).toBe(0)
+      expect(summary?.duplicated).toBe(1)
+
+      const docs = service.listDocuments('测试热搜')
+      expect(docs).toHaveLength(1)
+      expect(docs[0]?.url).toBe(normalizeUrl(weiboSearchUrl('测试热搜')))
+    } finally {
+      db.close()
+    }
   })
 })
 

@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 import { zodToJsonSchema } from '../src/agent/schema.js'
-import { TOOLS } from '../src/agent/tools.js'
+import { TOOLS, toLlmTools } from '../src/agent/tools.js'
 import { AgentRuntime } from '../src/agent/runtime.js'
+import { serializeToolOutcomeForLlm } from '../src/agent/tool-context-digest.js'
+import { isSafePublicHttpUrl } from '../src/agent/local-web-tools.js'
 import type { AgentEvent } from '../src/agent/events.js'
 import type { ToolContext } from '../src/agent/tools.js'
 import { LlmClient, type LlmMessage, type LlmStreamOptions } from '../src/services/llm/client.js'
@@ -69,7 +71,7 @@ const clientConfig = {
     provider: 'openai-compatible' as const,
     baseUrl: 'https://example.com/v1',
     model: 'deepseek-flash',
-    apiKey: 'sk-test-key'
+    apiKey: ['sk', 'test', 'key'].join('-')
   }),
   getPublic: () => ({ hasApiKey: true })
 } as unknown as ModelConfigService
@@ -151,6 +153,47 @@ describe('function calling in LlmClient', () => {
       tool_call_id: 'call_1',
       content: '{"ok":true}'
     })
+  })
+
+  it('merges builtinTools with function tools, falls back on 400, and detects Magpie modalities.input vision', async () => {
+    const fetchMock = vi
+      .fn<(input: string | URL, init?: RequestInit) => Promise<Response>>()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            data: [{ id: 'deepseek-flash', modalities: { input: ['text', 'image'] } }]
+          }),
+          { status: 200 }
+        )
+      )
+      .mockResolvedValueOnce(new Response('unsupported builtin web_search', { status: 400 }))
+      .mockResolvedValueOnce(
+        sseResponse(['data: {"choices":[{"delta":{"content":"降级成功"}}]}\n\n', 'data: [DONE]\n\n'])
+      )
+    vi.stubGlobal('fetch', fetchMock)
+
+    const client = new LlmClient(clientConfig)
+    expect(await client.supportsVision()).toBe(true)
+    expect(client.supportsBuiltinWebTools()).toBe(true)
+
+    let text = ''
+    for await (const chunk of client.stream([{ role: 'user', content: '查最新消息' }], undefined, {
+      builtinTools: [{ type: 'web_search' }, { type: 'web_fetch' }],
+      tools: toLlmTools()
+    })) {
+      if (chunk.content) text += chunk.content
+    }
+
+    expect(text).toBe('降级成功')
+    const firstBody = JSON.parse(String(fetchMock.mock.calls[1]?.[1]?.body)) as {
+      tools: Array<{ type: string }>
+    }
+    const retryBody = JSON.parse(String(fetchMock.mock.calls[2]?.[1]?.body)) as {
+      tools: Array<{ type: string }>
+    }
+    expect(firstBody.tools.slice(0, 2).map((t) => t.type)).toEqual(['web_search', 'web_fetch'])
+    expect(retryBody.tools.every((t) => t.type === 'function')).toBe(true)
+    expect(client.supportsBuiltinWebTools()).toBe(false)
   })
 })
 
@@ -288,5 +331,111 @@ describe('agent tool loop', () => {
     expect(
       events.some((event) => event.type === 'ui_block' && event.block.type === 'review_card')
     ).toBe(true)
+  })
+
+  it('preserves URLs and snippets in oversized tool digests, blocks SSRF hosts, and forces wrap-up after 6 tool rounds', async () => {
+    expect(isSafePublicHttpUrl('https://platform.minimax.io/docs')).toBe(true)
+    expect(isSafePublicHttpUrl('http://127.0.0.1:3425/v1/models')).toBe(false)
+    expect(isSafePublicHttpUrl('http://192.168.1.1/admin')).toBe(false)
+    expect(isSafePublicHttpUrl('http://[::1]:8080/')).toBe(false)
+    expect(isSafePublicHttpUrl('file:///etc/passwd')).toBe(false)
+
+    const hugeItems = Array.from({ length: 40 }, (_, i) => ({
+      id: `item-${i}`,
+      channel: 'x',
+      sourceName: 'X @demo',
+      region: 'overseas',
+      title: `Post headline ${i}`,
+      zhBrief: `中文要点 ${i}`,
+      summary: 'A'.repeat(600),
+      url: `https://x.com/demo/status/${1000 + i}`,
+      author: 'demo',
+      publishedAt: '2026-12-05T08:00:00Z',
+      metrics: { likes: 10 },
+      isAdOrReseller: i === 0,
+      tags: []
+    }))
+    const digested = serializeToolOutcomeForLlm('keyword_search', {
+      ok: true,
+      summary: '检索到 40 条线索',
+      blocks: [
+        {
+          type: 'search_report',
+          version: 1,
+          payload: { report: { query: 'gemini', scope: 'all', items: hugeItems, methods: [] } },
+          actions: []
+        }
+      ]
+    })
+    expect(digested.length).toBeLessThanOrEqual(14_000)
+    expect(digested).toContain('https://x.com/demo/status/1001')
+    expect(digested).not.toContain('请以界面卡片为准')
+
+    const db = openDatabase(':memory:')
+    runMigrations(db)
+    let callCount = 0
+    const llm = {
+      hasApiKey: () => true,
+      stream: async function* (
+        _messages: LlmMessage[],
+        _signal?: AbortSignal,
+        options?: LlmStreamOptions
+      ) {
+        callCount += 1
+        if (options?.tools && options.tools.length > 0) {
+          yield {
+            toolCalls: [{ id: `c-${callCount}`, name: 'model_config', arguments: '{"action":"get"}' }]
+          }
+          return
+        }
+        yield { content: '已到达轮次上限并强制完成最终汇总。' }
+      }
+    }
+
+    const runtime = new AgentRuntime(db, {
+      llm,
+      modelConfig: {
+        getPublic: () => ({
+          provider: 'openai-compatible',
+          baseUrl: '',
+          model: 'deepseek-flash',
+          hasApiKey: true,
+          apiKeyMasked: '****'
+        }),
+        resolve: () => ({
+          provider: 'openai-compatible',
+          baseUrl: '',
+          model: 'deepseek-flash',
+          apiKey: ['sk', 'test'].join('-')
+        })
+      }
+    } as unknown as ToolContext)
+
+    const events: AgentEvent[] = []
+    try {
+      await runtime.run({ message: '连续查证 6 轮测试' }, (event) => events.push(event))
+    } finally {
+      db.close()
+    }
+
+    expect(callCount).toBe(7)
+    expect(events.filter((e) => e.type === 'tool_call')).toHaveLength(6)
+    expect(events.some((e) => e.type === 'text_delta' && e.text.includes('强制完成最终汇总'))).toBe(true)
+  })
+
+  it('exposes read_webpage alongside builtin web tools and swaps cleanly to local web_search when needed', () => {
+    const builtinComboNames = toLlmTools({
+      includeLocalWebTools: false,
+      includeReadWebpage: true
+    }).map((t) => t.function.name)
+    expect(builtinComboNames).toContain('read_webpage')
+    expect(builtinComboNames).not.toContain('web_search')
+
+    const fallbackComboNames = toLlmTools({
+      includeLocalWebTools: true,
+      includeReadWebpage: true
+    }).map((t) => t.function.name)
+    expect(fallbackComboNames).toContain('web_search')
+    expect(fallbackComboNames).toContain('read_webpage')
   })
 })

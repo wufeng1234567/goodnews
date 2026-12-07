@@ -5,7 +5,7 @@ describe('loadEnv', () => {
   it('applies defaults when variables are missing', () => {
     const env = loadEnv({})
     expect(env.NODE_ENV).toBe('development')
-    expect(env.PORT).toBe(3000)
+    expect(env.PORT).toBe(18600)
     expect(env.LOG_LEVEL).toBe('info')
     expect(env.DATA_DIR).toBe('data')
   })
