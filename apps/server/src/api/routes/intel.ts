@@ -6,6 +6,7 @@ import {
   cacheImagesInputSchema,
   createIntelFeedbackSchema,
   intelFeedbackStatusSchema,
+  querySourceReputationSchema,
   queryTraceEdgesSchema,
   readSourceInputSchema,
   readSourcesBatchInputSchema,
@@ -20,6 +21,7 @@ import {
   type ReadSourceResult,
   type ReadSourcesBatchResult,
   type ReadXTweetResult,
+  type SourceReputationListResult,
   type TraceSourceResult
 } from '@goodnews/contracts'
 import { isSafePublicHttpUrl } from '../../agent/local-web-tools.js'
@@ -29,6 +31,7 @@ import {
   isValidCacheFileName,
   type IntelMediaCache
 } from '../../services/intel/media-cache.js'
+import { querySourceReputation } from '../../services/intel/reputation.js'
 import { readSourcesBatch, readSourceUrl } from '../../services/intel/source-reader.js'
 import { traceSourceUrl } from '../../services/intel/trace-engine.js'
 import { fetchPublicXTweetDetail, parseXTweetUrl } from '../../services/x-public/fxembed.js'
@@ -179,6 +182,11 @@ export async function intelRoutes(
     return {
       items: feedbackService.traceStore.query(q)
     }
+  })
+
+  app.get('/intel/reputation', async (request): Promise<SourceReputationListResult> => {
+    const q = querySourceReputationSchema.parse(request.query ?? {})
+    return querySourceReputation(feedbackService.getDb(), q)
   })
 
   app.post('/intel/cache-images', async (request, reply): Promise<CacheImagesResult> => {

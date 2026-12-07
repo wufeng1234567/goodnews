@@ -22,10 +22,18 @@ const CONTRADICT_PATTERNS: RegExp[] = [
   /(?:翻车|假教程|扣了|多扣|扣费|只退|不给退|拒退|退款失败|封号|被封|永久封禁|失效|已修复|用不了|不能用|不可用|报错|不支持|慎入|避坑|别信|不要信|误导|并非|实际上不是|根本不是|造假|辟谣|打假|跑路|踩坑|血亏|骗(?:子|局|人|钱)?)/i,
   /\b(?:refund\s+failed|no\s+refund|no\s+longer\s+works?|doesn['’]?t\s+work|don['’]?t\s+work|didn['’]?t\s+work|not\s+working|stopped\s+working|scam(?:mer|med)?|fake|broken|failed|overcharged|charged|suspended|banned|debunked|misleading|patched|false|hoax|fraud)\b/i
 ]
+const OFFICIAL_DOC_CONTRADICT_PATTERNS: RegExp[] = [
+  /(?:辟谣|打假|跑路|永久下线|已停止服务|已停服|已废弃)/i,
+  /\b(?:scam(?:mer|med)?|hoax|debunked|fraud|deprecated|discontinued)\b/i
+]
 const SUPPORT_PATTERNS: RegExp[] = [
   /(?:实测可用|亲测有效|亲测可用|实测有效|已成功|确实可以|确实有效|已到账|已复现|成功复现|验证通过|测试通过)/i,
   /\b(?:works?\s+for\s+me|worked\s+for\s+me|still\s+works|can\s+confirm|confirmed|verified|successfully|reproduced|fixed\s+in)\b/i
 ]
+const OFFICIAL_HELP_DOCS_HOSTS = new Set(
+  'support.google.com support.apple.com support.github.com support.microsoft.com support.openai.com support.anthropic.com support.cloudflare.com support.stripe.com support.mozilla.org learn.microsoft.com doc.rust-lang.org platform.openai.com docs.anthropic.com developer.mozilla.org roadmap.sh rfc-editor.org datatracker.ietf.org'.split(' ')
+)
+const OFFICIAL_DOCS_SUBDOMAIN_RE = /^(?:help|docs|developer|developers)\.[a-z0-9-]+(?:\.[a-z0-9-]+)+$/i
 const LOW_SIGNAL_COMMENT_RE =
   /^(?:666+|牛逼|nb|顶|mark|收藏|插眼|好耶|感谢|谢谢|thanks|thx|ok+|lol|lmao|nice|cool|awesome|great|good|wow|yes|no|same|true|agreed|bump|up|\+1|哈哈+|笑死|收到|已发|私信(?:我)?|看私信|蹲|求链接|求分享|link\s*(?:pls|please)?|where(?:\s+is|\s*'s)?\s+(?:the\s+)?link|关闭翻译(?:啊|吧)?|嗯+|哦+|好(?:的|吧)?|[\p{P}\p{S}\s]+)$/iu
 const NON_FOLLOWABLE_EXT_RE =
@@ -59,17 +67,32 @@ function matchesFocus(text: string, focusTokens: string[]): boolean {
   return focusTokens.some((token) => lower.includes(token))
 }
 
-/**
- * 双语确定性立场分类器：
- * 优先识别翻车/扣费/封号/失效/辟谣等高置信反驳信号，其次识别实测可用/已复现等正向佐证，其余归为 `context`。
- */
+/** 判断 URL 是否属于官方帮助中心、技术文档或规范域名。 */
+export function isOfficialHelpOrDocsUrl(url?: string | null): boolean {
+  const trimmed = url?.trim()
+  if (!trimmed) return false
+  try {
+    const parsed = new URL(trimmed)
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false
+    const host = parsed.hostname.toLowerCase().replace(/^www\./, '')
+    return OFFICIAL_HELP_DOCS_HOSTS.has(host) || OFFICIAL_DOCS_SUBDOMAIN_RE.test(host)
+  } catch { return false }
+}
+
+/** 双语确定性立场分类器：识别反驳/正向佐证；对官方帮助与文档域名过滤中性政策词，避免误判。 */
 export function classifyEvidenceStance(
-  text: string,
-  focusQuery?: string | null
+  text: string, focusQuery?: string | null, sourceUrl?: string | null
 ): { stance: TraceStance; reason?: string } {
   const normalized = cleanText(text)
   if (!normalized) return { stance: 'context' }
   const suffix = matchesFocus(normalized, extractFocusTokens(focusQuery)) ? '（关联关注焦点）' : ''
+  if (isOfficialHelpOrDocsUrl(sourceUrl)) {
+    for (const pattern of OFFICIAL_DOC_CONTRADICT_PATTERNS) {
+      const m = normalized.match(pattern)
+      if (m?.[0]) return { stance: 'contradicts', reason: `命中反驳/风险线索「${m[0]}」${suffix}` }
+    }
+    return { stance: 'context', reason: '官方帮助/文档说明（中立参考）' }
+  }
   for (const pattern of CONTRADICT_PATTERNS) {
     const m = normalized.match(pattern)
     if (m?.[0]) return { stance: 'contradicts', reason: `命中反驳/风险线索「${m[0]}」${suffix}` }
@@ -88,9 +111,7 @@ function isFollowableOutboundUrl(rawUrl: string): boolean {
     const u = new URL(trimmed)
     const host = u.hostname.toLowerCase().replace(/^www\./, '')
     return !NON_FOLLOWABLE_HOSTS.has(host) && !NON_FOLLOWABLE_EXT_RE.test(u.pathname) && !NON_FOLLOWABLE_PATH_RE.test(u.pathname)
-  } catch {
-    return false
-  }
+  } catch { return false }
 }
 
 function scoreOutboundDomain(rawUrl: string): number {
@@ -100,9 +121,7 @@ function scoreOutboundDomain(rawUrl: string): number {
     if (/^(?:docs|support|developers)\.|^(?:openai|anthropic)\.com$/.test(host)) return 15
     if (/^(?:x|twitter|reddit|v2ex)\.com$|^news\.ycombinator\.com$|^t\.me$/.test(host)) return 12
     return 6
-  } catch {
-    return 0
-  }
+  } catch { return 0 }
 }
 
 function scoreCommentSignal(comment: ReadSourceComment, focusTokens: string[]): number {
@@ -120,15 +139,11 @@ function scoreCommentSignal(comment: ReadSourceComment, focusTokens: string[]): 
 
 /** 标注评论立场、折叠无实质内容的水评，并将反驳/附图/带外链的高含金量评论排至最前。 */
 function processComments(
-  comments: ReadSourceComment[],
-  existingCollapsed: number | undefined,
-  focusQuery: string | null,
-  maxKeep: number
+  comments: ReadSourceComment[], existingCollapsed: number | undefined, focusQuery: string | null, maxKeep: number
 ): { kept: ReadSourceComment[]; collapsedCount: number } {
   const focusTokens = extractFocusTokens(focusQuery)
   let collapsedCount = Math.max(0, existingCollapsed ?? 0)
   const ranked: Array<{ comment: ReadSourceComment; score: number; order: number }> = []
-
   for (let i = 0; i < comments.length; i += 1) {
     const raw = comments[i]
     if (!raw) continue
@@ -138,18 +153,13 @@ function processComments(
       classified.stance === 'contradicts' ? 'contradicts'
         : raw.stance === 'contradicts' || raw.stance === 'supports' ? raw.stance
           : classified.stance
-
     const isLowSignal =
       stance === 'context' && !raw.images?.length && !raw.links?.length && !(raw.replyCount && raw.replyCount > 0) &&
       (cleanedText.length < 4 || LOW_SIGNAL_COMMENT_RE.test(cleanedText))
-    if (isLowSignal) {
-      collapsedCount += 1
-      continue
-    }
+    if (isLowSignal) { collapsedCount += 1; continue }
     const annotated: ReadSourceComment = { ...raw, text: cleanedText || raw.text, stance }
     ranked.push({ comment: annotated, score: scoreCommentSignal(annotated, focusTokens), order: i })
   }
-
   ranked.sort((a, b) => b.score - a.score || a.order - b.order)
   return { kept: ranked.slice(0, maxKeep).map((entry) => entry.comment), collapsedCount }
 }
@@ -271,8 +281,8 @@ function buildEvidenceNode(params: {
   const { kept, collapsedCount } = processComments(params.comments, params.existingCollapsed, params.focusQuery, params.maxComments)
   const evidenceText = [params.title ?? '', params.content ?? '', params.extraText ?? '', ...kept.slice(0, 5).map((c) => c.text)]
     .filter(Boolean).join('\n')
-  const classified = classifyEvidenceStance(evidenceText, params.focusQuery)
-  const useHint = classified.stance === 'context' && Boolean(params.hint?.stance && params.hint.stance !== 'context')
+  const classified = classifyEvidenceStance(evidenceText, params.focusQuery, params.url)
+  const useHint = !isOfficialHelpOrDocsUrl(params.url) && classified.stance === 'context' && Boolean(params.hint?.stance && params.hint.stance !== 'context')
   const stance: TraceStance = useHint ? (params.hint?.stance ?? 'context') : classified.stance
   const stanceReason = useHint ? params.hint?.reason : classified.reason
   const excerpt = buildExcerpt(params.content, params.title)
@@ -402,10 +412,7 @@ function buildAttentionSummary(
   const pushFinding = (f: TraceKeyFinding): void => {
     if (keyFindings.length >= MAX_KEY_FINDINGS) return
     const key = `${f.url.toLowerCase()}::${f.summary.slice(0, 48)}`
-    if (!seenKeys.has(key)) {
-      seenKeys.add(key)
-      keyFindings.push(f)
-    }
+    if (!seenKeys.has(key)) { seenKeys.add(key); keyFindings.push(f) }
   }
   const toFinding = (n: TraceEvidenceNode): TraceKeyFinding => ({
     stance: n.stance, nodeId: n.id, relation: n.relation, author: n.author,
@@ -566,7 +573,7 @@ export async function traceSourceUrl(input: TraceSourceInput, deps?: TraceSource
         task, rawResult,
         node: buildFailedNode(nodeId, task.parentId, task.depth, task.relation, task.url, error, {
           author: author ?? task.hintAuthor,
-          stance: task.hintStance === 'contradicts' ? 'contradicts' : 'unverified',
+          stance: !isOfficialHelpOrDocsUrl(task.url) && task.hintStance === 'contradicts' ? 'contradicts' : 'unverified',
           stanceReason: task.hintReason
         })
       })
@@ -575,13 +582,8 @@ export async function traceSourceUrl(input: TraceSourceInput, deps?: TraceSource
         const res = await readSourceFn(task.url, { followLinks: false, ...(signal ? { signal } : {}) })
         if (!res.ok) return makeFailed(res.error || '分支页面深读失败', res.author, res)
         rawOkResults.push(res)
-        return {
-          task, rawResult: res,
-          node: buildNodeFromRead(nodeId, task.parentId, task.depth, task.relation, res, focusQuery, 6, { stance: task.hintStance, reason: task.hintReason })
-        }
-      } catch (err) {
-        return makeFailed(err instanceof Error ? err.message : '分支深读异常')
-      }
+        return { task, rawResult: res, node: buildNodeFromRead(nodeId, task.parentId, task.depth, task.relation, res, focusQuery, 6, { stance: task.hintStance, reason: task.hintReason }) }
+      } catch (err) { return makeFailed(err instanceof Error ? err.message : '分支深读异常') }
     })
   }
 
@@ -626,7 +628,7 @@ export async function traceSourceUrl(input: TraceSourceInput, deps?: TraceSource
           })
           const ranked = nonRootItems.map((item) => {
             const text = `${item.title} ${item.summary} ${item.quotedText ?? ''} ${(item.expandedDetail?.comments ?? []).map((c) => c.text).join(' ')}`
-            const stance = classifyEvidenceStance(text, focusQuery).stance
+            const stance = classifyEvidenceStance(text, focusQuery, item.url).stance
             const likes = (item.metrics.likes ?? 0) + (item.metrics.points ?? 0)
             const score =
               (item.matchedKeywords?.length ?? 0) * 15 + (stance === 'contradicts' ? 45 : stance === 'supports' ? 20 : 0) +
@@ -641,18 +643,14 @@ export async function traceSourceUrl(input: TraceSourceInput, deps?: TraceSource
           }
           authorProfile = { platform: historyRes.platform, author: historyRes.author, totalScanned: historyRes.totalScanned, relevantCount: nonRootItems.length }
         }
-      } catch {
-        // 作者历史回溯异常不影响主证据链输出
-      }
+      } catch { /* 作者历史回溯异常不影响主证据链输出 */ }
     }
   }
 
   // Step 7 & 8: 生成 L0 风险摘要，沉淀深读记忆库并落库证据链边
   const { summary, unexpandedContradictNote } = buildAttentionSummary(rootNode, nodes, priorWarnings, focusQuery)
   if (memoryStore) {
-    for (const res of rawOkResults) {
-      try { memoryStore.upsertFromReadResult(res) } catch { /* 记忆库写入失败不阻断返回 */ }
-    }
+    for (const res of rawOkResults) try { memoryStore.upsertFromReadResult(res) } catch { /* 记忆库写入失败不阻断返回 */ }
   }
 
   const nodeById = new Map(nodes.map((n) => [n.id, n]))
@@ -681,9 +679,7 @@ export async function traceSourceUrl(input: TraceSourceInput, deps?: TraceSource
   let edges: IntelTraceEdge[] = []
   if (saveEdges && traceStore && edgeInputs.length > 0) {
     try { edges = traceStore.upsertEdges(edgeInputs) } catch { edges = toTransientEdges(edgeInputs) }
-  } else {
-    edges = toTransientEdges(edgeInputs)
-  }
+  } else edges = toTransientEdges(edgeInputs)
 
   return {
     ok: true, sessionId, rootUrl: canonicalRootUrl, focusQuery,
