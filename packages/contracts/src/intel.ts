@@ -428,3 +428,37 @@ export const queryTraceEdgesSchema = z.object({
   limit: z.coerce.number().int().min(1).max(100).optional()
 })
 export type QueryTraceEdgesInput = z.infer<typeof queryTraceEdgesSchema>
+
+export type SourceReputationTier = 'trusted' | 'neutral' | 'caution'
+
+export type SourceReputationEntry = {
+  key: string
+  kind: 'author' | 'domain'
+  label: string
+  score: number
+  tier: SourceReputationTier
+  contradictsCount: number
+  supportsCount: number
+  contextCount: number
+  totalEdges: number
+  lastSeenAt: string | null
+  latestWarning?: string | null
+}
+
+export const querySourceReputationSchema = z.object({
+  author: z.string().trim().max(120).optional(),
+  domain: z.string().trim().max(200).optional(),
+  url: z.string().trim().max(1000).optional(),
+  tier: z.enum(['trusted', 'neutral', 'caution']).optional(),
+  limit: z.coerce.number().int().min(1).max(100).optional()
+})
+export type QuerySourceReputationInput = z.infer<typeof querySourceReputationSchema>
+
+export type SourceReputationListResult = {
+  items: SourceReputationEntry[]
+  summary: {
+    totalTracked: number
+    cautionCount: number
+    trustedCount: number
+  }
+}

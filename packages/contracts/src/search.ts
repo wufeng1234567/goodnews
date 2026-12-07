@@ -11,11 +11,12 @@ export type KeywordSearchChannel =
   | 'github'
   | 'hn'
 
-export type KeywordSearchIntent = 'deals' | 'vendor_news' | 'general'
+export type KeywordSearchIntent = 'deals' | 'vendor_news' | 'learn' | 'general'
 
 export type KeywordSearchFocusPreset =
   | 'auto'
   | 'deals'
+  | 'learn'
   | 'pitfalls'
   | 'alternatives'
   | 'tech_updates'
@@ -39,6 +40,14 @@ export type KeywordSearchMetrics = {
   comments?: number
 }
 
+export type KeywordSearchItemReputation = {
+  score: number
+  tier: 'trusted' | 'neutral' | 'caution'
+  contradictsCount: number
+  supportsCount: number
+  reason?: string
+}
+
 export type KeywordSearchItem = {
   id: string
   channel: KeywordSearchChannel
@@ -53,6 +62,8 @@ export type KeywordSearchItem = {
   metrics: KeywordSearchMetrics
   isAdOrReseller: boolean
   tags: string[]
+  reputation?: KeywordSearchItemReputation
+  qualityHints?: string[]
 }
 
 export type KeywordSearchMethodSource = {
