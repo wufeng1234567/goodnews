@@ -199,6 +199,7 @@ export function compactSearchReport(
     query: report.query,
     scope: report.scope,
     timeRange: report.timeRange,
+    ...(report.focusPreset ? { focusPreset: report.focusPreset } : {}),
     intent: report.intent,
     totalReturned: filtered.length,
     hiddenAdsCount,
@@ -233,6 +234,10 @@ export function compactSearchReport(
         ...(item.zhBrief ? { zhBrief: clip(item.zhBrief, 90) } : {}),
         metrics: item.metrics,
         tags: item.tags,
+        ...(item.reputation ? { reputation: item.reputation } : {}),
+        ...(item.qualityHints && item.qualityHints.length > 0
+          ? { qualityHints: item.qualityHints }
+          : {}),
         url: item.url,
         ...(includeAds ? { isAdOrReseller: item.isAdOrReseller } : {})
       }

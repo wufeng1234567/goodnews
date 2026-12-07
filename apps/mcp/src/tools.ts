@@ -65,13 +65,13 @@ function buildQueryString(params: Record<string, string | number | undefined>): 
   return encoded ? `?${encoded}` : ''
 }
 
-/** 注册 15 个纯数据采集 / 通用深读 / 博主历史与多跳溯源 / 本地记忆检索 / 管理 / 自我迭代 MCP 工具（全部默认关闭内置重复 LLM）。 */
+/** 注册 16 个纯数据采集 / 通用深读 / 博主历史与多跳溯源 / 信源信誉账本 / 本地记忆检索 / 管理 / 自我迭代 MCP 工具（全部默认关闭内置重复 LLM）。 */
 export function registerGoodNewsTools(server: McpServer, client: GoodNewsClient): void {
   server.registerTool(
     'goodnews_search',
     {
       description:
-        '跨信源基础搜索（X 博主库+全球热榜+免费索引+网页补搜 / Reddit 零403子版块+公开索引快召回 / HN / GitHub 仓库+实时 Issue & PR / V2EX 精准节点 + Linux.do & NodeSeek 极客社区）。不替代也不阻断宿主自带 web_search/search_web。每条结果均附带 platform、source、publishedDate、publishedTime 与 sourceCitation，向用户输出时务必写清「检索平台 + 消息来源 + 具体到日的发布时间（如 2026-12-06 09:11，严禁模糊时间）」。',
+        '跨信源基础搜索（X 博主库+全球热榜+免费索引+网页补搜 / Reddit 零403子版块+公开索引快召回 / HN / GitHub 仓库+实时 Issue & PR / V2EX 精准节点 + Linux.do & NodeSeek 极客社区）。支持 focusPreset（如传 "learn" 启用找优质教程/反 SEO 内容农场模式），结果自动透出历史信誉预警 reputation 与质量提示 qualityHints。不替代也不阻断宿主自带 web_search/search_web。每条结果均附带 platform、source、publishedDate、publishedTime 与 sourceCitation，向用户输出时务必写清「检索平台 + 消息来源 + 具体到日的发布时间（如 2026-12-06 09:11，严禁模糊时间）」。',
       inputSchema: {
         query: z.string().min(1).max(200).describe('搜索关键词，支持中英文混合查询'),
         scope: z.enum(['all', 'overseas', 'domestic']).optional().describe('范围，默认 all'),
@@ -79,6 +79,12 @@ export function registerGoodNewsTools(server: McpServer, client: GoodNewsClient)
           .enum(['24h', '7d', '30d', '90d', 'all'])
           .optional()
           .describe('时间窗，默认 30d'),
+        focusPreset: z
+          .enum(['auto', 'deals', 'learn', 'pitfalls', 'alternatives', 'tech_updates'])
+          .optional()
+          .describe(
+            '检索意图预设，默认 auto；传 learn 启用找优质教程/反 SEO 内容农场模式（优先官方文档、活跃开源仓库与社区口碑，降权搬运农场），亦可选 deals / pitfalls / alternatives / tech_updates'
+          ),
         channels: z
           .array(z.enum(['x', 'reddit', 'web', 'domestic_news', 'zh_guides', 'github', 'hn']))
           .optional()
@@ -93,6 +99,7 @@ export function registerGoodNewsTools(server: McpServer, client: GoodNewsClient)
           query: args.query,
           ...(args.scope ? { scope: args.scope } : {}),
           ...(args.timeRange ? { timeRange: args.timeRange } : {}),
+          ...(args.focusPreset ? { focusPreset: args.focusPreset } : {}),
           ...(args.channels ? { channels: args.channels } : {}),
           useLlm: false
         })

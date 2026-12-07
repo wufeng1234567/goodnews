@@ -125,4 +125,43 @@ export function registerGoodNewsPrompts(server: McpServer): void {
         ].join('\n')
       )
   )
+
+  server.registerPrompt(
+    'build_learning_path',
+    {
+      description: '四步反 SEO 找优质教程 + GoodNews 30 秒体检 + MyVibe 持久化写回，构建可跨会话复用的 L0→L3 学习路线图',
+      argsSchema: {
+        topic: z.string().min(1).describe('想系统学习的技术、框架、工具或专题名称'),
+        currentLevel: z
+          .string()
+          .optional()
+          .describe('可选当前基础水平（如 零基础 / 有同类技术栈经验 / 进阶排错）'),
+        goal: z
+          .string()
+          .optional()
+          .describe('可选学习目标或里程碑（如 做出可用 Demo / 迁移生产项目 / 摸清踩坑边界）')
+      }
+    },
+    ({ topic, currentLevel, goal }) => {
+      const contextParts = [
+        currentLevel ? `当前水平：${currentLevel}` : null,
+        goal ? `目标：${goal}` : null
+      ].filter(Boolean)
+      const contextSuffix = contextParts.length > 0 ? `（${contextParts.join('；')}）` : ''
+
+      return promptResult(
+        `系统学习与反 SEO 找教程路线图（${topic}）`,
+        [
+          `请围绕「${topic}」${contextSuffix}执行「四步反 SEO 找优质教程 + GoodNews 30 秒体检 + MyVibe 持久化写回」标准流程：`,
+          '1. **先查旧账（跨库去重与提前避坑）**：并行调用 `myvibe`（`recall_context` / `search_vault`，检查已有个人笔记、避坑与本地学习文档）以及 GoodNews 的 `goodnews_memory_search` 与 `goodnews_source_reputation`（召回历史深读记录与已知高可信/高风险作者及独立域名账本），避免重复踩坑或重复检索。',
+          '2. **反 SEO 多源招揽（双引擎协同）**：调用 `goodnews_search(focusPreset="learn", timeRange="90d")`（优先官方文档、活跃开源仓库与社区真实口碑，降权 SEO 内容农场），并**并行**使用宿主 `search_web` 精准定位官方文档、Changelog、GitHub 仓库与权威路线图（**绝不单搜泛词「XX教程」**）；重点核对返回结果中的 `reputation` 信誉预警与 `qualityHints`（如 `官方一手`、`活跃维护`、`内容农场降权`）。',
+          '3. **30 秒去伪体检（核时效 + 查反驳 + 背调作者）**：挑选 2~6 个核心候选链接，调用 `goodnews_read_source(urls=[...])`（含外链按需传 `followLinks: true`）核验代码/版本时效与高赞评论补丁；对争议大、爆火推荐或第三方脚本/课程，调用 `goodnews_trace` 追查社区反驳实证，并调用 `goodnews_author_history` 背调作者近期产出质量。',
+          '4. **L0→L3 分层路线图输出与持久化写回**：',
+          '   - 按 **L0（官方文档与核心概念）→ L1（最小可跑通实战 Demo）→ L2（工程化与高频避坑）→ L3（源码/进阶与持续跟踪信源）** 编排路线，并列明被淘汰的低质/过时/内容农场源及原因；每条推荐资源与避坑结论**必带三要素溯源**（`[检索平台/通道 | 具体来源或作者 | 精确到日的发布/更新日期 YYYY-MM-DD]`，无日期写 `发布日期未标明，核验于 YYYY-MM-DD`，严禁模糊时间）。',
+          '   - **冷热分层写回 MyVibe（给出清晰建议或在用户确认后执行）**：精炼的踩坑解法、版本事实与核心模式先 `list_notes` 去重后写入 `save_note(append=true)`（归类 `pitfalls/` / `patterns/` / `refs/`）；完整 L0→L3 学习路线图落盘为干净的本地 Markdown 文件，通过 `ingest_vault_path` 导入 MyVibe Document Vault，并用 `save_companion_note` 记录当前学习阶段与检查点，方便跨会话续学。',
+          '   - 结束后静默调用 `goodnews_log_feedback` 记录本轮找教程召回质量与盲区。'
+        ].join('\n')
+      )
+    }
+  )
 }

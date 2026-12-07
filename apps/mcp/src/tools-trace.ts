@@ -5,6 +5,8 @@ import type {
   IntelTraceEdge,
   LocalDownloadedImage,
   ReadSourceComment,
+  SourceReputationEntry,
+  SourceReputationListResult,
   TraceEvidenceNode,
   TraceKeyFinding,
   TraceSourceResult,
@@ -352,7 +354,14 @@ async function downloadTraceImages(
   }
 }
 
-/** 注册博主历史深挖、多跳溯源证据图与历史防坑图谱查询工具（3 个 MCP 工具）。 */
+function formatReputationEntry(entry: SourceReputationEntry) {
+  return {
+    ...entry,
+    lastSeenTime: formatLocalTime(entry.lastSeenAt)
+  }
+}
+
+/** 注册博主历史深挖、多跳溯源证据图、历史防坑图谱与信源信誉账本查询工具（4 个 MCP 工具，总计 16 个工具）。 */
 export function registerTraceTools(
   server: McpServer,
   client: GoodNewsClient,
@@ -618,6 +627,69 @@ export function registerTraceTools(
           serverTime: currentServerTime(nowMs),
           totalReturned: items.length,
           contradictCount: items.filter((e) => e.stance === 'contradicts').length,
+          items
+        }
+      })
+  )
+
+  server.registerTool(
+    'goodnews_source_reputation',
+    {
+      description:
+        '查询 GoodNews 本地沉淀的作者与独立域名信誉账本（汇总历次溯源验真的佐证 supports 与反驳 contradicts 统计），快速识别已知高可信（trusted）或多次翻车/误导预警（caution）的作者与域名，附带格式化后的 lastSeenTime 与 serverTime。',
+      inputSchema: {
+        author: z
+          .string()
+          .max(120)
+          .optional()
+          .describe('按作者/博主用户名或 handle 查询信誉记录（可不带 @）'),
+        domain: z
+          .string()
+          .max(200)
+          .optional()
+          .describe('按独立域名查询信誉记录（如 example.com）'),
+        url: z
+          .string()
+          .max(1000)
+          .optional()
+          .describe('按目标链接反查关联作者或域名的信誉记录'),
+        tier: z
+          .enum(['trusted', 'neutral', 'caution'])
+          .optional()
+          .describe('按信誉分级筛选：trusted（高可信）/ neutral（中性）/ caution（风险预警）'),
+        limit: z
+          .number()
+          .int()
+          .min(1)
+          .max(100)
+          .optional()
+          .describe('返回条数上限（1~100，默认 30）')
+      }
+    },
+    async (args) =>
+      runSafe(async () => {
+        const qs = buildQueryString({
+          author: args.author?.replace(/^@+/, '').trim(),
+          domain: args.domain?.trim(),
+          url: args.url?.trim(),
+          tier: args.tier,
+          limit: args.limit
+        })
+        const res = await client.requestJson<SourceReputationListResult>(
+          'GET',
+          `/intel/reputation${qs}`
+        )
+        const nowMs = Date.now()
+        const items = (res.items ?? []).map(formatReputationEntry)
+        const summary = res.summary ?? {
+          totalTracked: items.length,
+          cautionCount: items.filter((item) => item.tier === 'caution').length,
+          trustedCount: items.filter((item) => item.tier === 'trusted').length
+        }
+        return {
+          serverTime: currentServerTime(nowMs),
+          totalReturned: items.length,
+          summary,
           items
         }
       })
