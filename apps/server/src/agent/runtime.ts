@@ -5,17 +5,22 @@ import { ERROR_META } from '@goodnews/contracts'
 import type { Db } from '../infra/db/connection.js'
 import { TOOL_MAP, toLlmTools, type ToolContext, type ToolName, type ToolOutcome } from './tools.js'
 import type {
+  LlmBuiltinToolDefinition,
   LlmContentPart,
   LlmMessage,
+  LlmStreamOptions,
   LlmToolCall,
   LlmToolDefinition
 } from '../services/llm/client.js'
 import type { AgentEvent, AgentEventSink } from './events.js'
-import { detectPlatformByUrl, extractFirstUrl } from '../collectors/url.js'
 import { getPrompt } from '../services/llm/prompts/index.js'
 import { readSessionFiles, shouldListSessionFiles } from './session-files.js'
 import { loadImageParts } from './image-parts.js'
 import { readHistory, readRecentMessages } from './message-history.js'
+import { detectUrl, extractCount, extractKeyword, fallbackAnswer, planSteps } from './planner.js'
+import { serializeToolOutcomeForLlm } from './tool-context-digest.js'
+
+export { fallbackAnswer, planSteps }
 
 export type RunInput = {
   sessionId?: string
@@ -23,6 +28,7 @@ export type RunInput = {
   contentId?: string
   /** 本条消息附带的图片上传 id，用于以 data URL 传给支持视觉的模型。 */
   imageIds?: string[]
+  webSearch?: boolean
 }
 
 export type AgentRunOptions = {
@@ -37,31 +43,16 @@ type StepContext = {
 }
 
 const TOOL_TIMEOUT_MS = 60_000
+const SEARCH_TIMEOUT_MS = 90_000
 const COLLECT_TIMEOUT_MS = 180_000
-const TOOL_RESULT_MAX_CHARS = 12_000
+const MAX_TOOL_ROUNDS = 6
+const BUILTIN_WEB_TOOLS: LlmBuiltinToolDefinition[] = [{ type: 'web_search' }, { type: 'web_fetch' }]
 
 const SYSTEM_PROMPT = getPrompt('agent.system').body
 
-const FALLBACK_ANSWER_ZH =
-  '直接发我 Bilibili / 抖音 / 小红书链接即可自动识别平台并采集评论，也可以加一句“采集评论，然后评价并导出 Markdown”。另外支持：热点新闻、评价内容、查询历史、修改模型配置。'
-
-const FALLBACK_ANSWER_EN =
-  'Send me a Bilibili / Douyin / Xiaohongshu link and I will detect the platform and collect the comments. You can also add "collect the comments, then evaluate and export as Markdown". Also supported: hot news, content evaluation, history query and model configuration.'
-
-/** 无 Key 或模型失败时的固定话术：跟随提问语言，避免英文提问拿到中文提示。 */
-export function fallbackAnswer(message: string): string {
-  return /[\u4e00-\u9fff]/.test(message) ? FALLBACK_ANSWER_ZH : FALLBACK_ANSWER_EN
-}
-
 function apiError(code: ErrorCode, message: string, requestId: string): ApiError {
-  const meta = ERROR_META[code]
-  return {
-    code,
-    message,
-    retryable: meta.retryable,
-    suggestion: meta.suggestion,
-    requestId
-  }
+  const { retryable, suggestion } = ERROR_META[code]
+  return { code, message, retryable, suggestion, requestId }
 }
 
 /**
@@ -76,66 +67,6 @@ function serializeEvents(events: AgentEvent[]): string {
     json = JSON.stringify(copy)
   }
   return json
-}
-
-function detectUrl(message: string): string | null {
-  return extractFirstUrl(message)
-}
-
-function extractKeyword(message: string): string {
-  const cleaned = message
-    .replace(/帮我|请|一下|看看|查查|热点|新闻|搜索|资讯|关于|的/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-  return cleaned.length > 0 ? cleaned.slice(0, 60) : message.slice(0, 60)
-}
-
-function extractCount(message: string): number {
-  const match = message.match(/(\d+)\s*条/)
-  if (!match?.[1]) return 20
-  return Math.min(Math.max(Number(match[1]), 1), 5_000)
-}
-
-/**
- * 多步规划：采集 → 评价 → 导出。
- * 只要出现本服务支持的平台链接，默认先采集（与手动采集页行为一致）；
- * 再根据“评价/导出”意图继续追加步骤，其余情况保持单步。
- */
-export function planSteps(message: string): ToolName[] {
-  const url = detectUrl(message)
-  const supportedUrl = Boolean(url && detectPlatformByUrl(url))
-  const wantsCollect = /评论|采集|抓取/.test(message)
-  const wantsEvaluate = /评价|核查|评估/.test(message)
-  const wantsExport = /导出|下载/.test(message)
-
-  if (supportedUrl) {
-    const steps: ToolName[] = ['collect_comments']
-    if (wantsEvaluate) steps.push('evaluate_content')
-    if (wantsExport) steps.push('export_report')
-    return steps
-  }
-
-  if (url && wantsCollect) {
-    const steps: ToolName[] = ['collect_comments']
-    if (wantsEvaluate) steps.push('evaluate_content')
-    if (wantsExport) steps.push('export_report')
-    return steps
-  }
-
-  if (url && wantsEvaluate) {
-    const steps: ToolName[] = ['evaluate_content']
-    if (wantsExport) steps.push('export_report')
-    return steps
-  }
-
-  if (wantsCollect) return ['collect_comments']
-  if (wantsEvaluate) return ['evaluate_content']
-  if (/分析|核实|查出处|出处|来源|可信|是真的吗/.test(message)) return ['analyze_information']
-  if (/热点|新闻|搜索|资讯/.test(message)) return ['fetch_hot']
-  if (wantsExport) return ['export_report']
-  if (/历史|记录|回放/.test(message)) return ['history_query']
-  if (/模型|设置|配置/.test(message)) return ['model_config']
-  return []
 }
 
 export class AgentRuntime {
@@ -182,11 +113,7 @@ export class AgentRuntime {
 
       const llmPlan = await this.runWithTools(input, sessionId, context, send, controller.signal)
       if (llmPlan.mode === 'handled') {
-        assistantText = llmPlan.text
-        send({ type: 'status', stage: 'organizing', message: '正在整理结果' })
-        if (assistantText.trim()) this.saveMessage(sessionId, 'assistant', assistantText)
-        this.finishRun(runId, 'completed', events)
-        send({ type: 'run_finished', runId, status: 'completed' })
+        this.completeTextRun(runId, sessionId, llmPlan.text, events, send)
         return
       }
 
@@ -194,11 +121,14 @@ export class AgentRuntime {
 
       if (steps.length === 0) {
         send({ type: 'status', stage: 'thinking', message: '正在深度思考' })
-        assistantText = await this.answerWithLlm(input.message, sessionId, send, controller.signal)
-        send({ type: 'status', stage: 'organizing', message: '正在整理结果' })
-        if (assistantText.trim()) this.saveMessage(sessionId, 'assistant', assistantText)
-        this.finishRun(runId, 'completed', events)
-        send({ type: 'run_finished', runId, status: 'completed' })
+        assistantText = await this.answerWithLlm(
+          input.message,
+          sessionId,
+          send,
+          controller.signal,
+          input.webSearch
+        )
+        this.completeTextRun(runId, sessionId, assistantText, events, send)
         return
       }
 
@@ -221,15 +151,8 @@ export class AgentRuntime {
         send({ type: 'status', stage: 'calling_tool', message: `正在${tool.label}` })
 
         const outcome = await this.withTimeout(
-          tool.execute(args, {
-            ...this.ctx,
-            signal: controller.signal,
-            sessionId,
-            recall: (limit: number) => readRecentMessages(this.db, sessionId, limit),
-            listFiles: (limit: number) => readSessionFiles(this.db, sessionId, limit),
-            isSessionFilesRequest: shouldListSessionFiles(input.message)
-          }),
-          step === 'collect_comments' ? COLLECT_TIMEOUT_MS : TOOL_TIMEOUT_MS,
+          tool.execute(args, this.buildToolCtx(sessionId, input.message, controller.signal)),
+          this.toolTimeoutMs(step),
           controller.signal,
           step
         )
@@ -255,8 +178,7 @@ export class AgentRuntime {
       }
 
       if (controller.signal.aborted) {
-        this.finishRun(runId, 'cancelled', events)
-        send({ type: 'run_finished', runId, status: 'cancelled' })
+        this.finishRun(runId, 'cancelled', events, send)
         return
       }
 
@@ -264,32 +186,27 @@ export class AgentRuntime {
         send({ type: 'status', stage: 'reporting', message: '正在生成报告' })
         if (assistantText.trim()) this.saveMessage(sessionId, 'assistant', assistantText)
       }
-      this.finishRun(runId, failed ? 'failed' : 'completed', events)
-      send({ type: 'run_finished', runId, status: failed ? 'failed' : 'completed' })
+      this.finishRun(runId, failed ? 'failed' : 'completed', events, send)
     } catch (error) {
       if (controller.signal.aborted) {
-        this.finishRun(runId, 'cancelled', events)
-        send({ type: 'run_finished', runId, status: 'cancelled' })
+        this.finishRun(runId, 'cancelled', events, send)
         return
       }
 
-      if (error instanceof ZodError) {
-        const message = `参数不完整或格式不正确：${error.issues
-          .map((issue) => `${issue.path.join('.') || '参数'} ${issue.message}`)
-          .join('；')}`
-        send({ type: 'error', error: apiError('INVALID_ARGUMENT', message, runId) })
-        this.finishRun(runId, 'failed', events)
-        send({ type: 'run_finished', runId, status: 'failed' })
-        return
-      }
-
-      const code = (error as { code?: ErrorCode }).code ?? 'INTERNAL'
-      send({
-        type: 'error',
-        error: apiError(code, error instanceof Error ? error.message : '运行失败', runId)
-      })
-      this.finishRun(runId, 'failed', events)
-      send({ type: 'run_finished', runId, status: 'failed' })
+      const [code, message] =
+        error instanceof ZodError
+          ? [
+              'INVALID_ARGUMENT' as const,
+              `参数不完整或格式不正确：${error.issues
+                .map((issue) => `${issue.path.join('.') || '参数'} ${issue.message}`)
+                .join('；')}`
+            ]
+          : [
+              (error as { code?: ErrorCode }).code ?? ('INTERNAL' as const),
+              error instanceof Error ? error.message : '运行失败'
+            ]
+      send({ type: 'error', error: apiError(code, message, runId) })
+      this.finishRun(runId, 'failed', events, send)
     } finally {
       this.active.delete(runId)
     }
@@ -309,7 +226,7 @@ export class AgentRuntime {
     const llm = this.ctx.llm
     if (!llm?.hasApiKey()) return { mode: 'fallback', text: '' }
 
-    const tools = toLlmTools()
+    const webSearchEnabled = input.webSearch !== false
     const vision = (await llm.supportsVision?.()) ?? false
     const messages = this.buildMessages(
       sessionId,
@@ -319,14 +236,28 @@ export class AgentRuntime {
     let executed = 0
     let lastText = ''
 
-    for (let round = 0; round < 3; round += 1) {
+    for (let round = 0; round < MAX_TOOL_ROUNDS; round += 1) {
       if (signal.aborted) return { mode: 'handled', text: lastText }
 
-      send({ type: 'status', stage: 'planning', message: '正在规划调用' })
+      // 每轮动态重算联网策略：若上游网关 400/422 拒收内置 web_search，下轮自动无缝切换为本地 web_search 工具
+      const useBuiltinWeb = webSearchEnabled && Boolean(llm.supportsBuiltinWebTools?.())
+      const builtinTools = useBuiltinWeb ? BUILTIN_WEB_TOOLS : []
+      const tools = toLlmTools({
+        includeLocalWebTools: webSearchEnabled && !useBuiltinWeb,
+        includeReadWebpage: webSearchEnabled
+      })
+
+      const statusMsg =
+        round === 0 && webSearchEnabled
+          ? '正在理解问题并按需联网检索'
+          : round === 0
+            ? '正在规划调用'
+            : '正在分析线索并继续查证'
+      send({ type: 'status', stage: 'planning', message: statusMsg })
 
       let turn: { text: string; toolCalls: LlmToolCall[] }
       try {
-        turn = await this.streamAssistant(messages, tools, send, signal)
+        turn = await this.streamAssistant(messages, tools, send, signal, builtinTools)
       } catch (error) {
         if (signal.aborted) throw error
         return { mode: executed > 0 ? 'handled' : 'fallback', text: lastText }
@@ -349,6 +280,16 @@ export class AgentRuntime {
       }
     }
 
+    if (executed > 0 && !lastText.trim() && !signal.aborted) {
+      send({ type: 'status', stage: 'organizing', message: '正在整理最终结论' })
+      try {
+        const finalTurn = await this.streamAssistant(messages, [], send, signal, [])
+        lastText = finalTurn.text
+      } catch (error) {
+        if (signal.aborted) throw error
+      }
+    }
+
     return { mode: 'handled', text: lastText }
   }
 
@@ -356,7 +297,8 @@ export class AgentRuntime {
     messages: LlmMessage[],
     tools: LlmToolDefinition[],
     send: AgentEventSink,
-    signal: AbortSignal
+    signal: AbortSignal,
+    builtinTools?: LlmBuiltinToolDefinition[]
   ): Promise<{ text: string; toolCalls: LlmToolCall[] }> {
     const llm = this.ctx.llm
     if (!llm) return { text: '', toolCalls: [] }
@@ -365,9 +307,18 @@ export class AgentRuntime {
     let text = ''
     let hasReasoning = false
     let toolCalls: LlmToolCall[] = []
+    const streamOptions: LlmStreamOptions = {
+      ...(tools.length > 0 ? { tools } : {}),
+      ...(builtinTools && builtinTools.length > 0 ? { builtinTools } : {})
+    }
+    const hasOptions = Object.keys(streamOptions).length > 0
 
     try {
-      for await (const chunk of llm.stream(messages, signal, { tools })) {
+      for await (const chunk of llm.stream(
+        messages,
+        signal,
+        ...(hasOptions ? [streamOptions] : [])
+      )) {
         if (chunk.reasoning) {
           hasReasoning = true
           send({ type: 'reasoning_delta', text: chunk.reasoning })
@@ -412,22 +363,8 @@ export class AgentRuntime {
 
     try {
       const outcome = await this.withTimeout(
-        tool.execute(args, {
-          ...this.ctx,
-          signal,
-          sessionId,
-          recall: (limit: number) => readRecentMessages(this.db, sessionId, limit),
-          listFiles: (limit: number) => readSessionFiles(this.db, sessionId, limit),
-          isSessionFilesRequest: shouldListSessionFiles(userMessage),
-          onProgress: (message: string) =>
-            send({ type: 'status', stage: 'tool_progress', message }),
-          onReview: (review: DiagnosisReview) =>
-            send({
-              type: 'ui_block',
-              block: { type: 'review_card', version: 1, payload: { review }, actions: [] }
-            })
-        }),
-        call.name === 'collect_comments' ? COLLECT_TIMEOUT_MS : TOOL_TIMEOUT_MS,
+        tool.execute(args, this.buildToolCtx(sessionId, userMessage, signal, send)),
+        this.toolTimeoutMs(call.name),
         signal,
         call.name
       )
@@ -443,30 +380,13 @@ export class AgentRuntime {
 
       this.updateContext(call.name as ToolName, outcome, context)
 
-      return this.serializeToolResult(outcome)
+      return serializeToolOutcomeForLlm(call.name, outcome)
     } catch (error) {
       if (signal.aborted) throw error
       const message = error instanceof Error ? error.message : '工具执行失败'
       send({ type: 'tool_result', toolName: call.name, label: tool.label, ok: false, summary: message })
       return JSON.stringify({ ok: false, error: message })
     }
-  }
-
-  /** 回传给模型的工具结果：带 blocks 明细，超长时只保留摘要，避免撑爆上下文。 */
-  private serializeToolResult(outcome: ToolOutcome): string {
-    const payload = {
-      ok: outcome.ok,
-      summary: outcome.summary,
-      blocks: outcome.blocks.map((block) => ({ type: block.type, payload: block.payload }))
-    }
-    const json = JSON.stringify(payload)
-    if (json.length <= TOOL_RESULT_MAX_CHARS) return json
-
-    return JSON.stringify({
-      ok: outcome.ok,
-      summary: outcome.summary,
-      note: '结果较大，明细已在界面上展示，请以界面卡片为准'
-    })
   }
 
   private parseCallArgs(raw: string): Record<string, unknown> {    try {
@@ -500,7 +420,8 @@ export class AgentRuntime {
     message: string,
     sessionId: string,
     send: AgentEventSink,
-    signal: AbortSignal
+    signal: AbortSignal,
+    webSearch?: boolean
   ): Promise<string> {
     const llm = this.ctx.llm
     const fallback = fallbackAnswer(message)
@@ -509,24 +430,22 @@ export class AgentRuntime {
       return fallback
     }
 
-    const started = Date.now()
+    const useBuiltinWeb = webSearch !== false && Boolean(llm.supportsBuiltinWebTools?.())
     let text = ''
-    let hasReasoning = false
+    const sink: AgentEventSink = (event) => {
+      if (event.type === 'text_delta') text += event.text
+      send(event)
+    }
 
     try {
-      for await (const chunk of llm.stream(
+      await this.streamAssistant(
         this.buildMessages(sessionId, message),
-        signal
-      )) {
-        if (chunk.reasoning) {
-          hasReasoning = true
-          send({ type: 'reasoning_delta', text: chunk.reasoning })
-        }
-        if (chunk.content) {
-          text += chunk.content
-          send({ type: 'text_delta', text: chunk.content })
-        }
-      }
+        [],
+        sink,
+        signal,
+        useBuiltinWeb ? BUILTIN_WEB_TOOLS : undefined
+      )
+      return text
     } catch (error) {
       if (signal.aborted) throw error
 
@@ -537,18 +456,10 @@ export class AgentRuntime {
       })
       if (!text) {
         send({ type: 'text_delta', text: fallback })
-        text = fallback
+        return fallback
       }
-    } finally {
-      if (hasReasoning) {
-        send({
-          type: 'reasoning_done',
-          secs: Math.max(1, Math.round((Date.now() - started) / 1000))
-        })
-      }
+      return text
     }
-
-    return text
   }
 
   private buildArgs(
@@ -567,6 +478,36 @@ export class AgentRuntime {
         }
       case 'fetch_hot':
         return { keyword: extractKeyword(input.message), limit: 10 }
+      case 'fetch_global_hot': {
+        const msg = input.message
+        const category = /时政|外交|关税|选举|政治|White House|geopolitics/i.test(msg)
+          ? 'politics'
+          : /ai|大模型|llm|openai|claude|gemini|deepseek/i.test(msg) ? 'ai' : /科技|芯片|tech/i.test(msg) ? 'tech' : 'all'
+        const kw = extractKeyword(msg).replace(/外网|海外|推特|twitter|全球|外媒|ai大模型|大模型|时政/gi, ' ').trim()
+        return { category, ...(kw ? { keyword: kw } : {}), refresh: /刷新|最新/.test(msg), limit: 8 }
+      }
+      case 'keyword_search': {
+        const msg = input.message.trim()
+        const wantsDom = /国内|国产|中国/.test(msg)
+        const wantsExt = /外网|海外|推特|twitter|\bx\s*平台|\bx\.com/i.test(msg)
+        const scope = wantsDom && !wantsExt ? 'domestic' : wantsExt && !wantsDom ? 'overseas' : 'all'
+        const timeRange = /24\s*小时|今天|今日|当天|一天内/.test(msg)
+          ? '24h'
+          : /本周|一周|7\s*天|七天|最近几天/.test(msg) ? '7d' : /近三月|90\s*天|三个月/.test(msg) ? '90d' : '30d'
+        return { query: msg.slice(0, 180), scope, timeRange, includeX: scope !== 'domestic', xSort: /最新|刚刚/.test(msg) ? 'live' : 'top' }
+      }
+      case 'x_bloggers_digest': {
+        const msg = input.message
+        const digestPreset = /羊毛|优惠|免费/.test(msg)
+          ? 'deals'
+          : /避坑|封号|风控/.test(msg) ? 'pitfalls' : /发布|新模型/.test(msg) ? 'releases' : 'auto'
+        return {
+          mode: /following|关注流/i.test(msg) ? 'following' : 'tracked',
+          timeRange: /24\s*小时|今天/.test(msg) ? '24h' : /30\s*天|本月/.test(msg) ? '30d' : '7d',
+          digestPreset,
+          refresh: /刷新|最新/.test(msg)
+        }
+      }
       case 'evaluate_content': {
         const text =
           context.title?.trim() || input.message.replace(url ?? '', '').trim() || url || ''
@@ -597,6 +538,14 @@ export class AgentRuntime {
       default:
         return {}
     }
+  }
+
+  private toolTimeoutMs(name: string): number {
+    if (name === 'collect_comments') return COLLECT_TIMEOUT_MS
+    if (name === 'keyword_search' || name === 'fetch_global_hot' || name === 'x_bloggers_digest') {
+      return SEARCH_TIMEOUT_MS
+    }
+    return TOOL_TIMEOUT_MS
   }
 
   private async withTimeout<T>(
@@ -673,19 +622,51 @@ export class AgentRuntime {
       .run(runId, sessionId, inputText.slice(0, 4_000), now)
   }
 
+  private buildToolCtx(
+    sessionId: string,
+    userMessage: string,
+    signal: AbortSignal,
+    send?: AgentEventSink
+  ): ToolContext {
+    const callbacks: Partial<ToolContext> = send
+      ? {
+          onProgress: (message: string) => send({ type: 'status', stage: 'tool_progress', message }),
+          onReview: (review: DiagnosisReview) =>
+            send({ type: 'ui_block', block: { type: 'review_card', version: 1, payload: { review }, actions: [] } })
+        }
+      : {}
+    return {
+      ...this.ctx,
+      signal,
+      sessionId,
+      recall: (limit: number) => readRecentMessages(this.db, sessionId, limit),
+      listFiles: (limit: number) => readSessionFiles(this.db, sessionId, limit),
+      isSessionFilesRequest: shouldListSessionFiles(userMessage),
+      ...callbacks
+    }
+  }
+
+  private completeTextRun(
+    runId: string,
+    sessionId: string,
+    text: string,
+    events: AgentEvent[],
+    send: AgentEventSink
+  ): void {
+    send({ type: 'status', stage: 'organizing', message: '正在整理结果' })
+    if (text.trim()) this.saveMessage(sessionId, 'assistant', text)
+    this.finishRun(runId, 'completed', events, send)
+  }
+
   private finishRun(
     runId: string,
     status: 'completed' | 'cancelled' | 'failed',
-    events: AgentEvent[]
+    events: AgentEvent[],
+    send: AgentEventSink
   ): void {
-    this.db
-      .prepare('UPDATE agent_runs SET status = ?, steps_json = ?, finished_at = ? WHERE id = ?')
-      .run(status, serializeEvents(events), new Date().toISOString(), runId)
-
-    this.db
-      .prepare(
-        'UPDATE agent_sessions SET updated_at = ? WHERE id = (SELECT session_id FROM agent_runs WHERE id = ?)'
-      )
-      .run(new Date().toISOString(), runId)
+    const now = new Date().toISOString()
+    this.db.prepare('UPDATE agent_runs SET status = ?, steps_json = ?, finished_at = ? WHERE id = ?').run(status, serializeEvents(events), now, runId)
+    this.db.prepare('UPDATE agent_sessions SET updated_at = ? WHERE id = (SELECT session_id FROM agent_runs WHERE id = ?)').run(now, runId)
+    send({ type: 'run_finished', runId, status })
   }
 }

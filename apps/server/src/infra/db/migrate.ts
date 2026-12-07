@@ -19,6 +19,7 @@ export function runMigrations(db: Db, migrations: Migration[] = MIGRATIONS): num
     for (const migration of migrations) {
       if (applied.has(migration.version)) continue
       db.exec(migration.sql)
+      migration.run?.(db)
       db.prepare('INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)').run(
         migration.version,
         new Date().toISOString()

@@ -1,5 +1,5 @@
-import { fetch } from 'undici'
 import type { DiagnosisEntity, DiagnosisSourceTier } from '@goodnews/contracts'
+import { proxyFetch } from '../../infra/net/proxy.js'
 import type { ResolvedModelConfig } from '../model-config/service.js'
 import {
   DeepSeekSearchError,
@@ -20,7 +20,8 @@ const UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
 
 const DDG_ENDPOINT = 'https://html.duckduckgo.com/html/'
-const BING_ENDPOINT = 'https://cn.bing.com/search'
+const BING_CN_ENDPOINT = 'https://cn.bing.com/search'
+const BING_EN_ENDPOINT = 'https://www.bing.com/search'
 const SOGOU_ENDPOINT = 'https://www.sogou.com/web'
 const SEARCH_ATTEMPT_TIMEOUT_MS = 6_000
 const MAX_HTML_BYTES = 2_000_000
@@ -36,11 +37,33 @@ const SOURCE_RULES: Array<[RegExp, string, DiagnosisSourceTier]> = [
   [/(^|\.)cri\.cn$/, '国际在线', 'official'],
   [/(^|\.)china\.com\.cn$/, '中国网', 'official'],
   [/(^|\.)cyol\.com$/, '中国青年网', 'official'],
+  [/(^|\.)github\.com$/, 'GitHub', 'official'],
+  [/(^|\.)huggingface\.co$/, 'HuggingFace', 'official'],
+  [/(^|\.)openai\.com$/, 'OpenAI', 'official'],
+  [/(^|\.)anthropic\.com$/, 'Anthropic', 'official'],
+  [/(^|\.)deepmind\.google$/, 'DeepMind', 'official'],
+  [/(^|\.)minimaxi\.com$|(^|\.)minimax\.io$/, 'MiniMax 官方', 'official'],
+  [/(^|\.)deepseek\.com$/, 'DeepSeek', 'official'],
+  [/(^|\.)ai\.meta\.com$/, 'Meta AI', 'official'],
+  [/(^|\.)blog\.google$/, 'Google Blog', 'official'],
+  [/(^|\.)nvidia\.com$/, 'NVIDIA', 'official'],
   [/(^|\.)arxiv\.org$/, 'arXiv', 'academic'],
+  [/(^|\.)openreview\.net$/, 'OpenReview', 'academic'],
   [/(^|\.)cnki\.net$/, '中国知网', 'academic'],
   [/(^|\.)doi\.org$/, 'DOI', 'academic'],
   [/(^|\.)nature\.com$/, 'Nature', 'academic'],
   [/(^|\.)science\.org$/, 'Science', 'academic'],
+  [/(^|\.)reuters\.com$/, '路透社', 'media'],
+  [/(^|\.)apnews\.com$/, '美联社', 'media'],
+  [/(^|\.)bbc\.com$|(^|\.)bbc\.co\.uk$/, 'BBC 新闻', 'media'],
+  [/(^|\.)theguardian\.com$/, '卫报', 'media'],
+  [/(^|\.)techcrunch\.com$/, 'TechCrunch', 'media'],
+  [/(^|\.)theverge\.com$/, 'The Verge', 'media'],
+  [/(^|\.)arstechnica\.com$/, 'Ars Technica', 'media'],
+  [/(^|\.)36kr\.com$/, '36氪', 'media'],
+  [/(^|\.)jiqizhixin\.com$/, '机器之心', 'media'],
+  [/(^|\.)qbitai\.com$/, '量子位', 'media'],
+  [/(^|\.)huxiu\.com$/, '虎嗅', 'media'],
   [/(^|\.)thepaper\.cn$/, '澎湃新闻', 'media'],
   [/(^|\.)caixin\.com$/, '财新', 'media'],
   [/(^|\.)jiemian\.com$/, '界面新闻', 'media'],
@@ -70,13 +93,24 @@ export function classifySource(url: string): { sourceName: string; sourceTier: D
   }
 }
 
+function decodeNumericEntity(raw: string, radix: 10 | 16): string {
+  const code = Number.parseInt(raw, radix)
+  if (!Number.isFinite(code) || code < 0 || code > 0x10ffff) return ''
+  try {
+    return String.fromCodePoint(code)
+  } catch {
+    return ''
+  }
+}
+
 function decodeEntities(value: string): string {
   return value
     .replace(/&amp;/g, '&')
     .replace(/&lt;/g, '<')
     .replace(/&gt;/g, '>')
     .replace(/&quot;/g, '"')
-    .replace(/&#x27;|&#39;/g, "'")
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex: string) => decodeNumericEntity(hex, 16))
+    .replace(/&#(\d+);/g, (_, dec: string) => decodeNumericEntity(dec, 10))
     .replace(/&nbsp;/g, ' ')
 }
 
@@ -141,7 +175,7 @@ export function parseSogouHtml(html: string): SearchHit[] {
 }
 
 async function searchSogou(query: string, signal: AbortSignal): Promise<SearchHit[]> {
-  const response = await fetch(`${SOGOU_ENDPOINT}?query=${encodeURIComponent(query)}`, {
+  const response = await proxyFetch(`${SOGOU_ENDPOINT}?query=${encodeURIComponent(query)}`, {
     headers: {
       'user-agent': UA,
       accept: 'text/html,application/xhtml+xml',
@@ -156,6 +190,23 @@ async function searchSogou(query: string, signal: AbortSignal): Promise<SearchHi
   return parseSogouHtml(html).slice(0, 10)
 }
 
+function resolveBingResultUrl(rawHref: string): string | null {
+  const unescaped = decodeEntities(rawHref).trim()
+  if (!/^https?:\/\//i.test(unescaped)) return null
+  if (!unescaped.includes('bing.com/ck/a')) return unescaped
+
+  try {
+    const encoded = new URL(unescaped).searchParams.get('u')
+    if (!encoded || !encoded.startsWith('a1')) return null
+    const base64 = encoded.slice(2).replace(/-/g, '+').replace(/_/g, '/')
+    const pad = (4 - (base64.length % 4)) % 4
+    const decoded = Buffer.from(base64 + '='.repeat(pad), 'base64').toString('utf8')
+    return /^https?:\/\//i.test(decoded) ? decoded : null
+  } catch {
+    return null
+  }
+}
+
 export function parseBingHtml(html: string): SearchHit[] {
   const blocks = html.split(/<li[^>]+class="[^"]*b_algo[^"]*"/i).slice(1)
   const hits: SearchHit[] = []
@@ -164,8 +215,8 @@ export function parseBingHtml(html: string): SearchHit[] {
     const anchor = block.match(/<h2[^>]*>\s*<a[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/i)
     if (!anchor) continue
 
-    const url = (anchor[1] ?? '').trim()
-    if (!/^https?:\/\//i.test(url) || url.includes('bing.com/ck/a')) continue
+    const url = resolveBingResultUrl(anchor[1] ?? '')
+    if (!url) continue
 
     const title = stripTags(anchor[2] ?? '')
     if (!title) continue
@@ -183,15 +234,55 @@ function attemptTimeout(signal: AbortSignal): AbortSignal {
   return AbortSignal.any([signal, AbortSignal.timeout(SEARCH_ATTEMPT_TIMEOUT_MS)])
 }
 
-async function searchBing(query: string, signal: AbortSignal): Promise<SearchHit[]> {
-  const response = await fetch(`${BING_ENDPOINT}?q=${encodeURIComponent(query)}`, {
-    headers: {
-      'user-agent': UA,
-      accept: 'text/html,application/xhtml+xml',
-      'accept-language': 'zh-CN,zh;q=0.9'
+function isEnglishQuery(query: string): boolean {
+  return !/[\u4e00-\u9fff]/.test(query)
+}
+
+function simplifyBingQuery(query: string): string {
+  const tokens = query.trim().split(/\s+/).filter(Boolean)
+  const out: string[] = []
+  const seen = new Set<string>()
+
+  for (const token of tokens) {
+    if (token.includes('site:') || token === 'OR' || token === '(' || token === ')') {
+      out.push(token)
+      continue
+    }
+    const expanded = token.replace(/([A-Za-z]{2,})-([A-Za-z0-9]+)/g, '$1 $2')
+    for (const part of expanded.split(/\s+/)) {
+      if (!part) continue
+      const lower = part.toLowerCase()
+      if (seen.has(lower)) continue
+      seen.add(lower)
+      out.push(part)
+    }
+  }
+
+  return out.join(' ')
+}
+
+function countNonHomepage(hits: SearchHit[]): number {
+  return hits.filter((hit) => !isHomepage(hit.url)).length
+}
+
+async function fetchBingEndpoint(
+  endpoint: string,
+  query: string,
+  langHeader: string,
+  signal: AbortSignal
+): Promise<SearchHit[]> {
+  const response = await proxyFetch(
+    `${endpoint}?q=${encodeURIComponent(query)}`,
+    {
+      headers: {
+        'user-agent': UA,
+        accept: 'text/html,application/xhtml+xml',
+        'accept-language': langHeader
+      },
+      signal: attemptTimeout(signal)
     },
-    signal: attemptTimeout(signal)
-  })
+    { mode: 'auto' }
+  )
 
   if (!response.ok) throw new Error(`Bing HTTP ${response.status}`)
   const html = await response.text()
@@ -199,17 +290,66 @@ async function searchBing(query: string, signal: AbortSignal): Promise<SearchHit
   return parseBingHtml(html).slice(0, 10)
 }
 
+async function searchBing(query: string, signal: AbortSignal): Promise<SearchHit[]> {
+  const endpoints: Array<[string, string]> = isEnglishQuery(query)
+    ? [
+        [BING_EN_ENDPOINT, 'en-US,en;q=0.9'],
+        [BING_CN_ENDPOINT, 'zh-CN,zh;q=0.9']
+      ]
+    : [
+        [BING_CN_ENDPOINT, 'zh-CN,zh;q=0.9'],
+        [BING_EN_ENDPOINT, 'en-US,en;q=0.9']
+      ]
+
+  const simplified = simplifyBingQuery(query)
+  const candidates =
+    simplified && simplified.toLowerCase() !== query.trim().toLowerCase()
+      ? [query, simplified]
+      : [query]
+
+  let best: SearchHit[] = []
+  let bestNonHome = -1
+  let lastError: unknown = null
+  let anyOk = false
+
+  for (const candidate of candidates) {
+    for (const [endpoint, lang] of endpoints) {
+      if (signal.aborted) break
+      try {
+        const hits = await fetchBingEndpoint(endpoint, candidate, lang, signal)
+        anyOk = true
+        const nonHome = countNonHomepage(hits)
+        if (nonHome >= 2) return hits
+        if (hits.length > 0 && (nonHome > bestNonHome || (nonHome === bestNonHome && hits.length > best.length))) {
+          best = hits
+          bestNonHome = nonHome
+        }
+      } catch (error) {
+        lastError = error
+      }
+    }
+  }
+
+  if (best.length === 0 && !anyOk && lastError) throw lastError
+  return best
+}
+
 async function searchDuckDuckGo(query: string, signal: AbortSignal): Promise<SearchHit[]> {
-  const response = await fetch(DDG_ENDPOINT, {
-    method: 'POST',
-    headers: {
-      'content-type': 'application/x-www-form-urlencoded',
-      'user-agent': UA,
-      accept: 'text/html,application/xhtml+xml'
+  const isEn = isEnglishQuery(query)
+  const response = await proxyFetch(
+    DDG_ENDPOINT,
+    {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/x-www-form-urlencoded',
+        'user-agent': UA,
+        accept: 'text/html,application/xhtml+xml'
+      },
+      body: new URLSearchParams({ q: query, kl: isEn ? 'us-en' : 'cn-zh' }).toString(),
+      signal: attemptTimeout(signal)
     },
-    body: new URLSearchParams({ q: query, kl: 'cn-zh' }).toString(),
-    signal: attemptTimeout(signal)
-  })
+    { mode: 'auto' }
+  )
 
   if (!response.ok) throw new Error(`DuckDuckGo HTTP ${response.status}`)
   const html = await response.text()
@@ -242,8 +382,11 @@ export function buildManualSearchLinks(
 
 export async function searchWeb(query: string, signal: AbortSignal): Promise<SearchHit[]> {
   let lastError: unknown = null
+  const attempts = isEnglishQuery(query)
+    ? [searchBing, searchDuckDuckGo]
+    : [searchBing, searchSogou, searchDuckDuckGo]
 
-  for (const attempt of [searchSogou, searchBing, searchDuckDuckGo]) {
+  for (const attempt of attempts) {
     if (signal.aborted) break
     try {
       const hits = await attempt(query, signal)
@@ -380,7 +523,9 @@ function htmlToText(html: string): string {
     .replace(/<script[\s\S]*?<\/script>/gi, ' ')
     .replace(/<style[\s\S]*?<\/style>/gi, ' ')
     .replace(/<noscript[\s\S]*?<\/noscript>/gi, ' ')
-    .replace(/<\/(p|div|section|article|li|h[1-6]|br)>/gi, '\n\n')
+    .replace(/<svg[\s\S]*?<\/svg>/gi, ' ')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(p|div|section|article|li|h[1-6]|tr|blockquote|pre)>/gi, '\n\n')
     .replace(/<[^>]+>/g, ' ')
 
   return decodeEntities(cleaned)
@@ -406,18 +551,97 @@ function extractPublishedAt(html: string): string | null {
   return null
 }
 
-function pickExcerpt(content: string, keywords: string[]): string | null {
+function selectParagraphExcerpt(
+  content: string,
+  keywords: string[],
+  title?: string | null
+): string | null {
   const paragraphs = content
     .split(/\n{2,}/)
     .map((paragraph) => paragraph.replace(/^#+\s*/, '').trim())
-    .filter((paragraph) => paragraph.length >= 30)
+    .filter((paragraph) => paragraph.length >= 25 && (!title || paragraph !== title))
 
-  const matched =
-    paragraphs.find((paragraph) =>
-      keywords.some((keyword) => keyword.length >= 2 && paragraph.includes(keyword))
-    ) ?? paragraphs[0]
+  if (paragraphs.length === 0) return null
 
-  return matched ? matched.slice(0, 300) : null
+  const lowerKeywords = keywords
+    .map((keyword) => keyword.trim().toLowerCase())
+    .filter((keyword) => keyword.length >= 2)
+
+  const matchIdx =
+    lowerKeywords.length > 0
+      ? paragraphs.findIndex((paragraph) => {
+          const lower = paragraph.toLowerCase()
+          return lowerKeywords.some((keyword) => lower.includes(keyword))
+        })
+      : -1
+
+  const start = matchIdx >= 0 ? matchIdx : 0
+  return paragraphs.slice(start, start + 4).join('\n').slice(0, 650)
+}
+
+function pickExcerpt(content: string, keywords: string[]): string | null {
+  return selectParagraphExcerpt(content, keywords)
+}
+
+function extractHtmlTitle(html: string): string | null {
+  const og = html.match(/property=["']og:title["'][^>]+content=["']([^"']+)["']/i)?.[1]
+  const raw = og ?? html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1]
+  if (!raw) return null
+  const cleaned = decodeEntities(raw).replace(/\s+/g, ' ').trim()
+  return cleaned ? cleaned.slice(0, 160) : null
+}
+
+function extractMetaDescription(html: string): string | null {
+  const raw =
+    html.match(
+      /<meta[^>]+(?:name|property)=["'](?:og:description|description)["'][^>]+content=["']([^"']+)["']/i
+    )?.[1] ??
+    html.match(
+      /<meta[^>]+content=["']([^"']+)["'][^>]+(?:name|property)=["'](?:og:description|description)["']/i
+    )?.[1]
+  if (!raw) return null
+  const cleaned = decodeEntities(raw).replace(/\s+/g, ' ').trim()
+  return cleaned.length > 0 ? cleaned : null
+}
+
+function extractReadableHtml(html: string): string {
+  let bestArticle = ''
+  let bestArticleLen = 0
+  for (const match of html.matchAll(/<article\b[^>]*>([\s\S]*?)<\/article>/gi)) {
+    const inner = match[1] ?? ''
+    const len = htmlToText(inner).length
+    if (len > bestArticleLen) {
+      bestArticle = inner
+      bestArticleLen = len
+    }
+  }
+  if (bestArticleLen >= 120) return bestArticle
+
+  const mainInner = html.match(/<main\b[^>]*>([\s\S]*?)<\/main>/i)?.[1]
+  if (mainInner && htmlToText(mainInner).length >= 120) return mainInner
+
+  return html
+    .replace(/<head[\s\S]*?<\/head>/gi, ' ')
+    .replace(/<title[\s\S]*?<\/title>/gi, ' ')
+    .replace(/<header[\s\S]*?<\/header>/gi, ' ')
+    .replace(/<nav[\s\S]*?<\/nav>/gi, ' ')
+    .replace(/<footer[\s\S]*?<\/footer>/gi, ' ')
+    .replace(/<aside[\s\S]*?<\/aside>/gi, ' ')
+    .replace(/<svg[\s\S]*?<\/svg>/gi, ' ')
+}
+
+export function extractExcerptFromHtml(
+  html: string,
+  keywords: string[]
+): { publishedAt: string | null; excerpt: string; title: string | null } | null {
+  const title = extractHtmlTitle(html)
+  const publishedAt = extractPublishedAt(html)
+  const metaDesc = extractMetaDescription(html)
+  const bodyExcerpt = selectParagraphExcerpt(htmlToText(extractReadableHtml(html)), keywords, title)
+  const excerpt = bodyExcerpt ?? (metaDesc && metaDesc.length >= 20 ? metaDesc.slice(0, 650) : null)
+
+  if (!excerpt) return null
+  return { publishedAt, excerpt, title }
 }
 
 export async function fetchExcerpt(
@@ -425,39 +649,31 @@ export async function fetchExcerpt(
   keywords: string[],
   signal: AbortSignal,
   config?: ResolvedModelConfig
-): Promise<{ publishedAt: string | null; excerpt: string } | null> {
+): Promise<{ publishedAt: string | null; excerpt: string; title?: string | null } | null> {
   if (config) {
     const page = await fetchWithDeepSeek(url, config, signal)
     if (page) {
       const excerpt = pickExcerpt(page.content, keywords)
-      if (excerpt) return { publishedAt: null, excerpt }
+      if (excerpt) return { publishedAt: null, excerpt, title: null }
     }
   }
 
   try {
-    const response = await fetch(url, {
-      headers: { 'user-agent': UA, accept: 'text/html,application/xhtml+xml' },
-      signal
-    })
+    const response = await proxyFetch(
+      url,
+      {
+        headers: { 'user-agent': UA, accept: 'text/html,application/xhtml+xml' },
+        signal
+      },
+      { mode: 'auto' }
+    )
     if (!response.ok) return null
 
     const contentType = response.headers.get('content-type') ?? ''
     if (!contentType.includes('text/html')) return null
 
     const html = (await response.text()).slice(0, MAX_HTML_BYTES)
-    const text = htmlToText(html)
-    const paragraphs = text
-      .split(/\n{2,}/)
-      .map((paragraph) => paragraph.trim())
-      .filter((paragraph) => paragraph.length >= 30)
-
-    const matched =
-      paragraphs.find((paragraph) =>
-        keywords.some((keyword) => keyword.length >= 2 && paragraph.includes(keyword))
-      ) ?? paragraphs[0]
-
-    if (!matched) return null
-    return { publishedAt: extractPublishedAt(html), excerpt: matched.slice(0, 300) }
+    return extractExcerptFromHtml(html, keywords)
   } catch {
     return null
   }

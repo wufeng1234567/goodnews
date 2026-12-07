@@ -1,52 +1,123 @@
-import { cleanText, parseDate, stripHtml } from './clean.js'
+import { XMLParser } from 'fast-xml-parser'
+import { asArray, asRecord } from '../../collectors/base.js'
+import { cleanText, decodeEntities, parseDate, stripHtml } from './clean.js'
 import type { FeedItem } from './types.js'
 
-function unwrap(raw: string): string {
-  const cdata = raw.match(/^\s*<!\[CDATA\[([\s\S]*?)\]\]>\s*$/)
-  return (cdata?.[1] ?? raw).trim()
+const xmlParser = new XMLParser({
+  ignoreAttributes: false,
+  attributeNamePrefix: '@_',
+  textNodeName: '#text',
+  trimValues: true,
+  parseTagValue: false
+})
+
+function normalizeList(value: unknown): unknown[] {
+  if (value === undefined || value === null) return []
+  return Array.isArray(value) ? value : [value]
 }
 
-function pickTag(block: string, names: string[]): string {
-  for (const name of names) {
-    const pattern = new RegExp(`<${name}(?:\\s[^>]*)?>([\\s\\S]*?)</${name}>`, 'i')
-    const match = block.match(pattern)
-    if (match?.[1]) return unwrap(match[1])
+/** 递归提取 XML 节点文本，兼容字符串、CDATA 与 Atom XHTML 嵌套节点。 */
+function extractXmlText(node: unknown): string {
+  if (typeof node === 'string') return node.trim()
+  if (typeof node === 'number' && Number.isFinite(node)) return String(node)
+  if (Array.isArray(node)) {
+    return node.map(extractXmlText).filter(Boolean).join(' ').trim()
+  }
+  if (node && typeof node === 'object') {
+    const record = node as Record<string, unknown>
+    if (typeof record['#text'] === 'string') return record['#text'].trim()
+    if (typeof record['#text'] === 'number') return String(record['#text'])
+    if (record.name !== undefined) return extractXmlText(record.name)
+    return Object.entries(record)
+      .filter(([key]) => !key.startsWith('@_'))
+      .map(([, val]) => extractXmlText(val))
+      .filter(Boolean)
+      .join(' ')
+      .trim()
   }
   return ''
 }
 
-function pickLink(block: string): string {
-  const text = pickTag(block, ['link'])
-  if (text) return text
-
-  const href = block.match(/<link[^>]*\bhref=["']([^"']+)["']/i)?.[1]
-  return href ? unwrap(href) : ''
+function pickLink(record: Record<string, unknown>): string {
+  const candidates = normalizeList(record.link)
+  for (const item of candidates) {
+    if (typeof item === 'string' && item.trim()) return item.trim()
+    const obj = asRecord(item)
+    const rel = typeof obj['@_rel'] === 'string' ? obj['@_rel'].toLowerCase() : ''
+    const href = typeof obj['@_href'] === 'string' ? obj['@_href'].trim() : ''
+    if (href && (!rel || rel === 'alternate')) return href
+  }
+  for (const item of candidates) {
+    const obj = asRecord(item)
+    const href = typeof obj['@_href'] === 'string' ? obj['@_href'].trim() : ''
+    if (href) return href
+    const text = extractXmlText(item)
+    if (text) return text
+  }
+  return extractXmlText(record.guid) || extractXmlText(record.id)
 }
 
-function splitEntries(xml: string): string[] {
-  const items = [...xml.matchAll(/<item\b[\s\S]*?<\/item>/gi)].map((match) => match[0])
-  if (items.length > 0) return items
+function pickAuthor(record: Record<string, unknown>): string | null {
+  const raw =
+    extractXmlText(record['dc:creator']) ||
+    extractXmlText(record.author) ||
+    ''
+  const cleaned = cleanText(stripHtml(raw))
+  return cleaned || null
+}
 
-  return [...xml.matchAll(/<entry\b[\s\S]*?<\/entry>/gi)].map((match) => match[0])
+function collectRawEntries(doc: Record<string, unknown>): unknown[] {
+  const channel = asRecord(asRecord(doc.rss).channel)
+  if (channel.item !== undefined) return normalizeList(channel.item)
+
+  const feed = asRecord(doc.feed)
+  if (feed.entry !== undefined) return normalizeList(feed.entry)
+
+  const rdf = asRecord(doc['rdf:RDF'])
+  if (rdf.item !== undefined) return normalizeList(rdf.item)
+
+  return []
 }
 
 /**
- * 轻量 RSS 2.0 / Atom 解析，只取采集需要的字段。
- * 不引入 XML 依赖：订阅源结构稳定，正则足够；异常条目直接跳过。
+ * 基于 fast-xml-parser 解析 RSS 2.0 / Atom / RDF。
+ * 兼容 Atom `<link href="..."/>`、`dc:creator` 与 `<author><name>`，异常 XML 直接返回空列表。
  */
 export function parseFeed(xml: string, limit = 30): FeedItem[] {
+  if (!xml || !xml.trim() || limit <= 0) return []
+
+  let parsed: unknown
+  try {
+    parsed = xmlParser.parse(xml)
+  } catch {
+    return []
+  }
+
+  const entries = asArray(collectRawEntries(asRecord(parsed)))
   const result: FeedItem[] = []
 
-  for (const block of splitEntries(xml).slice(0, limit)) {
-    const title = cleanText(stripHtml(pickTag(block, ['title'])))
-    const url = pickLink(block).trim()
+  for (const raw of entries) {
+    if (result.length >= limit) break
+    const record = asRecord(raw)
+
+    const title = cleanText(stripHtml(extractXmlText(record.title)))
+    const url = decodeEntities(pickLink(record)).trim()
     if (!title || !url) continue
 
-    const bodyHtml = pickTag(block, ['content:encoded', 'content', 'description', 'summary'])
-    const content = cleanText(stripHtml(bodyHtml)) || title
-    const author =
-      cleanText(stripHtml(pickTag(block, ['dc:creator', 'author', 'name']))) || null
-    const publishedAt = parseDate(pickTag(block, ['pubDate', 'published', 'updated', 'dc:date']))
+    const bodyRaw =
+      extractXmlText(record['content:encoded']) ||
+      extractXmlText(record.content) ||
+      extractXmlText(record.description) ||
+      extractXmlText(record.summary)
+
+    const content = cleanText(stripHtml(bodyRaw)) || title
+    const author = pickAuthor(record)
+    const publishedAt = parseDate(
+      extractXmlText(record.pubDate) ||
+        extractXmlText(record.published) ||
+        extractXmlText(record.updated) ||
+        extractXmlText(record['dc:date'])
+    )
 
     result.push({ title, url, content, author, publishedAt })
   }

@@ -1,6 +1,5 @@
-import { execSync } from 'node:child_process'
-import { fetch, ProxyAgent, type Dispatcher } from 'undici'
 import { parseHTML } from 'linkedom'
+import { proxyFetch } from '../../infra/net/proxy.js'
 import { searchWeb } from '../diagnosis/search.js'
 
 export type WikiSource = 'wikipedia' | 'baidu'
@@ -22,62 +21,6 @@ const MOBILE_UA =
 
 const REQUEST_TIMEOUT_MS = 10_000
 const SUMMARY_LIMIT = 800
-
-let proxyDispatcher: Dispatcher | undefined
-let proxyResolved = false
-
-/** Node 不读系统代理；这里优先读环境变量，Windows 下回退到注册表。 */
-function resolveProxyUrl(): string | null {
-  const fromEnv =
-    process.env.HTTPS_PROXY ??
-    process.env.https_proxy ??
-    process.env.HTTP_PROXY ??
-    process.env.http_proxy
-
-  if (fromEnv && fromEnv.trim()) return fromEnv.trim()
-  if (process.platform !== 'win32') return null
-
-  try {
-    const output = execSync(
-      'reg query "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings"',
-      { encoding: 'utf8', timeout: 1500, windowsHide: true }
-    )
-    if (!/ProxyEnable\s+REG_DWORD\s+0x1/i.test(output)) return null
-
-    const match = output.match(/ProxyServer\s+REG_SZ\s+(\S+)/i)
-    if (!match?.[1]) return null
-    return match[1].includes('://') ? match[1] : `http://${match[1]}`
-  } catch {
-    return null
-  }
-}
-
-function proxyAgent(): Dispatcher | undefined {
-  if (proxyResolved) return proxyDispatcher
-  proxyResolved = true
-
-  const url = resolveProxyUrl()
-  if (url) {
-    try {
-      proxyDispatcher = new ProxyAgent(url)
-    } catch {
-      proxyDispatcher = undefined
-    }
-  }
-  return proxyDispatcher
-}
-
-/** 统一出口：检测到系统代理时附带 dispatcher，否则直连。 */
-function wikiFetch(
-  url: string,
-  init: Parameters<typeof fetch>[1] = {}
-): ReturnType<typeof fetch> {
-  const dispatcher = proxyAgent()
-  return fetch(url, {
-    ...init,
-    ...(dispatcher ? { dispatcher } : {})
-  })
-}
 
 const HTML_ENTITIES: Record<string, string> = {
   '&nbsp;': ' ',
@@ -192,10 +135,14 @@ async function fetchWikipedia(
     `&explaintext=1&redirects=1&format=json&origin=*&titles=${encodeURIComponent(keyword)}`
 
   try {
-    const response = await wikiFetch(url, {
-      headers: { 'user-agent': UA, accept: 'application/json' },
-      signal: signal ?? AbortSignal.timeout(REQUEST_TIMEOUT_MS)
-    })
+    const response = await proxyFetch(
+      url,
+      {
+        headers: { 'user-agent': UA, accept: 'application/json' },
+        signal: signal ?? AbortSignal.timeout(REQUEST_TIMEOUT_MS)
+      },
+      { mode: 'force' }
+    )
 
     if (!response.ok) {
       return failWithFallback('wikipedia', keyword, signal, {
@@ -255,16 +202,20 @@ async function fetchBaidu(keyword: string, signal: AbortSignal | undefined): Pro
   const url = `https://wapbaike.baidu.com/item/${encodeURIComponent(keyword)}`
 
   try {
-    const response = await wikiFetch(url, {
-      headers: {
-        'user-agent': MOBILE_UA,
-        accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-        'accept-language': 'zh-CN,zh;q=0.9,en;q=0.8',
-        referer: 'https://baike.baidu.com/',
-        'cache-control': 'no-cache'
+    const response = await proxyFetch(
+      url,
+      {
+        headers: {
+          'user-agent': MOBILE_UA,
+          accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+          'accept-language': 'zh-CN,zh;q=0.9,en;q=0.8',
+          referer: 'https://baike.baidu.com/',
+          'cache-control': 'no-cache'
+        },
+        signal: signal ?? AbortSignal.timeout(REQUEST_TIMEOUT_MS)
       },
-      signal: signal ?? AbortSignal.timeout(REQUEST_TIMEOUT_MS)
-    })
+      { mode: 'direct' }
+    )
 
     if (!response.ok) {
       return failWithFallback('baidu', keyword, signal, {

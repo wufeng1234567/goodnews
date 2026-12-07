@@ -1,7 +1,18 @@
+import type { Db } from './connection.js'
+import { hashUrl, normalizeUrl } from '../../services/ingest/clean.js'
+import { weiboSearchUrl } from '../../services/ingest/weibo.js'
+import { xMigrations } from './migrations-v15.js'
+import { v18Migrations } from './migrations-v18.js'
+import { v19Migrations } from './migrations-v19.js'
+import { v20Migrations } from './migrations-v20.js'
+import { v21Migrations } from './migrations-v21.js'
+import { v22Migrations } from './migrations-v22.js'
+
 export type Migration = {
   version: number
   name: string
   sql: string
+  run?: (db: Db) => void
 }
 
 const INIT_SQL = `
@@ -427,5 +438,106 @@ DELETE FROM sources WHERE id = 'src-36kr' AND last_status = 'failed';
     sql: `
 DELETE FROM documents WHERE platform = 'weibo' AND url LIKE 'https://s.weibo.com/%';
 `
-  }
+  },
+  {
+    version: 12,
+    name: 'rebuild_weibo_hot_links',
+    sql: '',
+    run(db) {
+      const rows = db
+        .prepare(
+          `SELECT id, title FROM documents
+           WHERE platform = 'weibo' AND url LIKE 'https://www.baidu.com/s?wd=%'`
+        )
+        .all() as Array<{ id: string; title: string }>
+      const find = db.prepare('SELECT id FROM documents WHERE url_hash = ?')
+      const update = db.prepare('UPDATE documents SET url = ?, url_hash = ? WHERE id = ?')
+      const remove = db.prepare('DELETE FROM documents WHERE id = ?')
+
+      for (const row of rows) {
+        const url = normalizeUrl(weiboSearchUrl(row.title))
+        const hash = hashUrl(url)
+        const clash = find.get(hash) as { id: string } | undefined
+        if (clash && clash.id !== row.id) {
+          remove.run(row.id)
+          continue
+        }
+        update.run(url, hash, row.id)
+      }
+    }
+  },
+  {
+    version: 13,
+    name: 'x_auth_and_global_hot',
+    sql: `
+ALTER TABLE platform_credentials ADD COLUMN auto_auth_encrypted TEXT;
+
+CREATE TABLE IF NOT EXISTS global_hot_sources (
+  id               TEXT PRIMARY KEY,
+  name             TEXT NOT NULL,
+  platform         TEXT NOT NULL,
+  kind             TEXT NOT NULL,
+  category_hint    TEXT NOT NULL,
+  url              TEXT NOT NULL,
+  enabled          INTEGER NOT NULL DEFAULT 1,
+  requires_x_auth  INTEGER NOT NULL DEFAULT 0,
+  last_run_at      TEXT,
+  last_status      TEXT,
+  last_error       TEXT,
+  updated_at       TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS global_hot_items (
+  id                     TEXT PRIMARY KEY,
+  source_id              TEXT NOT NULL,
+  platform               TEXT NOT NULL,
+  source_name            TEXT NOT NULL,
+  category               TEXT NOT NULL CHECK (category IN ('ai', 'tech', 'politics', 'other')),
+  title                  TEXT NOT NULL,
+  title_key              TEXT NOT NULL,
+  summary                TEXT NOT NULL DEFAULT '',
+  zh_brief               TEXT,
+  url                    TEXT NOT NULL,
+  url_hash               TEXT NOT NULL,
+  content_hash           TEXT NOT NULL,
+  author                 TEXT,
+  published_at           TEXT,
+  fetched_at             TEXT NOT NULL,
+  metrics_json           TEXT NOT NULL DEFAULT '{}',
+  score                  REAL NOT NULL DEFAULT 0,
+  score_breakdown_json   TEXT NOT NULL DEFAULT '{}',
+  matched_tags_json      TEXT NOT NULL DEFAULT '[]',
+  triage_status          TEXT NOT NULL DEFAULT 'kept' CHECK (triage_status IN ('kept', 'dropped')),
+  triage_method          TEXT NOT NULL DEFAULT 'rule_only' CHECK (triage_method IN ('rule_only', 'flash_llm')),
+  drop_reason            TEXT,
+  also_reported_by_json  TEXT NOT NULL DEFAULT '[]'
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_global_hot_url_hash ON global_hot_items(url_hash);
+CREATE INDEX IF NOT EXISTS idx_global_hot_feed ON global_hot_items(triage_status, category, score DESC, fetched_at DESC);
+`
+  },
+  {
+    version: 14,
+    name: 'keyword_searches',
+    sql: `
+CREATE TABLE IF NOT EXISTS keyword_searches (
+  id           TEXT PRIMARY KEY,
+  query        TEXT NOT NULL,
+  scope        TEXT NOT NULL,
+  intent       TEXT NOT NULL,
+  summary      TEXT NOT NULL DEFAULT '',
+  item_count   INTEGER NOT NULL DEFAULT 0,
+  method_count INTEGER NOT NULL DEFAULT 0,
+  report_json  TEXT NOT NULL,
+  created_at   TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_keyword_searches_created ON keyword_searches(created_at DESC);
+`
+  },
+  ...xMigrations,
+  ...v18Migrations,
+  ...v19Migrations,
+  ...v20Migrations,
+  ...v21Migrations,
+  ...v22Migrations
 ]

@@ -1,16 +1,10 @@
 import type { ResolvedModelConfig } from '../../model-config/service.js'
 
-export type SearchProviderId = 'deepseek-tools' | 'html-engines' | 'manual-links'
+export type SearchProviderId = 'deepseek-tools' | 'llm-web-search' | 'html-engines' | 'manual-links'
 
 /** 检索意图分类，用于把 LLM 生成的检索式映射到与问题领域匹配的检索域。 */
 export type SearchChannel =
-  | 'official'
-  | 'media'
-  | 'wire'
-  | 'factcheck'
-  | 'academic'
-  | 'social'
-  | 'general'
+  'official' | 'media' | 'wire' | 'factcheck' | 'academic' | 'social' | 'general'
 
 export type SearchHit = {
   title: string

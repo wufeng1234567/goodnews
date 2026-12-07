@@ -1,12 +1,24 @@
-import type { ModelConfigService } from '../model-config/service.js'
+import type { ModelConfigService, ResolvedModelConfig } from '../model-config/service.js'
 
-export type LlmToolDefinition = {
+export type LlmFunctionToolDefinition = {
   type: 'function'
   function: {
     name: string
     description: string
     parameters: Record<string, unknown>
   }
+}
+
+export type LlmBuiltinToolDefinition = { type: 'web_search' } | { type: 'web_fetch' }
+
+export type LlmToolDefinition = LlmFunctionToolDefinition | LlmBuiltinToolDefinition
+
+/** 判断当前模型配置是否支持网关/官方内置 `web_search` 与 `web_fetch` 工具。 */
+export function isDeepSeekWebSearchModel(
+  config: Pick<Partial<ResolvedModelConfig>, 'baseUrl' | 'model' | 'apiKey'> | null | undefined
+): boolean {
+  if (!config?.baseUrl?.trim() || !config?.apiKey?.trim()) return false
+  return /deepseek/i.test(config.model ?? '')
 }
 
 export type LlmToolCall = {
@@ -34,6 +46,7 @@ export type LlmChunk = {
 
 export type LlmStreamOptions = {
   tools?: LlmToolDefinition[]
+  builtinTools?: LlmBuiltinToolDefinition[]
   temperature?: number
 }
 
@@ -107,19 +120,31 @@ export class LlmClient {
     return this.config.resolve().model
   }
 
-  private visionCache: { value: boolean; at: number } | null = null
+  private visionCache: { key: string; value: boolean; at: number } | null = null
+  private readonly unsupportedBuiltinWebKeys = new Set<string>()
+
+  private configCacheKey(cfg: ResolvedModelConfig): string {
+    return `${cfg.baseUrl}::${cfg.model}`
+  }
+
+  /** 判断当前启用模型是否支持透传 `{ type: 'web_search' }` / `{ type: 'web_fetch' }`。 */
+  supportsBuiltinWebTools(): boolean {
+    const cfg = this.config.resolve()
+    return isDeepSeekWebSearchModel(cfg) && !this.unsupportedBuiltinWebKeys.has(this.configCacheKey(cfg))
+  }
 
   /**
    * 探测当前模型是否支持图片输入。
-   * 读 OpenAI 兼容 `/models` 的 `input_modalities`；不支持或查询失败时返回 false。
+   * 兼容标准 `input_modalities` 与 Magpie 网关的 `modalities.input` 字段。
    */
   async supportsVision(): Promise<boolean> {
-    if (this.visionCache && Date.now() - this.visionCache.at < 300_000) {
-      return this.visionCache.value
-    }
-
     const cfg = this.config.resolve()
     if (!cfg.baseUrl || !cfg.apiKey) return false
+
+    const key = this.configCacheKey(cfg)
+    if (this.visionCache && this.visionCache.key === key && Date.now() - this.visionCache.at < 300_000) {
+      return this.visionCache.value
+    }
 
     let value = false
     try {
@@ -129,16 +154,22 @@ export class LlmClient {
       })
       if (response.ok) {
         const payload = (await response.json()) as {
-          data?: Array<{ id?: string; input_modalities?: string[] }>
+          data?: Array<{
+            id?: string
+            input_modalities?: string[]
+            modalities?: { input?: string[] }
+          }>
         }
         const model = payload.data?.find((item) => item.id === cfg.model)
-        value = Array.isArray(model?.input_modalities) && model.input_modalities.includes('image')
+        value =
+          (Array.isArray(model?.input_modalities) && model.input_modalities.includes('image')) ||
+          (Array.isArray(model?.modalities?.input) && model.modalities.input.includes('image'))
       }
     } catch {
       value = false
     }
 
-    this.visionCache = { value, at: Date.now() }
+    this.visionCache = { key, value, at: Date.now() }
     return value
   }
 
@@ -146,6 +177,18 @@ export class LlmClient {
   async complete(messages: LlmMessage[], signal?: AbortSignal): Promise<string> {
     let text = ''
     for await (const chunk of this.stream(messages, signal)) {
+      if (chunk.content) text += chunk.content
+    }
+    return text
+  }
+
+  /** 启用网关内置 `web_search` 的单轮请求，供检索与背景核实使用。 */
+  async completeWithBuiltinSearch(messages: LlmMessage[], signal?: AbortSignal): Promise<string> {
+    let text = ''
+    for await (const chunk of this.stream(messages, signal, {
+      builtinTools: [{ type: 'web_search' }],
+      temperature: 0.1
+    })) {
       if (chunk.content) text += chunk.content
     }
     return text
@@ -166,6 +209,30 @@ export class LlmClient {
     return { text, toolCalls }
   }
 
+  private async postChatCompletions(
+    cfg: ResolvedModelConfig,
+    messages: LlmMessage[],
+    tools: LlmToolDefinition[],
+    temperature: number,
+    signal?: AbortSignal
+  ): Promise<Response> {
+    return fetch(`${cfg.baseUrl}/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${cfg.apiKey}`
+      },
+      body: JSON.stringify({
+        model: cfg.model,
+        messages: toApiMessages(messages),
+        stream: true,
+        temperature,
+        ...(tools.length > 0 ? { tools, tool_choice: 'auto' } : {})
+      }),
+      ...(signal ? { signal } : {})
+    })
+  }
+
   async *stream(
     messages: LlmMessage[],
     signal?: AbortSignal,
@@ -178,25 +245,27 @@ export class LlmClient {
       })
     }
 
+    const key = this.configCacheKey(cfg)
+    const temperature = options?.temperature ?? 0.3
+    const functionTools = options?.tools ?? []
+    const activeBuiltin =
+      options?.builtinTools && options.builtinTools.length > 0 && !this.unsupportedBuiltinWebKeys.has(key)
+        ? options.builtinTools
+        : []
+    const mergedTools: LlmToolDefinition[] = [...activeBuiltin, ...functionTools]
+
     let response: Response
     try {
-      response = await fetch(`${cfg.baseUrl}/chat/completions`, {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          authorization: `Bearer ${cfg.apiKey}`
-        },
-        body: JSON.stringify({
-          model: cfg.model,
-          messages: toApiMessages(messages),
-          stream: true,
-          temperature: options?.temperature ?? 0.3,
-          ...(options?.tools && options.tools.length > 0
-            ? { tools: options.tools, tool_choice: 'auto' }
-            : {})
-        }),
-        ...(signal ? { signal } : {})
-      })
+      response = await this.postChatCompletions(cfg, messages, mergedTools, temperature, signal)
+      // 部分第三方兼容网关不认识 `{ type: 'web_search' }` 时会返回 400/422；自动记忆并降级重试一次
+      if (
+        !response.ok &&
+        (response.status === 400 || response.status === 422) &&
+        activeBuiltin.length > 0
+      ) {
+        this.unsupportedBuiltinWebKeys.add(key)
+        response = await this.postChatCompletions(cfg, messages, functionTools, temperature, signal)
+      }
     } catch (error) {
       throw Object.assign(
         new Error(`模型请求失败：${error instanceof Error ? error.message : '网络错误'}`),

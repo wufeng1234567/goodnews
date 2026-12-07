@@ -13,6 +13,7 @@ export type PipelineOptions = {
   onReview?: (review: DiagnosisReview) => void
   /** 当前会话 id；有值时加载上一轮分析快照并在结束后写入新快照。 */
   sessionId?: string
+  signal?: AbortSignal
 }
 
 const STAGE_LABELS: Record<StageName, string> = {
@@ -53,7 +54,8 @@ export async function runDiagnosisPipeline(
     detectors: [],
     trace: [],
     ...(options?.onProgress ? { progress: options.onProgress } : {}),
-    ...(options?.onReview ? { onReview: options.onReview } : {})
+    ...(options?.onReview ? { onReview: options.onReview } : {}),
+    ...(options?.signal ? { signal: options.signal } : {})
   }
 
   if (options?.sessionId) {
@@ -61,6 +63,9 @@ export async function runDiagnosisPipeline(
   }
 
   for (const stage of DIAGNOSIS_STAGES) {
+    if (options?.signal?.aborted) {
+      throw Object.assign(new Error('已停止当前信息核查'), { name: 'AbortError' })
+    }
     options?.onProgress?.(STAGE_LABELS[stage.name])
     const started = Date.now()
     const result = await stage.run(ctx, deps)

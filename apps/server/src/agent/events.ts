@@ -5,6 +5,8 @@ export const UI_BLOCK_TYPES = [
   'tool_status',
   'comment_table',
   'hot_list',
+  'search_report',
+  'blogger_digest',
   'evaluation_card',
   'diagnosis_card',
   'review_card',

@@ -5,6 +5,12 @@ import type { CommentService } from '../services/comments/service.js'
 import type { HotService } from '../services/hot/service.js'
 import { filterHotItems } from '../services/hot/service.js'
 import { semanticFilter } from '../services/hot/classify.js'
+import type { GlobalHotService } from '../services/hot/global-service.js'
+import { executeGlobalHotTool, globalHotToolSchema } from '../services/hot/global-tool.js'
+import type { KeywordSearchService } from '../services/search/service.js'
+import { executeKeywordSearchTool, keywordSearchToolSchema } from '../services/search/tool.js'
+import type { XBloggerService } from '../services/x-bloggers/service.js'
+import { executeXBloggersTool, xBloggersToolSchema } from '../services/x-bloggers/tool.js'
 import type { ExportService } from '../services/export/service.js'
 import type { ModelConfigService } from '../services/model-config/service.js'
 import type { LlmClient } from '../services/llm/client.js'
@@ -12,14 +18,18 @@ import type { DiagnosisService } from '../services/diagnosis/service.js'
 import { fetchWiki } from '../services/wiki/service.js'
 import type { EvaluationRepository } from '../infra/db/repositories/evaluation-repository.js'
 import type { ContentRepository } from '../infra/db/repositories/content-repository.js'
-import type { LlmToolDefinition } from '../services/llm/client.js'
+import type { LlmFunctionToolDefinition } from '../services/llm/client.js'
 import { evaluate } from '../services/evaluation/engine.js'
 import type { UiBlock } from './events.js'
+import { LOCAL_WEB_TOOL_DEFINITIONS } from './local-web-tools.js'
 import { zodToJsonSchema } from './schema.js'
 
 export type ToolName =
   | 'collect_comments'
   | 'fetch_hot'
+  | 'fetch_global_hot'
+  | 'keyword_search'
+  | 'x_bloggers_digest'
   | 'fetch_wiki'
   | 'evaluate_content'
   | 'export_report'
@@ -28,10 +38,15 @@ export type ToolName =
   | 'list_session_files'
   | 'model_config'
   | 'analyze_information'
+  | 'web_search'
+  | 'read_webpage'
 
 export type ToolContext = {
   comments: CommentService
   hot: HotService
+  globalHot?: GlobalHotService
+  keywordSearch?: KeywordSearchService
+  xBloggers?: XBloggerService
   exports: ExportService
   modelConfig: ModelConfigService
   evaluations: EvaluationRepository
@@ -245,6 +260,54 @@ export const TOOLS: ToolDefinition[] = [
       } catch (error) {
         const code = (error as { code?: ErrorCode }).code ?? 'NETWORK_TIMEOUT'
         return fail(code, error instanceof Error ? error.message : '热点获取失败')
+      }
+    }
+  },
+  {
+    name: 'fetch_global_hot',
+    label: '获取外网热点',
+    description:
+      '抓取并筛选 X (Twitter) 与外网权威源（HuggingFace/HN/TechCrunch/The Verge/BBC/Guardian）的 AI 大模型、科技与国际时政热点',
+    schema: globalHotToolSchema,
+    async execute(args, ctx) {
+      if (!ctx.globalHot) return fail('CAPABILITY_UNAVAILABLE', '外网热点服务未启用')
+      try {
+        return await executeGlobalHotTool(args, ctx.globalHot, ctx.signal)
+      } catch (error) {
+        const code = (error as { code?: ErrorCode }).code ?? 'NETWORK_TIMEOUT'
+        return fail(code, error instanceof Error ? error.message : '外网热点获取失败')
+      }
+    }
+  },
+  {
+    name: 'keyword_search',
+    label: '全网关键词搜索',
+    description:
+      '按任意关键词实时搜 X 推文、国内厂商新闻、中文攻略、GitHub 与 HN，自动扩词并提炼可实操方法清单（如改区低价订阅、学生免费认证、AI 优惠或国产大模型动态）',
+    schema: keywordSearchToolSchema,
+    async execute(args, ctx) {
+      if (!ctx.keywordSearch) return fail('CAPABILITY_UNAVAILABLE', '全网关键词搜索未启用')
+      try {
+        return await executeKeywordSearchTool(args, ctx.keywordSearch, ctx.onProgress, ctx.signal)
+      } catch (error) {
+        const code = (error as { code?: ErrorCode }).code ?? 'NETWORK_TIMEOUT'
+        return fail(code, error instanceof Error ? error.message : '关键词搜索失败')
+      }
+    }
+  },
+  {
+    name: 'x_bloggers_digest',
+    label: '汇总关注博主',
+    description:
+      '读取或抓取重点关注博主及个人 X 关注流近期动态，按场景预设（自动/羊毛优惠/新品发布/封号避坑）提炼结构化中文要点清单',
+    schema: xBloggersToolSchema,
+    async execute(args, ctx) {
+      if (!ctx.xBloggers) return fail('CAPABILITY_UNAVAILABLE', '关注博主服务未启用')
+      try {
+        return await executeXBloggersTool(args, ctx.xBloggers, ctx.onProgress, ctx.signal)
+      } catch (error) {
+        const code = (error as { code?: ErrorCode }).code ?? 'NETWORK_TIMEOUT'
+        return fail(code, error instanceof Error ? error.message : '关注博主汇总失败')
       }
     }
   },
@@ -503,13 +566,23 @@ export const TOOLS: ToolDefinition[] = [
         return fail('INTERNAL', error instanceof Error ? error.message : '信息分析失败')
       }
     }
-  }
+  },
+  ...LOCAL_WEB_TOOL_DEFINITIONS
 ]
 
 export const TOOL_MAP = new Map(TOOLS.map((tool) => [tool.name, tool]))
 /** 把工具定义转成 OpenAI function calling 的 tools 参数。 */
-export function toLlmTools(): LlmToolDefinition[] {
-  return TOOLS.map((tool) => ({
+export function toLlmTools(options?: {
+  includeLocalWebTools?: boolean
+  includeReadWebpage?: boolean
+}): LlmFunctionToolDefinition[] {
+  const includeLocalWebTools = options?.includeLocalWebTools ?? false
+  const includeReadWebpage = options?.includeReadWebpage ?? false
+  return TOOLS.filter((tool) => {
+    if (tool.name === 'web_search') return includeLocalWebTools
+    if (tool.name === 'read_webpage') return includeLocalWebTools || includeReadWebpage
+    return true
+  }).map((tool) => ({
     type: 'function' as const,
     function: {
       name: tool.name,

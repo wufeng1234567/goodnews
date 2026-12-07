@@ -104,13 +104,17 @@ const TECH_HINTS = [
   /人工智能/,
   /\bAI\b/,
   /大模型/,
+  /开源/,
+  /多模态/,
+  /推理模型/,
+  /参数/,
   /手机/,
   /操作系统/,
   /卫星/,
   /火箭/,
   /新能源/,
   /电池/,
-  /\b(chip|semiconductor|model|satellite|battery)\b/i
+  /\b(chip|semiconductor|model|satellite|battery|llm|moe|open[- ]?weight|openai|anthropic|claude|gemini|deepseek|minimax|qwen|llama|gpu|nvidia|github|huggingface|arxiv)\b/i
 ]
 
 const FINANCE_HINTS = [
@@ -187,9 +191,11 @@ function detectQuestionType(text: string): DiagnosisQuestionType {
   return 'other'
 }
 
-function detectTimeHint(text: string): string | null {
-  const match = text.match(/20\d{2}年(?:\d{1,2}月)?(?:\d{1,2}日)?|近日|昨天|本周|上周|今年|去年/)
-  return match?.[0] ?? null
+export function detectTimeHint(text: string): string | null {
+  const zhMatch = text.match(/20\d{2}年(?:\d{1,2}月)?(?:\d{1,2}日)?|近日|昨天|本周|上周|今年|去年/)
+  if (zhMatch?.[0]) return zhMatch[0]
+  const isoMatch = text.match(/\b(20\d{2}[-/]\d{1,2}[-/]\d{1,2})\b/)
+  return isoMatch?.[1] ? isoMatch[1].replace(/\//g, '-') : null
 }
 
 function detectSpeechType(text: string): string | null {
@@ -218,9 +224,28 @@ function buildEnglishQuery(
 ): string | null {
   if (llmEnglishQuery && llmEnglishQuery.trim()) return llmEnglishQuery.trim()
 
-  const latinEntities = entities
-    .map((entity) => entity.name)
+  const rawLatin = entities
+    .map((entity) => entity.name.trim())
     .filter((name) => /[A-Za-z]{2,}/.test(name))
+
+  const uniqueLatin: string[] = []
+  const seenLatin = new Set<string>()
+  for (const name of rawLatin) {
+    const lower = name.toLowerCase()
+    if (!seenLatin.has(lower)) {
+      seenLatin.add(lower)
+      uniqueLatin.push(name)
+    }
+  }
+
+  const latinEntities = uniqueLatin.filter(
+    (name) =>
+      !uniqueLatin.some(
+        (other) =>
+          other.toLowerCase() !== name.toLowerCase() &&
+          other.toLowerCase().includes(name.toLowerCase())
+      )
+  )
 
   if (latinEntities.length > 0) {
     const intent =

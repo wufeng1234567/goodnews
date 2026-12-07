@@ -5,9 +5,67 @@ import type {
   DiagnosisPoint,
   DiagnosisTag
 } from '@goodnews/contracts'
+import type { LlmClient } from '../../llm/client.js'
 import type { DomainRun } from '../domains.js'
+import { extractJson } from '../parser.js'
 import { buildNextSteps, buildNotFound, buildUnderstanding } from '../points.js'
 import type { Stage } from './types.js'
+
+const SYNTHESIS_TIMEOUT_MS = 12_000
+
+const SYNTHESIS_PROMPT = `You are a factual synthesis editor. Given the user's claim/topic and retrieved source points, produce a crisp Chinese executive summary (40-85 Chinese characters) plus 2-4 deduplicated bullet keyFacts (each <= 45 Chinese characters).
+Strictly use ONLY facts explicitly stated in the provided sources. Never invent specifications, numbers, releases or conclusions. If no primary official source is present among the points, note plainly whether only media/community sources were found.
+Output strict JSON only:
+{"analysisSummary":"...","keyFacts":["...","..."]}`
+
+async function synthesizeCardBrief(
+  llm: LlmClient | undefined,
+  text: string,
+  points: DiagnosisPoint[],
+  parentSignal?: AbortSignal
+): Promise<{ analysisSummary?: string; keyFacts?: string[] }> {
+  if (!llm || !llm.hasApiKey() || points.length === 0) return {}
+
+  const listing = points
+    .slice(0, 8)
+    .map(
+      (p, i) =>
+        `[${i + 1}] (${p.sourceIdentity}) ${p.sourceName}: ${p.summary}${p.excerpt ? ` | ${p.excerpt.slice(0, 120)}` : ''}`
+    )
+    .join('\n')
+
+  try {
+    const timeout = AbortSignal.timeout(SYNTHESIS_TIMEOUT_MS)
+    const signal = parentSignal ? AbortSignal.any([parentSignal, timeout]) : timeout
+    const raw = await llm.complete(
+      [
+        { role: 'system', content: SYNTHESIS_PROMPT },
+        { role: 'user', content: `Topic:\n${text.slice(0, 400)}\n\nSources:\n${listing}` }
+      ],
+      signal
+    )
+    const parsed = extractJson(raw) as { analysisSummary?: unknown; keyFacts?: unknown } | null
+    if (!parsed || typeof parsed !== 'object') return {}
+
+    const analysisSummary =
+      typeof parsed.analysisSummary === 'string' && parsed.analysisSummary.trim()
+        ? parsed.analysisSummary.trim().slice(0, 200)
+        : undefined
+    const keyFacts = Array.isArray(parsed.keyFacts)
+      ? parsed.keyFacts
+          .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+          .map((item) => item.trim().slice(0, 100))
+          .slice(0, 4)
+      : undefined
+
+    return {
+      ...(analysisSummary ? { analysisSummary } : {}),
+      ...(keyFacts && keyFacts.length > 0 ? { keyFacts } : {})
+    }
+  } catch {
+    return {}
+  }
+}
 
 export function buildTags(
   text: string,
@@ -87,7 +145,7 @@ export function buildHeadline(
 /** 阶段 7：生成标签、理解句、未找到说明与待核实线索，组装并返回分析卡。 */
 export const assembleStage: Stage = {
   name: 'assemble',
-  async run(ctx) {
+  async run(ctx, deps) {
     const { parsed, profile, runs, points, contradictions, evidence } = ctx
 
     if (!parsed || !profile || !runs || !points || !contradictions || !evidence) {
@@ -159,6 +217,16 @@ export const assembleStage: Stage = {
       message: '默认不采集评论；如后续接入，仅做 50–200 条轻量抽样'
     })
 
+    if (annotatedPoints.length > 0 && deps?.llm?.hasApiKey()) {
+      ctx.progress?.('正在归纳核心事实与结论')
+    }
+    const synthesis = await synthesizeCardBrief(
+      deps?.llm,
+      ctx.cleanText || ctx.text,
+      annotatedPoints,
+      ctx.signal
+    )
+
     const card: DiagnosisCard = {
       id: randomUUID(),
       inputText: ctx.text,
@@ -172,6 +240,8 @@ export const assembleStage: Stage = {
         supplementary.length,
         previousEvidence.length
       ),
+      ...(synthesis.analysisSummary ? { analysisSummary: synthesis.analysisSummary } : {}),
+      ...(synthesis.keyFacts ? { keyFacts: synthesis.keyFacts } : {}),
       tags,
       entities: parsed.entities,
       claims: parsed.claims,

@@ -1,4 +1,5 @@
 import type { FeedItem, SourceKind } from './types.js'
+import { weiboSearchUrl } from './weibo.js'
 
 export type SeedSource = {
   id: string
@@ -65,7 +66,7 @@ type WeiboHotPayload = {
   }
 }
 
-/** 微博热搜接口只给词条，站内搜索需要登录，链接改用百度搜索。 */
+/** 微博热搜接口只给词条，链接落到微博移动版站内搜索（免登录可看）。 */
 export function parseWeiboHot(payload: unknown, limit = 30): FeedItem[] {
   const realtime = (payload as WeiboHotPayload)?.data?.realtime ?? []
   const items: FeedItem[] = []
@@ -80,9 +81,8 @@ export function parseWeiboHot(payload: unknown, limit = 30): FeedItem[] {
 
     items.push({
       title,
-      // 微博站内搜索需要登录，改用百度搜索，保证点开就能看到内容
-      url: `https://www.baidu.com/s?wd=${encodeURIComponent(title)}`,
-      content: [summary, '微博热搜词条，微博站内查看需登录；此处链接为百度搜索结果']
+      url: weiboSearchUrl(title),
+      content: [summary, '微博热搜词条 · 微博站内搜索结果']
         .filter(Boolean)
         .join(' · '),
       author: null,

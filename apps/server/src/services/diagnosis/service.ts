@@ -13,7 +13,8 @@ export class DiagnosisService {
   constructor(
     private readonly repo: DiagnosisRepository,
     private readonly llm: LlmClient,
-    private readonly modelConfig: ModelConfigService
+    private readonly modelConfig: ModelConfigService,
+    private readonly dataDir?: string
   ) {}
 
   async diagnose(
@@ -21,7 +22,12 @@ export class DiagnosisService {
     options?: PipelineOptions
   ): Promise<DiagnosisCard> {
     return runDiagnosisPipeline(
-      { repo: this.repo, llm: this.llm, modelConfig: this.modelConfig },
+      {
+        repo: this.repo,
+        llm: this.llm,
+        modelConfig: this.modelConfig,
+        dataDir: this.dataDir
+      },
       input,
       options
     )

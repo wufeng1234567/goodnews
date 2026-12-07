@@ -1,6 +1,8 @@
 import { fetch } from 'undici'
 import { collectorError, asRecord, asArray, asString } from '../../collectors/base.js'
 import type { Db } from '../../infra/db/connection.js'
+import { proxyFetch } from '../../infra/net/proxy.js'
+import { parseFeed } from '../ingest/rss.js'
 import { randomUUID } from 'node:crypto'
 
 const UA =
@@ -146,6 +148,42 @@ async function fetchBilibili(signal: AbortSignal): Promise<HotItem[]> {
   return parseBilibiliItems(body)
 }
 
+const DOMESTIC_TECH_RSS_SOURCES = [
+  { name: 'IT之家', provider: 'ithome-rss', url: 'https://www.ithome.com/rss/', maxItems: 30 },
+  { name: '36氪', provider: '36kr-rss', url: 'https://36kr.com/feed', maxItems: 25 },
+  { name: '少数派', provider: 'sspai-rss', url: 'https://sspai.com/feed', maxItems: 20 }
+] as const
+
+async function fetchDomesticTechRss(
+  cfg: (typeof DOMESTIC_TECH_RSS_SOURCES)[number],
+  signal: AbortSignal
+): Promise<HotItem[]> {
+  const response = await proxyFetch(
+    cfg.url,
+    {
+      headers: {
+        'user-agent': UA,
+        accept: 'application/rss+xml, application/atom+xml, application/xml, text/xml'
+      },
+      signal: AbortSignal.any([signal, AbortSignal.timeout(SOURCE_TIMEOUT_MS)])
+    },
+    { mode: 'auto' }
+  )
+  if (!response.ok) throw new Error(`${cfg.name} HTTP ${response.status}`)
+  const entries = parseFeed(await response.text(), cfg.maxItems)
+  return entries
+    .filter((entry) => Boolean(entry.title && entry.url))
+    .map((entry) => ({
+      title: entry.title,
+      summary: entry.content === entry.title ? '' : entry.content.slice(0, 260),
+      source: cfg.name,
+      url: entry.url,
+      publishedAt: entry.publishedAt,
+      provider: cfg.provider,
+      sourceLinkResolved: true
+    }))
+}
+
 /** 各源按顺序交替，避免第一个源占满全部名额。 */
 export function interleave(lists: HotItem[][]): HotItem[] {
   const result: HotItem[] = []
@@ -262,7 +300,13 @@ export class HotService {
     const warnings: string[] = []
     const errors: string[] = []
 
-    const sources = [
+    const sources: Array<{ name: string; load: () => Promise<HotItem[]> }> = [
+      ...(process.env.NODE_ENV !== 'test'
+        ? DOMESTIC_TECH_RSS_SOURCES.map((cfg) => ({
+            name: cfg.name,
+            load: () => fetchDomesticTechRss(cfg, AbortSignal.timeout(SOURCE_TIMEOUT_MS + 2_000))
+          }))
+        : []),
       {
         name: '今日头条热榜',
         load: () => fetchToutiao(AbortSignal.timeout(SOURCE_TIMEOUT_MS + 2_000))

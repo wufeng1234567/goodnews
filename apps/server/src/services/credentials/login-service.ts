@@ -1,14 +1,26 @@
 import { randomUUID } from 'node:crypto'
-import { join } from 'node:path'
+import { resolve } from 'node:path'
 import type { BrowserContext, Page, chromium as PlaywrightChromium } from 'playwright-core'
 import type { PlatformCredentialService, PlatformName } from './platform-credentials.js'
+import type { XAccountService } from './x-accounts.js'
+import { runXBrowserLogin, type HumanInterventionReason } from './x-login.js'
 
-export type LoginStatus = 'pending' | 'success' | 'failed' | 'cancelled' | 'timeout'
+export type { HumanInterventionReason }
+
+export type LoginStatus =
+  | 'pending'
+  | 'needs_human'
+  | 'success'
+  | 'failed'
+  | 'cancelled'
+  | 'timeout'
 
 export type LoginView = {
   loginId: string
   platform: PlatformName
+  accountId?: string
   status: LoginStatus
+  humanReason?: HumanInterventionReason
   message: string
   createdAt: number
 }
@@ -27,18 +39,23 @@ type LoginTask = LoginView & {
   page?: Page
   xhsBaseline?: string
   xhsCheckedSession?: string
+  abortController?: AbortController
+  wakeWaiter?: () => void
+  onPollCompleted?: () => void
 }
 
 const LOGIN_URLS: Record<PlatformName, string> = {
   bilibili: 'https://passport.bilibili.com/login',
   douyin: 'https://www.douyin.com/',
-  xiaohongshu: 'https://www.xiaohongshu.com/login'
+  xiaohongshu: 'https://www.xiaohongshu.com/login',
+  x: 'https://x.com/i/flow/login'
 }
 
 const COOKIE_URLS: Record<PlatformName, string> = {
   bilibili: 'https://www.bilibili.com',
   douyin: 'https://www.douyin.com',
-  xiaohongshu: 'https://www.xiaohongshu.com'
+  xiaohongshu: 'https://www.xiaohongshu.com',
+  x: 'https://x.com'
 }
 
 const XHS_HOME = 'https://www.xiaohongshu.com/explore'
@@ -64,12 +81,29 @@ export class PlatformLoginService {
 
   constructor(
     private readonly credentials: PlatformCredentialService,
-    private readonly dataDir: string
+    private readonly dataDir: string,
+    private readonly xAccounts?: XAccountService
   ) {}
 
-  start(platform: PlatformName): LoginView {
+  start(platform: PlatformName, options?: { accountId?: string }): LoginView {
+    let targetAccountId: string | undefined
+    if (platform === 'x') {
+      const requested = options?.accountId?.trim()
+      if (requested) {
+        targetAccountId = requested
+      } else if (this.xAccounts) {
+        const existingDefault = this.xAccounts.resolveDefaultAccountId()
+        targetAccountId = existingDefault ?? this.xAccounts.create({ label: '默认账号', role: 'main', isDefault: true }).id
+      } else {
+        targetAccountId = 'default'
+      }
+    }
+
     const running = [...this.tasks.values()].find(
-      (task) => task.platform === platform && task.status === 'pending'
+      (task) =>
+        task.platform === platform &&
+        (platform !== 'x' || task.accountId === targetAccountId) &&
+        (task.status === 'pending' || task.status === 'needs_human')
     )
     if (running) return this.view(running)
 
@@ -79,15 +113,23 @@ export class PlatformLoginService {
     const task: LoginTask = {
       loginId: id,
       platform,
+      ...(targetAccountId ? { accountId: targetAccountId } : {}),
       status: 'pending',
       message:
         platform === 'xiaohongshu'
           ? '请在弹出的浏览器中登录；只有确认账号登录成功才会保存，游客会话不会保存'
-          : '请在弹出的浏览器中完成登录，成功后自动保存登录态',
-      createdAt: Date.now()
+          : platform === 'x'
+            ? '正在连接 Chrome 并尝试登录 X，如遇人机校验将提示人工接管…'
+            : '请在弹出的浏览器中完成登录，成功后自动保存登录态',
+      createdAt: Date.now(),
+      abortController: new AbortController()
     }
     this.tasks.set(id, task)
-    void this.run(task)
+    if (platform === 'x') {
+      void this.runX(task)
+    } else {
+      void this.run(task)
+    }
     return this.view(task)
   }
 
@@ -96,11 +138,52 @@ export class PlatformLoginService {
     return task ? this.view(task) : null
   }
 
+  /** 查询指定平台（及可选 X 账号）是否正处于打开浏览器登录窗口中。 */
+  hasActiveTask(platform: PlatformName, accountId?: string): boolean {
+    return this.getActiveTask(platform, accountId) !== null
+  }
+
+  /** 获取指定平台（及可选 X 账号）正在进行的登录任务视图，供前端同步进度与人工接管状态。 */
+  getActiveTask(platform: PlatformName, accountId?: string): LoginView | null {
+    const found = [...this.tasks.values()].find(
+      (task) =>
+        task.platform === platform &&
+        (!accountId || task.accountId === accountId) &&
+        (task.status === 'pending' || task.status === 'needs_human')
+    )
+    return found ? this.view(found) : null
+  }
+
+  /** 触发立即复检 X 登录态（供用户完成人机验证后点击“我已完成验证”调用）。 */
+  async resume(loginId: string): Promise<LoginView | null> {
+    const task = this.tasks.get(loginId)
+    if (!task) return null
+    if (task.status !== 'pending' && task.status !== 'needs_human') {
+      return this.view(task)
+    }
+
+    if (task.wakeWaiter) {
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, 2_500)
+        task.onPollCompleted = () => {
+          clearTimeout(timer)
+          resolve()
+        }
+        task.wakeWaiter?.()
+      })
+      task.onPollCompleted = undefined
+    }
+    return this.view(task)
+  }
+
   cancel(loginId: string): boolean {
     const task = this.tasks.get(loginId)
-    if (!task || task.status !== 'pending') return false
+    if (!task || (task.status !== 'pending' && task.status !== 'needs_human')) return false
     task.status = 'cancelled'
     task.message = '已取消登录'
+    task.abortController?.abort()
+    task.wakeWaiter?.()
+    task.onPollCompleted?.()
     void task.context?.close().catch(() => undefined)
     return true
   }
@@ -108,7 +191,13 @@ export class PlatformLoginService {
   private prune(): void {
     const cutoff = Date.now() - 30 * 60_000
     for (const [id, task] of this.tasks) {
-      if (task.status !== 'pending' && task.createdAt < cutoff) this.tasks.delete(id)
+      if (
+        task.status !== 'pending' &&
+        task.status !== 'needs_human' &&
+        task.createdAt < cutoff
+      ) {
+        this.tasks.delete(id)
+      }
     }
   }
 
@@ -116,10 +205,68 @@ export class PlatformLoginService {
     return {
       loginId: task.loginId,
       platform: task.platform,
+      ...(task.accountId ? { accountId: task.accountId } : {}),
       status: task.status,
+      ...(task.humanReason ? { humanReason: task.humanReason } : {}),
       message: task.message,
       createdAt: task.createdAt
     }
+  }
+
+  private async runX(task: LoginTask): Promise<void> {
+    const signal = task.abortController?.signal ?? new AbortController().signal
+    const accountId = task.accountId ?? 'default'
+    await runXBrowserLogin({
+      dataDir: this.dataDir,
+      credentials: this.credentials,
+      accountId,
+      ...(this.xAccounts ? { resolveAutoAuth: () => this.xAccounts!.resolveAutoAuth(accountId) } : {}),
+      task,
+      signal,
+      waitForResumeTick: async (ms) => {
+        task.onPollCompleted?.()
+        await new Promise<void>((resolve) => {
+          let settled = false
+          const finish = () => {
+            if (settled) return
+            settled = true
+            clearTimeout(timer)
+            signal.removeEventListener('abort', finish)
+            if (task.wakeWaiter === finish) task.wakeWaiter = undefined
+            resolve()
+          }
+          const timer = setTimeout(finish, ms)
+          task.wakeWaiter = finish
+          signal.addEventListener('abort', finish, { once: true })
+        })
+      },
+      onConfirmed: (cookie, identity) => {
+        if (task.status === 'cancelled') return
+        if (this.xAccounts && this.xAccounts.get(accountId)) {
+          this.xAccounts.saveCookie(accountId, cookie, identity)
+        } else {
+          this.credentials.save('x', { cookie })
+          this.xAccounts?.syncFromLegacyX()
+        }
+        task.status = 'success'
+        task.humanReason = undefined
+        const handleNote = identity?.handle ? `（@${identity.handle}）` : ''
+        task.message = `X 登录成功${handleNote}，Cookie 已加密保存`
+        task.onPollCompleted?.()
+      },
+      onTimeout: (message) => {
+        if (task.status === 'cancelled') return
+        task.status = 'timeout'
+        task.message = message
+        task.onPollCompleted?.()
+      },
+      onFailed: (message) => {
+        if (task.status === 'cancelled') return
+        task.status = 'failed'
+        task.message = message
+        task.onPollCompleted?.()
+      }
+    })
   }
 
   private async run(task: LoginTask): Promise<void> {
@@ -168,7 +315,7 @@ export class PlatformLoginService {
     chromium: typeof PlaywrightChromium,
     platform: PlatformName
   ): Promise<BrowserContext> {
-    const userDataDir = join(this.dataDir, 'browser-profiles', platform)
+    const userDataDir = resolve(this.dataDir, 'browser-profiles', platform)
     const channels = ['chrome', 'msedge'] as const
     let lastError: unknown = null
 
@@ -177,7 +324,13 @@ export class PlatformLoginService {
         return await chromium.launchPersistentContext(userDataDir, {
           headless: false,
           channel,
-          viewport: { width: 1280, height: 860 }
+          viewport: { width: 1280, height: 860 },
+          args: [
+            '--profile-directory=Default',
+            '--disable-features=ProfilePickerOnStartup',
+            '--no-first-run',
+            '--no-default-browser-check'
+          ]
         })
       } catch (error) {
         lastError = error
@@ -213,6 +366,10 @@ export class PlatformLoginService {
       if (session && session.length > 10) {
         return { confirmed: true, cookie: cookieHeader(cookies) }
       }
+      return { confirmed: false }
+    }
+
+    if (task.platform === 'x') {
       return { confirmed: false }
     }
 

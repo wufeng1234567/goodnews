@@ -44,6 +44,10 @@ export type StageResult = {
 export type DiagnosisContext = {
   raw: CreateDiagnosisRequest
   text: string
+  /** 剥离采集元信息与裸链接后的正文，供实体抽取与检索规划使用。 */
+  cleanText?: string
+  /** 输入原文中提取出的参考链接（例如外网热点原链接），在读取阶段顺便抓取正文。 */
+  referenceUrls?: string[]
   imageUrls: string[]
   now: Date
   createdAt: string
@@ -79,12 +83,15 @@ export type DiagnosisContext = {
   progress?: (message: string) => void
   /** 每位专家审查完成时回调，用于流式展示。 */
   onReview?: (review: DiagnosisReview) => void
+  /** 外部取消信号（如 SSE 客户端断开或点击停止）。 */
+  signal?: AbortSignal
 }
 
 export type StageDeps = {
   llm: LlmClient
   modelConfig: ModelConfigService
   repo: DiagnosisRepository
+  dataDir?: string
 }
 
 export type PipelineDeps = StageDeps & {

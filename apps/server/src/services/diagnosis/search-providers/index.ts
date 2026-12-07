@@ -1,19 +1,16 @@
 import type { ResolvedModelConfig } from '../../model-config/service.js'
 import { deepseekToolsProvider } from './deepseek-tools.js'
 import { htmlEnginesProvider } from './html-engines.js'
+import { llmWebSearchProvider } from './llm-web-search.js'
 import { manualLinksProvider } from './manual-links.js'
-import type {
-  ProviderAvailability,
-  SearchHit,
-  SearchProvider,
-  SearchProviderId
-} from './types.js'
+import type { ProviderAvailability, SearchHit, SearchProvider, SearchProviderId } from './types.js'
 
 /** 命中缓存保留 1 小时；同一 query 在分析会话内通常会被重复检索。 */
 export const SEARCH_CACHE_TTL_MS = 60 * 60 * 1000
 
 export const SEARCH_PROVIDERS: SearchProvider[] = [
   deepseekToolsProvider,
+  llmWebSearchProvider,
   htmlEnginesProvider,
   manualLinksProvider
 ]
@@ -64,8 +61,8 @@ function cacheKey(provider: SearchProviderId, query: string): string {
 }
 
 /**
- * provider 链：官方 search → HTML 引擎 → 人工链接。
- * 主路径抛错时会降级到 HTML 引擎，降级结果不写入主路径的缓存键。
+ * provider 链：官方 search → 网关内置联网搜索 → HTML 引擎 → 人工链接。
+ * 主路径抛错或返回空命中时会降级到 HTML 引擎，降级结果不写入主路径的缓存键。
  */
 export async function searchWithChain(options: ChainOptions): Promise<ChainResult> {
   const now = options.now ?? new Date()
@@ -84,6 +81,7 @@ export async function searchWithChain(options: ChainOptions): Promise<ChainResul
   }
 
   let hits: SearchHit[] = []
+  let primaryFailed = false
   try {
     hits = await provider.search(options.query, {
       limit: options.limit,
@@ -92,22 +90,25 @@ export async function searchWithChain(options: ChainOptions): Promise<ChainResul
     })
   } catch (error) {
     if (options.signal.aborted) throw error
+    primaryFailed = true
+  }
 
-    // 主路径失败降级到 HTML 引擎；HTML 也失败时落到人工链接终点。
-    if (provider.id === 'deepseek-tools') {
-      try {
-        hits = await htmlEnginesProvider.search(options.query, {
-          limit: options.limit,
-          signal: options.signal,
-          config: options.config
-        })
-        provider = htmlEnginesProvider
-      } catch {
-        return { provider: 'manual-links', hits: [], cached: false }
-      }
-    } else {
+  const canFallbackToHtml = provider.id === 'deepseek-tools' || provider.id === 'llm-web-search'
+
+  // 官方/网关搜索失败或无结果时降级到 HTML 引擎；HTML 也失败时落到人工链接终点。
+  if ((primaryFailed || hits.length === 0) && canFallbackToHtml && !options.signal.aborted) {
+    try {
+      hits = await htmlEnginesProvider.search(options.query, {
+        limit: options.limit,
+        signal: options.signal,
+        config: options.config
+      })
+      provider = htmlEnginesProvider
+    } catch {
       return { provider: 'manual-links', hits: [], cached: false }
     }
+  } else if (primaryFailed) {
+    return { provider: 'manual-links', hits: [], cached: false }
   }
 
   if (hits.length > 0 && options.cache) {

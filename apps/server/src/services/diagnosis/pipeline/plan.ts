@@ -2,7 +2,7 @@ import type { DiagnosisDetector, DiagnosisEntityProfile } from '@goodnews/contra
 import type { LlmClient } from '../../llm/client.js'
 import { getPrompt } from '../../llm/prompts/index.js'
 import { extractJson, fallbackParse, parseInput } from '../parser.js'
-import { inferEntityProfile } from '../profile.js'
+import { detectTimeHint, inferEntityProfile } from '../profile.js'
 import type { PlannedQuery, SearchChannel } from '../search-providers/types.js'
 import { withTimeout } from './timeout.js'
 import type { Stage } from './types.js'
@@ -187,23 +187,23 @@ export const planStage: Stage = {
   async run(ctx, deps) {
     const started = Date.now()
     const hasKey = deps.llm.hasApiKey()
+    const analysisText = ctx.cleanText?.trim() || ctx.text
 
-    let parsed = fallbackParse(ctx.text)
+    let parsed = fallbackParse(analysisText)
     let status: DiagnosisDetector['status'] = hasKey ? 'ok' : 'degraded'
     let message: string | null = hasKey ? null : '模型未配置，已使用规则抽取'
 
     let queries: PlannedQuery[] = []
 
     if (hasKey) {
-
       const [parseSettled, querySettled] = await Promise.allSettled([
         withTimeout(
-          (signal) => parseInput(deps.llm, ctx.text, signal),
+          (signal) => parseInput(deps.llm, analysisText, signal),
           PARSE_TIMEOUT_MS,
           '输入解析'
         ),
         withTimeout(
-          (signal) => planQueries(deps.llm, ctx.text, signal),
+          (signal) => planQueries(deps.llm, analysisText, signal),
           QUERY_PLAN_TIMEOUT_MS,
           '检索式生成'
         )
@@ -231,7 +231,10 @@ export const planStage: Stage = {
       message
     })
 
-    const profile = inferEntityProfile(ctx.text, parsed.entities)
+    const profile = inferEntityProfile(analysisText, parsed.entities)
+    if (!profile.timeHint) {
+      profile.timeHint = detectTimeHint(ctx.text)
+    }
 
     ctx.parsed = parsed
     ctx.profile = profile

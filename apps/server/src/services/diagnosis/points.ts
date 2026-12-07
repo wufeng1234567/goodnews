@@ -15,7 +15,12 @@ import type { DomainHit, DomainRun } from './domains.js'
 
 const IDENTITY_BY_DOMAIN: Record<string, DiagnosisSourceIdentity> = {
   gov_cn: 'primary',
+  health_official: 'primary',
+  edu_official: 'primary',
+  tech_official: 'primary',
+  academic: 'primary',
   bing_zh: 'media',
+  en_web: 'media',
   reuters: 'wire',
   ap: 'wire',
   bbc: 'media',
@@ -23,16 +28,70 @@ const IDENTITY_BY_DOMAIN: Record<string, DiagnosisSourceIdentity> = {
   fact_check: 'fact_check'
 }
 
-const DOMAIN_RANK: Record<string, number> = {
-  gov_cn: 0,
-  fact_check: 1,
-  reuters: 2,
-  ap: 2,
-  bbc: 3,
-  bing_zh: 4,
-  youtube: 5
+const IDENTITY_RANK: Record<DiagnosisSourceIdentity, number> = {
+  primary: 0,
+  official_response: 1,
+  fact_check: 2,
+  wire: 3,
+  media: 4,
+  personal: 5
 }
 
+const PRIMARY_HOSTS = [
+  'gov.cn',
+  'gov',
+  'who.int',
+  'un.org',
+  'europa.eu',
+  'github.com',
+  'huggingface.co',
+  'arxiv.org',
+  'openreview.net',
+  'nature.com',
+  'science.org',
+  'thelancet.com',
+  'nejm.org',
+  'pubmed.ncbi.nlm.nih.gov',
+  'openai.com',
+  'anthropic.com',
+  'deepmind.google',
+  'blog.google',
+  'ai.meta.com',
+  'minimaxi.com',
+  'minimax.io',
+  'deepseek.com',
+  'qwenlm.github.io',
+  'mistral.ai',
+  'x.ai',
+  'nvidia.com',
+  'apple.com',
+  'microsoft.com'
+]
+
+const WIRE_HOSTS = [
+  'reuters.com',
+  'apnews.com',
+  'afp.com',
+  'bloomberg.com',
+  'xinhuanet.com',
+  'people.com.cn'
+]
+
+const FACT_CHECK_HOSTS = ['politifact.com', 'snopes.com', 'factcheck.org', 'fullfact.org']
+
+const PERSONAL_HOSTS = [
+  'github.io',
+  'medium.com',
+  'substack.com',
+  'news.ycombinator.com',
+  'reddit.com',
+  'x.com',
+  'twitter.com',
+  'youtube.com',
+  'zhihu.com',
+  'csdn.net',
+  'jianshu.com'
+]
 
 const INTENT_HINTS: Record<string, string> = {
   statement: '原话 视频 文字稿',
@@ -41,15 +100,19 @@ const INTENT_HINTS: Record<string, string> = {
   price: '官网 价格'
 }
 
-function identityOf(hit: DomainHit): DiagnosisSourceIdentity {
-  if (hit.domain === 'gov_cn') {
-    try {
-      const host = new URL(hit.url).hostname
-      if (host === 'gov.cn' || host.endsWith('.gov.cn')) return 'primary'
-    } catch {
-      // 无法解析时按媒体处理
-    }
-    return 'media'
+function hostMatches(hostname: string, rule: string): boolean {
+  return hostname === rule || hostname.endsWith(`.${rule}`)
+}
+
+export function identityOf(hit: Pick<DomainHit, 'domain' | 'url'>): DiagnosisSourceIdentity {
+  try {
+    const host = new URL(hit.url).hostname.toLowerCase().replace(/^www\./, '')
+    if (PRIMARY_HOSTS.some((rule) => hostMatches(host, rule))) return 'primary'
+    if (FACT_CHECK_HOSTS.some((rule) => hostMatches(host, rule))) return 'fact_check'
+    if (WIRE_HOSTS.some((rule) => hostMatches(host, rule))) return 'wire'
+    if (PERSONAL_HOSTS.some((rule) => hostMatches(host, rule))) return 'personal'
+  } catch {
+    // 无法解析 URL 时回退域映射
   }
   return IDENTITY_BY_DOMAIN[hit.domain] ?? 'media'
 }
@@ -57,11 +120,13 @@ function identityOf(hit: DomainHit): DiagnosisSourceIdentity {
 function inferRelation(hit: DomainHit): DiagnosisEvidenceRelation {
   const text = `${hit.title} ${hit.snippet}`
   if (/否认|不支持|拒绝|辟谣|不实|错误|没有说过/.test(text)) return 'refutes'
-  if (/确认|支持|宣布|证实|表示|声明/.test(text)) return 'supports'
+  if (/确认|支持|宣布|证实|表示|声明|发布|开源|released|announces/i.test(text)) return 'supports'
   return 'context'
 }
 
-function parseSummaryArray(raw: string): Array<{ summary: string; relation: DiagnosisEvidenceRelation }> | null {
+function parseSummaryArray(
+  raw: string
+): Array<{ summary: string; relation: DiagnosisEvidenceRelation }> | null {
   const fenced = raw.match(/```(?:json)?\s*([\s\S]*?)```/i)?.[1]
   const candidate = fenced ?? raw
   const start = candidate.indexOf('[')
@@ -98,7 +163,7 @@ async function summarizeWithLlm(
   const listing = hits
     .map(
       (hit, index) =>
-        `${index + 1}. ${hit.sourceName} - ${hit.title} -- ${hit.snippet.slice(0, 120)}`
+        `${index + 1}. ${hit.sourceName} - ${hit.title} -- ${hit.snippet.slice(0, 180)}`
     )
     .join('\n')
 
@@ -137,7 +202,7 @@ export async function buildPoints(
   signal: AbortSignal
 ): Promise<{ points: DiagnosisPoint[]; contradictions: DiagnosisContradiction[] }> {
   const ordered = [...hits]
-    .sort((a, b) => (DOMAIN_RANK[a.domain] ?? 9) - (DOMAIN_RANK[b.domain] ?? 9))
+    .sort((a, b) => IDENTITY_RANK[identityOf(a)] - IDENTITY_RANK[identityOf(b)])
     .slice(0, 8)
 
   if (ordered.length === 0) return { points: [], contradictions: [] }
@@ -148,14 +213,14 @@ export async function buildPoints(
     const generated = summaries?.[index]
     return {
       id: randomUUID(),
-      summary: generated?.summary || `${hit.sourceName}：${hit.title.slice(0, 50)}`,
+      summary: generated?.summary || `${hit.sourceName}：${hit.title.slice(0, 60)}`,
       sourceIdentity: identityOf(hit),
       sourceName: hit.sourceName,
       url: hit.url,
       publishedAt: hit.publishedAt,
       relation: generated?.relation ?? inferRelation(hit),
       stance: null,
-      excerpt: hit.snippet.slice(0, 200),
+      excerpt: hit.snippet.slice(0, 220),
       ...(hit.claimIndex === undefined ? {} : { claimIndex: hit.claimIndex })
     }
   })
@@ -173,13 +238,8 @@ export function buildUnderstanding(
     .slice(0, 4)
     .join('、')
 
-  const time = profile.timeHint
-    ? `文中提到的时间是 ${profile.timeHint}。`
-    : '你没有指定时间，我会优先查公开信息里最常见的时期。'
-
-  return subjects
-    ? `这次要核实的是：${subjects}。${time}`
-    : `这次要核实的内容没有提取到明确对象。${time}`
+  const head = subjects ? `核查对象：${subjects}` : '核查对象：未提取到明确实体'
+  return profile.timeHint ? `${head} · 时间：${profile.timeHint}` : head
 }
 
 export function buildNotFound(runs: DomainRun[], profile: DiagnosisEntityProfile): string[] {
@@ -227,6 +287,56 @@ export function buildNextSteps(
   const links: DiagnosisSearchLink[] = []
   const intent = INTENT_HINTS[profile.questionType] ?? ''
 
+  if (profile.topic === 'tech') {
+    const techQuery = profile.englishQuery || keyword
+    links.push({
+      label: 'GitHub 查仓库',
+      url: `https://github.com/search?q=${encode(keyword)}&type=repositories`
+    })
+    links.push({
+      label: 'HuggingFace 查模型',
+      url: `https://huggingface.co/models?search=${encode(keyword)}`
+    })
+    links.push({
+      label: 'arXiv 查论文',
+      url: `https://arxiv.org/search/?query=${encode(techQuery)}&searchtype=all`
+    })
+    links.push({
+      label: 'Bing 英文查官方',
+      url: `https://www.bing.com/search?q=${encode(`${techQuery} official release`)}`
+    })
+    return links.slice(0, 4)
+  }
+
+  if (profile.topic === 'health' || profile.topic === 'science') {
+    const sciQuery = profile.englishQuery || keyword
+    links.push({
+      label: 'PubMed 学术检索',
+      url: `https://pubmed.ncbi.nlm.nih.gov/?term=${encode(sciQuery)}`
+    })
+    links.push({
+      label: 'WHO 官网搜索',
+      url: `https://www.who.int/home/search?query=${encode(sciQuery)}`
+    })
+    links.push({
+      label: 'arXiv 检索',
+      url: `https://arxiv.org/search/?query=${encode(sciQuery)}&searchtype=all`
+    })
+    return links.slice(0, 4)
+  }
+
+  if (profile.topic === 'education') {
+    links.push({
+      label: '教育部官网搜索',
+      url: `https://www.bing.com/search?q=${encode(`${keyword} site:moe.gov.cn`)}`
+    })
+    links.push({
+      label: 'Bing 检索',
+      url: `https://cn.bing.com/search?q=${encode(keyword)}`
+    })
+    return links.slice(0, 4)
+  }
+
   if (profile.questionType === 'statement') {
     links.push({
       label: 'YouTube 搜索原话/视频',
@@ -249,13 +359,21 @@ export function buildNextSteps(
     })
   }
 
+  if (profile.region !== 'international') {
+    links.push({
+      label: '中国政府网站内搜索',
+      url: `https://sousuo.www.gov.cn/sousuo/search.shtml?code=17da70961a7&searchWord=${encode(keyword)}`
+    })
+  }
+  if (profile.region !== 'domestic') {
+    links.push({
+      label: '路透社搜索',
+      url: `https://www.reuters.com/site-search/?query=${encode(keyword)}`
+    })
+  }
   links.push({
-    label: '中国政府网站内搜索',
-    url: `https://sousuo.www.gov.cn/sousuo/search.shtml?code=17da70961a7&searchWord=${encode(keyword)}`
-  })
-  links.push({
-    label: 'Reuters 搜索',
-    url: `https://www.reuters.com/site-search/?query=${encode(keyword)}`
+    label: 'Bing 搜索',
+    url: `https://cn.bing.com/search?q=${encode(keyword)}`
   })
 
   return links.slice(0, 4)

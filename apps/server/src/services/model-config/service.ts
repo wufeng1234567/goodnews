@@ -1,4 +1,6 @@
 import type {
+  AvailableModelItem,
+  AvailableModelsResponse,
   ModelConfigInput,
   ModelConfigPublic,
   ModelProvider,
@@ -6,6 +8,7 @@ import type {
 } from '@goodnews/contracts'
 import type { SettingsRepository } from '../../infra/db/repositories/settings-repository.js'
 import { maskSecret, type SecretBox } from '../credentials/crypto.js'
+import { isDeepSeekWebSearchModel } from '../llm/client.js'
 
 const SETTINGS_KEY = 'model_config'
 const PROFILE_KEY = 'model_profile_active'
@@ -60,6 +63,35 @@ export type ResolvedModelConfig = {
 
 function trimBaseUrl(value: string): string {
   return value.replace(/\/+$/, '')
+}
+
+const MODEL_FLASH_RE = /flash|mini|haiku|lite/i
+const MODEL_HIGH_COST_RE = /glm-5\.4|opus|\bo1\b|\bo3\b|pro-max/i
+
+function parseModelMetadata(item: {
+  id?: string
+  input_modalities?: string[]
+  modalities?: { input?: string[] }
+}): AvailableModelItem | null {
+  const id = typeof item.id === 'string' ? item.id.trim() : ''
+  if (!id) return null
+  const vision =
+    (Array.isArray(item.input_modalities) && item.input_modalities.includes('image')) ||
+    (Array.isArray(item.modalities?.input) && item.modalities.input.includes('image'))
+  const webSearch = /deepseek/i.test(id)
+  const costTier: AvailableModelItem['costTier'] = MODEL_FLASH_RE.test(id)
+    ? 'flash'
+    : MODEL_HIGH_COST_RE.test(id)
+      ? 'high'
+      : 'standard'
+  return {
+    id,
+    label: id,
+    ...(costTier === 'flash' ? { recommended: true } : {}),
+    vision,
+    webSearch,
+    costTier
+  }
 }
 
 export class ModelConfigService {
@@ -215,13 +247,74 @@ export class ModelConfigService {
     return this.getProfiles()
   }
 
+  async listAvailableModels(overrideBaseUrl?: string): Promise<AvailableModelsResponse> {
+    const config = this.resolve()
+    const baseUrl = trimBaseUrl(overrideBaseUrl?.trim() || config.baseUrl)
+    if (!baseUrl) {
+      return { models: [], error: '未配置 Base URL' }
+    }
+    const headers: Record<string, string> = config.apiKey
+      ? { authorization: `Bearer ${config.apiKey}` }
+      : {}
+
+    try {
+      const response = await fetch(`${baseUrl}/models`, {
+        headers,
+        signal: AbortSignal.timeout(6_000)
+      })
+      if (!response.ok) {
+        return { models: [], error: `拉取模型失败：HTTP ${response.status}` }
+      }
+      const payload = (await response.json().catch(() => null)) as {
+        data?: Array<{ id?: string; input_modalities?: string[]; modalities?: { input?: string[] } }>
+      } | null
+      const parsed = (payload?.data ?? [])
+        .map(parseModelMetadata)
+        .filter((item): item is AvailableModelItem => Boolean(item))
+        .map((item) => ({
+          ...item,
+          webSearch: isDeepSeekWebSearchModel({
+            baseUrl,
+            model: item.id,
+            apiKey: config.apiKey ?? 'local'
+          })
+        }))
+
+      const tierRank = { flash: 0, standard: 1, high: 2 } as const
+      parsed.sort((a, b) => {
+        const diff = tierRank[a.costTier ?? 'standard'] - tierRank[b.costTier ?? 'standard']
+        return diff !== 0 ? diff : a.id.localeCompare(b.id)
+      })
+      return { models: parsed }
+    } catch (error) {
+      return {
+        models: [],
+        error: `网关不可达：${error instanceof Error ? error.message : '网络错误'}`
+      }
+    }
+  }
+
   async test(): Promise<ModelTestResult> {
     const config = this.resolve()
     if (!config.baseUrl) {
-      return { ok: false, text: false, tools: false, vision: false, message: '未配置 Base URL' }
+      return {
+        ok: false,
+        text: false,
+        tools: false,
+        vision: false,
+        webSearch: false,
+        message: '未配置 Base URL'
+      }
     }
     if (!config.apiKey) {
-      return { ok: false, text: false, tools: false, vision: false, message: '未配置 API Key' }
+      return {
+        ok: false,
+        text: false,
+        tools: false,
+        vision: false,
+        webSearch: false,
+        message: '未配置 API Key'
+      }
     }
 
     const headers = {
@@ -240,37 +333,116 @@ export class ModelConfigService {
           text: false,
           tools: false,
           vision: false,
+          webSearch: false,
           message: `连接失败：HTTP ${modelsResponse.status}`
         }
       }
 
-      const chatResponse = await fetch(`${config.baseUrl}/chat/completions`, {
+      const modelsPayload = (await modelsResponse.json().catch(() => null)) as {
+        data?: Array<{ id?: string; input_modalities?: string[]; modalities?: { input?: string[] } }>
+      } | null
+      const targetModel = modelsPayload?.data?.find((m) => m.id === config.model)
+      const vision = Boolean(
+        (Array.isArray(targetModel?.input_modalities) &&
+          targetModel.input_modalities.includes('image')) ||
+          (Array.isArray(targetModel?.modalities?.input) &&
+            targetModel.modalities.input.includes('image'))
+      )
+
+      const toolProbeRes = await fetch(`${config.baseUrl}/chat/completions`, {
         method: 'POST',
         headers,
         body: JSON.stringify({
           model: config.model,
           messages: [{ role: 'user', content: 'ping' }],
-          max_tokens: 1
+          max_tokens: 1,
+          tools: [
+            {
+              type: 'function',
+              function: {
+                name: 'ping_tool',
+                description: 'probe tool support',
+                parameters: { type: 'object', properties: {} }
+              }
+            }
+          ],
+          tool_choice: 'auto'
         }),
         signal: AbortSignal.timeout(15_000)
       })
 
-      if (!chatResponse.ok) {
+      let textOk = false
+      let toolsOk = false
+      if (toolProbeRes.ok) {
+        textOk = true
+        toolsOk = true
+      } else if (toolProbeRes.status === 400 || toolProbeRes.status === 422) {
+        const plainRes = await fetch(`${config.baseUrl}/chat/completions`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            model: config.model,
+            messages: [{ role: 'user', content: 'ping' }],
+            max_tokens: 1
+          }),
+          signal: AbortSignal.timeout(15_000)
+        })
+        if (!plainRes.ok) {
+          return {
+            ok: false,
+            text: false,
+            tools: false,
+            vision,
+            webSearch: false,
+            message: `模型配置可连接，但文本调用失败：HTTP ${plainRes.status}`
+          }
+        }
+        textOk = true
+      } else {
         return {
           ok: false,
           text: false,
           tools: false,
-          vision: false,
-          message: `模型配置可连接，但文本调用失败：HTTP ${chatResponse.status}`
+          vision,
+          webSearch: false,
+          message: `模型配置可连接，但文本调用失败：HTTP ${toolProbeRes.status}`
         }
       }
 
+      let webSearchOk = false
+      if (isDeepSeekWebSearchModel(config)) {
+        try {
+          const webRes = await fetch(`${config.baseUrl}/chat/completions`, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({
+              model: config.model,
+              messages: [{ role: 'user', content: 'ping' }],
+              max_tokens: 1,
+              tools: [{ type: 'web_search' }]
+            }),
+            signal: AbortSignal.timeout(10_000)
+          })
+          webSearchOk = webRes.ok
+        } catch {
+          webSearchOk = false
+        }
+      }
+
+      const summaryParts = [
+        '文本可用',
+        toolsOk ? '工具调用可用' : '工具调用不支持',
+        vision ? '视觉可用' : '纯文本',
+        webSearchOk ? '原生联网可用' : '原生联网不支持（将自动走检索链）'
+      ]
+
       return {
-        ok: true,
-        text: true,
-        tools: false,
-        vision: false,
-        message: '文本能力可用；工具调用与视觉能力未探测，首次使用时确认'
+        ok: textOk,
+        text: textOk,
+        tools: toolsOk,
+        vision,
+        webSearch: webSearchOk,
+        message: summaryParts.join(' · ')
       }
     } catch (error) {
       return {
@@ -278,6 +450,7 @@ export class ModelConfigService {
         text: false,
         tools: false,
         vision: false,
+        webSearch: false,
         message: `网络错误：${error instanceof Error ? error.message : '未知错误'}`
       }
     }

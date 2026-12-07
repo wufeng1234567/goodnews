@@ -45,7 +45,7 @@ export const DOMAINS: DomainDefinition[] = [
     key: 'gov_cn',
     label: '中国政府网/人民网/新华网',
     site: '(site:gov.cn OR site:people.com.cn OR site:xinhuanet.com)',
-    timeoutMs: 15_000,
+    timeoutMs: 24_000,
     language: 'zh',
     channel: 'official',
     topics: ['policy'],
@@ -55,7 +55,7 @@ export const DOMAINS: DomainDefinition[] = [
     key: 'health_official',
     label: '卫生健康机构',
     site: '(site:who.int OR site:nhc.gov.cn OR site:cdc.gov)',
-    timeoutMs: 15_000,
+    timeoutMs: 24_000,
     language: 'en',
     channel: 'official',
     topics: ['health'],
@@ -65,7 +65,7 @@ export const DOMAINS: DomainDefinition[] = [
     key: 'edu_official',
     label: '教育部与高校官网',
     site: '(site:moe.gov.cn OR site:edu.cn OR site:gov.cn)',
-    timeoutMs: 15_000,
+    timeoutMs: 24_000,
     language: 'zh',
     channel: 'official',
     topics: ['education'],
@@ -75,7 +75,7 @@ export const DOMAINS: DomainDefinition[] = [
     key: 'academic',
     label: '医学与学术文献',
     site: '(site:pubmed.ncbi.nlm.nih.gov OR site:nature.com OR site:thelancet.com OR site:nejm.org)',
-    timeoutMs: 15_000,
+    timeoutMs: 24_000,
     language: 'en',
     channel: 'academic',
     topics: ['health', 'science'],
@@ -85,17 +85,37 @@ export const DOMAINS: DomainDefinition[] = [
     key: 'bing_zh',
     label: 'Bing 中文',
     site: '',
-    timeoutMs: 12_000,
+    timeoutMs: 20_000,
     language: 'zh',
     channel: 'media',
     topics: ['health', 'science', 'tech', 'policy', 'finance', 'general'],
     strictSite: false
   },
   {
+    key: 'tech_official',
+    label: '官方与开源代码库',
+    site: '(site:github.com OR site:huggingface.co OR site:arxiv.org)',
+    timeoutMs: 22_000,
+    language: 'en',
+    channel: 'official',
+    topics: ['tech', 'science'],
+    strictSite: true
+  },
+  {
+    key: 'en_web',
+    label: '英文公开报道与官网',
+    site: '',
+    timeoutMs: 22_000,
+    language: 'en',
+    channel: 'general',
+    topics: ['tech'],
+    strictSite: false
+  },
+  {
     key: 'reuters',
-    label: 'Reuters',
+    label: '路透社',
     site: 'site:reuters.com',
-    timeoutMs: 12_000,
+    timeoutMs: 20_000,
     language: 'en',
     channel: 'wire',
     topics: ['policy', 'finance', 'tech', 'science', 'general'],
@@ -103,29 +123,29 @@ export const DOMAINS: DomainDefinition[] = [
   },
   {
     key: 'ap',
-    label: 'AP',
+    label: '美联社',
     site: 'site:apnews.com',
-    timeoutMs: 12_000,
+    timeoutMs: 20_000,
     language: 'en',
     channel: 'wire',
-    topics: ['policy', 'finance', 'tech', 'science', 'general'],
+    topics: ['policy', 'finance', 'science', 'general'],
     strictSite: true
   },
   {
     key: 'bbc',
-    label: 'BBC',
+    label: 'BBC 新闻',
     site: '(site:bbc.com OR site:bbc.co.uk)',
-    timeoutMs: 12_000,
+    timeoutMs: 20_000,
     language: 'en',
     channel: 'media',
-    topics: ['policy', 'finance', 'tech', 'science', 'health', 'general'],
+    topics: ['policy', 'finance', 'science', 'health', 'general'],
     strictSite: true
   },
   {
     key: 'youtube',
     label: 'YouTube',
     site: 'site:youtube.com',
-    timeoutMs: 12_000,
+    timeoutMs: 20_000,
     language: 'en',
     channel: 'social',
     topics: ['general'],
@@ -135,7 +155,7 @@ export const DOMAINS: DomainDefinition[] = [
     key: 'fact_check',
     label: '事实核查机构',
     site: '(site:politifact.com OR site:snopes.com OR site:factcheck.org)',
-    timeoutMs: 12_000,
+    timeoutMs: 20_000,
     language: 'en',
     channel: 'factcheck',
     topics: ['health', 'science', 'policy', 'education', 'general'],
@@ -156,7 +176,8 @@ export function buildQuery(
   profile: DiagnosisEntityProfile,
   zhQuery: string
 ): string {
-  const base = domain.language === 'en' ? (profile.englishQuery ?? zhQuery) : zhQuery
+  const fallbackEn = domain.key === 'en_web' ? `${zhQuery} report`.trim() : zhQuery
+  const base = domain.language === 'en' ? (profile.englishQuery ?? fallbackEn) : zhQuery
   if (!domain.strictSite || !domain.site) return base
   return `${base} ${domain.site}`.trim()
 }
