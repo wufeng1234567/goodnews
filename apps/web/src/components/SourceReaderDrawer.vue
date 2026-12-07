@@ -4,10 +4,12 @@ import {
   formatExactTime,
   safeHttpUrl,
   searchIntelMemory,
+  type AuthorHistoryPlatform,
   type IntelMemoryItem
 } from '@/api/intel'
 import ImageLightboxModal from '@/components/ImageLightboxModal.vue'
 import SourceReaderEvidence from '@/components/SourceReaderEvidence.vue'
+import SourceTracePanel from '@/components/SourceTracePanel.vue'
 import { useBookmarks } from '@/composables/useBookmarks'
 import { useItemInspector } from '@/composables/useItemInspector'
 import { useSourceReader } from '@/composables/useSourceReader'
@@ -55,7 +57,9 @@ const copiedCite = ref(false)
 const lightboxImages = ref<string[]>([])
 const lightboxIndex = ref(0)
 
-const memoryMode = ref(false)
+const drawerMode = ref<'read' | 'memory' | 'trace' | 'author'>('read')
+const traceTargetUrl = ref('')
+const panelRunKey = ref(0)
 const memoryQuery = ref('')
 const memoryLoading = ref(false)
 const memoryError = ref<string | null>(null)
@@ -82,6 +86,15 @@ const provenanceAuthor = computed(() => {
 
 const provenanceTime = computed(() => formatExactTime(result.value?.publishedAt))
 const displayTitle = computed(() => result.value?.title?.trim() || fallbackTitle.value || '')
+const activeTraceUrl = computed(() => (result.value?.url || currentUrl.value || inputUrl.value).trim())
+const authorPrefill = computed(() => {
+  const r = result.value
+  const platform: AuthorHistoryPlatform =
+    r?.kind === 'github' || r?.kind === 'v2ex' || r?.kind === 'reddit' || r?.kind === 'x'
+      ? r.kind
+      : 'x'
+  return { platform, author: (r?.author ?? '').trim().replace(/^@/, '') }
+})
 
 const metricChips = computed(() => {
   const m = result.value?.metrics
@@ -117,7 +130,7 @@ watch(isOpen, (open) => {
 })
 
 watch(loading, (isLoading) => {
-  if (isLoading) memoryMode.value = false
+  if (isLoading) drawerMode.value = 'read'
 })
 
 function openLightbox(images: string[], startIndex = 0) {
@@ -133,8 +146,39 @@ function closeLightbox() {
 function submitUrl() {
   const target = inputUrl.value.trim()
   if (!target) return
-  memoryMode.value = false
+  drawerMode.value = 'read'
   void openReader(target)
+}
+
+function openInReader(url: string, title?: string) {
+  drawerMode.value = 'read'
+  void openReader(url, title)
+}
+
+function openBranchTrace(url: string) {
+  const target = url.trim()
+  if (!target) return
+  traceTargetUrl.value = target
+  drawerMode.value = 'trace'
+  panelRunKey.value += 1
+}
+
+function toggleTraceMode() {
+  const target = activeTraceUrl.value
+  if (drawerMode.value === 'trace' && (!target || traceTargetUrl.value === target)) {
+    drawerMode.value = 'read'
+    return
+  }
+  if (target) openBranchTrace(target)
+}
+
+function toggleAuthorMode() {
+  if (drawerMode.value === 'author') {
+    drawerMode.value = 'read'
+    return
+  }
+  drawerMode.value = 'author'
+  panelRunKey.value += 1
 }
 
 function clearInputUrl() {
@@ -193,7 +237,7 @@ async function runMemorySearch() {
 }
 
 function selectMemoryItem(item: IntelMemoryItem) {
-  memoryMode.value = false
+  drawerMode.value = 'read'
   void openReader(item.url, item.title)
 }
 
@@ -273,7 +317,7 @@ onBeforeUnmount(() => {
     <header class="sr-head">
       <div class="sr-head__meta">
         <button
-          v-if="canGoBack && !memoryMode"
+          v-if="canGoBack && drawerMode === 'read'"
           type="button"
           class="sr-back-btn"
           title="返回上一条深读记录"
@@ -283,36 +327,22 @@ onBeforeUnmount(() => {
           ←
         </button>
         <span class="sr-badge">原文深读</span>
-        <span v-if="result?.platform && !memoryMode" class="sr-kind">{{ result.platform }}</span>
+        <span v-if="result?.platform && drawerMode === 'read'" class="sr-kind">{{ result.platform }}</span>
       </div>
       <div class="sr-head__ops">
-        <button
-          v-if="currentUrl && !memoryMode"
-          type="button"
-          class="sr-btn"
-          title="切换至 AI 鉴定排查社区口碑与避坑点"
-          @click="switchToInspect"
-        >
+        <button type="button" class="sr-btn sr-btn--hd" :class="{ 'is-active': drawerMode === 'trace' }" :disabled="!activeTraceUrl" title="对当前链接执行上游、评论分支与博主过往溯源" @click="toggleTraceMode">
+          溯源
+        </button>
+        <button type="button" class="sr-btn sr-btn--hd" :class="{ 'is-active': drawerMode === 'author' }" title="检索博主历史公开动态与溯源预警" @click="toggleAuthorMode">
+          查博主
+        </button>
+        <button v-if="currentUrl && drawerMode === 'read'" type="button" class="sr-btn sr-btn--hd" title="切换至 AI 鉴定排查社区口碑与避坑点" @click="switchToInspect">
           AI 鉴定
         </button>
-        <button
-          type="button"
-          class="sr-btn"
-          :class="{ 'is-active': memoryMode }"
-          title="检索本地已归档内容"
-          @click="memoryMode = !memoryMode"
-        >
+        <button type="button" class="sr-btn sr-btn--hd" :class="{ 'is-active': drawerMode === 'memory' }" title="检索本地已归档内容" @click="drawerMode = drawerMode === 'memory' ? 'read' : 'memory'">
           本地库
         </button>
-        <button
-          type="button"
-          class="sr-close"
-          aria-label="关闭深读面板"
-          title="关闭（Esc）"
-          @click="closeReader"
-        >
-          ×
-        </button>
+        <button type="button" class="sr-close" aria-label="关闭深读面板" title="关闭（Esc）" @click="closeReader">×</button>
       </div>
     </header>
 
@@ -346,7 +376,7 @@ onBeforeUnmount(() => {
       </button>
     </form>
 
-    <div v-if="memoryMode" class="sr-body">
+    <div v-if="drawerMode === 'memory'" class="sr-body">
       <form class="sr-mem-bar" @submit.prevent="void runMemorySearch()">
         <input
           v-model="memoryQuery"
@@ -387,6 +417,19 @@ onBeforeUnmount(() => {
       <p v-else class="sr-empty">
         {{ memorySearched ? '未找到匹配归档记录' : '输入关键词检索已深读归档的网页与讨论' }}
       </p>
+    </div>
+
+    <div v-else-if="drawerMode === 'trace' || drawerMode === 'author'" class="sr-body sr-body--flush">
+      <SourceTracePanel
+        :mode="drawerMode"
+        :url="traceTargetUrl || activeTraceUrl"
+        :initial-author="authorPrefill.author"
+        :initial-platform="authorPrefill.platform"
+        :auto-run-key="panelRunKey"
+        @open-url="openInReader"
+        @trace-url="openBranchTrace"
+        @preview-images="openLightbox"
+      />
     </div>
 
     <div v-else class="sr-body">
@@ -481,7 +524,8 @@ onBeforeUnmount(() => {
         <SourceReaderEvidence
           :result="result"
           :following-links="followingLinks"
-          @open-url="(u, title) => void openReader(u, title)"
+          @open-url="openInReader"
+          @trace-url="openBranchTrace"
           @follow-links="void followCurrentLinks()"
           @preview-images="openLightbox"
         />
@@ -509,7 +553,7 @@ onBeforeUnmount(() => {
 .sr-resize { position: absolute; top: 0; left: -3px; bottom: 0; width: 6px; cursor: col-resize; z-index: 3; }
 .sr-resize:hover { background: color-mix(in srgb, var(--os-primary) 24%, transparent); }
 
-.sr-head { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 12px 16px 8px; }
+.sr-head { flex: none; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 8px; padding: 11px 16px 8px; }
 .sr-head__meta { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .sr-back-btn {
   width: 24px; height: 24px; padding: 0; border: 1px solid var(--os-border); border-radius: 6px;
@@ -517,11 +561,11 @@ onBeforeUnmount(() => {
 }
 .sr-back-btn:hover { border-color: var(--os-primary); color: var(--os-primary); }
 .sr-badge {
-  padding: 2px 8px; border-radius: 6px; font-size: 11.5px; font-weight: 600;
+  padding: 2px 8px; border-radius: 6px; font-size: 11.5px; font-weight: 600; white-space: nowrap;
   background: color-mix(in srgb, var(--os-primary) 12%, transparent); color: var(--os-primary);
 }
-.sr-kind { font-size: 11.5px; color: var(--os-text-3); }
-.sr-head__ops { display: flex; align-items: center; gap: 6px; flex: none; }
+.sr-kind { font-size: 11.5px; color: var(--os-text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sr-head__ops { display: flex; align-items: center; gap: 4px; flex: none; margin-left: auto; }
 .sr-close {
   width: 28px; height: 28px; border: none; border-radius: 7px; background: transparent;
   color: var(--os-text-3); font-size: 18px; line-height: 1; cursor: pointer;
@@ -555,6 +599,7 @@ onBeforeUnmount(() => {
 .sr-btn--primary { height: 32px; border-color: transparent; background: var(--os-primary); color: #fff; font-weight: 500; }
 .sr-btn--primary:hover:not(:disabled) { background: var(--os-primary-hover); color: #fff; }
 .sr-btn--xs { height: 25px; padding: 0 9px; font-size: 11.5px; border-radius: 6px; }
+.sr-btn--hd { height: 26px; padding: 0 8px; font-size: 11.5px; border-radius: 7px; }
 .sr-btn:disabled { opacity: 0.52; cursor: not-allowed; }
 
 .sr-body {
@@ -562,6 +607,7 @@ onBeforeUnmount(() => {
   display: flex; flex-direction: column; gap: 14px;
   scrollbar-width: thin; scrollbar-color: transparent transparent;
 }
+.sr-body--flush { padding-top: 0; }
 .sr-body:hover { scrollbar-color: rgba(28, 25, 21, 0.18) transparent; }
 .sr-body::-webkit-scrollbar { width: 4px; }
 .sr-body::-webkit-scrollbar-track { background: transparent; }

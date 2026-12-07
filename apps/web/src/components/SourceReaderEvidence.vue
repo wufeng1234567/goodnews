@@ -15,6 +15,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   openUrl: [url: string, titleHint?: string]
+  traceUrl: [url: string]
   followLinks: []
   previewImages: [images: string[], index: number]
 }>()
@@ -61,6 +62,50 @@ function formatCommentAuthor(author: string | null): string {
 
 <template>
   <section class="sr-content-sec">
+    <div
+      v-if="safeHttpUrl(result.parentUrl) || safeHttpUrl(result.quotedUrl)"
+      class="sr-origin-bar"
+    >
+      <span v-if="safeHttpUrl(result.parentUrl)" class="sr-origin-chip">
+        <span class="sr-origin-label">原父帖</span>
+        <button
+          type="button"
+          class="sr-link-read"
+          title="在当前抽屉深读原父帖"
+          @click="emit('openUrl', result.parentUrl!, '原父帖')"
+        >
+          深读
+        </button>
+        <button
+          type="button"
+          class="sr-link-read sr-link-read--trace"
+          title="从原父帖展开溯源"
+          @click="emit('traceUrl', result.parentUrl!)"
+        >
+          溯源
+        </button>
+      </span>
+      <span v-if="safeHttpUrl(result.quotedUrl)" class="sr-origin-chip">
+        <span class="sr-origin-label">引用原帖</span>
+        <button
+          type="button"
+          class="sr-link-read"
+          title="在当前抽屉深读引用原帖"
+          @click="emit('openUrl', result.quotedUrl!, '引用原帖')"
+        >
+          深读
+        </button>
+        <button
+          type="button"
+          class="sr-link-read sr-link-read--trace"
+          title="从引用原帖展开溯源"
+          @click="emit('traceUrl', result.quotedUrl!)"
+        >
+          溯源
+        </button>
+      </span>
+    </div>
+
     <div v-if="result.content?.trim()" class="sr-content">{{ result.content }}</div>
     <p v-else class="sr-empty-inline">暂无独立正文</p>
 
@@ -179,6 +224,12 @@ function formatCommentAuthor(author: string | null): string {
   <section v-if="result.comments.length > 0" class="sr-comments">
     <header class="sr-comments__head">
       <span>社区回复 / Issue ({{ result.comments.length }})</span>
+      <span
+        v-if="result.collapsedLowSignalCount && result.collapsedLowSignalCount > 0"
+        class="sr-collapsed-badge"
+      >
+        已折叠 {{ result.collapsedLowSignalCount }} 条水评
+      </span>
     </header>
 
     <ul class="sr-comments__list">
@@ -188,9 +239,14 @@ function formatCommentAuthor(author: string | null): string {
             <span v-if="commentTagLabel(c)" class="sr-comment__tag" :class="`is-${c.tag}`">
               {{ commentTagLabel(c) }}
             </span>
+            <span v-if="c.stance === 'contradicts'" class="sr-stance is-contradicts">风险/反驳</span>
+            <span v-else-if="c.stance === 'supports'" class="sr-stance is-supports">实证</span>
             <span class="sr-comment__author">{{ formatCommentAuthor(c.author) }}</span>
             <span v-if="formatCommentScore(c)" class="sr-comment__score">
               {{ formatCommentScore(c) }}
+            </span>
+            <span v-if="typeof c.replyCount === 'number' && c.replyCount > 0" class="sr-comment__score">
+              {{ c.replyCount }} 回复
             </span>
             <span class="sr-comment__time">{{ formatExactTime(c.publishedAt) }}</span>
           </div>
@@ -203,6 +259,14 @@ function formatCommentAuthor(author: string | null): string {
               @click="emit('openUrl', c.url!, c.text.slice(0, 80))"
             >
               深读
+            </button>
+            <button
+              type="button"
+              class="sr-micro-btn sr-micro-btn--trace"
+              title="以该回复为起点展开溯源分支"
+              @click="emit('traceUrl', c.url!)"
+            >
+              开分支
             </button>
             <a
               :href="safeHttpUrl(c.url)"
@@ -226,6 +290,30 @@ function formatCommentAuthor(author: string | null): string {
           {{ c.text }}
         </a>
         <p v-else class="sr-comment__text">{{ c.text }}</p>
+
+        <div v-if="c.links && c.links.length > 0" class="sr-comment__links">
+          <span v-for="lnk in c.links.slice(0, 4)" :key="lnk.url" class="sr-link-chip">
+            <a
+              v-if="safeHttpUrl(lnk.url)"
+              :href="safeHttpUrl(lnk.url)"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="sr-ref-link"
+              :title="lnk.url"
+            >
+              {{ lnk.text || '关联外链' }} ↗
+            </a>
+            <button
+              v-if="safeHttpUrl(lnk.url)"
+              type="button"
+              class="sr-link-read"
+              title="在抽屉内深读该外链"
+              @click="emit('openUrl', lnk.url, lnk.text)"
+            >
+              深读
+            </button>
+          </span>
+        </div>
 
         <div v-if="c.images && c.images.length > 0" class="sr-comment__imgs">
           <button
@@ -254,6 +342,12 @@ function formatCommentAuthor(author: string | null): string {
 
 <style scoped>
 .sr-content-sec { display: flex; flex-direction: column; gap: 10px; }
+.sr-origin-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.sr-origin-chip {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 3px 7px; border-radius: 7px; background: var(--os-bg-subtle); font-size: 11px;
+}
+.sr-origin-label { font-weight: 600; color: var(--os-text-2); }
 .sr-content { white-space: pre-wrap; word-break: break-word; font-size: 13.5px; line-height: 1.66; color: var(--os-text); }
 .sr-empty-inline { margin: 0; font-size: 12.5px; color: var(--os-text-4); }
 
@@ -288,6 +382,13 @@ function formatCommentAuthor(author: string | null): string {
 .sr-link-read { height: 18px; padding: 0 5px; font-size: 10.5px; border-radius: 4px; }
 .sr-link-read:hover,
 .sr-micro-btn:hover { border-color: var(--os-primary); color: var(--os-primary); }
+.sr-link-read--trace,
+.sr-micro-btn--trace {
+  border-color: color-mix(in srgb, var(--os-primary) 35%, transparent);
+  color: var(--os-primary);
+}
+.sr-link-read--trace:hover,
+.sr-micro-btn--trace:hover { background: var(--gn-accent-soft); }
 .sr-follow-btn {
   height: 24px; padding: 0 9px; border: 1px solid var(--os-border); border-radius: 6px;
   background: var(--gn-card); color: var(--os-text-2); font-size: 11.5px; cursor: pointer; white-space: nowrap;
@@ -313,8 +414,19 @@ function formatCommentAuthor(author: string | null): string {
 }
 .sr-comments__head {
   position: sticky; top: -12px; z-index: 2; padding: 6px 0;
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
   background: var(--gn-card); font-size: 12px; font-weight: 600; color: var(--os-text-2);
 }
+.sr-collapsed-badge {
+  padding: 1px 7px; border-radius: 999px; background: var(--os-bg-subtle);
+  font-size: 10.5px; font-weight: 500; color: var(--os-text-3); font-variant-numeric: tabular-nums;
+}
+.sr-stance {
+  padding: 1px 6px; border-radius: 4px; font-size: 10.5px; font-weight: 600; white-space: nowrap;
+}
+.sr-stance.is-contradicts { background: var(--dsw-static-red-50); color: var(--os-danger); }
+.sr-stance.is-supports { background: var(--dsw-static-green-100); color: var(--os-success); }
+.sr-comment__links { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; padding-top: 2px; }
 .sr-comments__list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
 .sr-comment {
   padding: 9px 11px; border-radius: 8px; background: var(--os-bg-subtle);

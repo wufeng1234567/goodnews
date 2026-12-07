@@ -2,6 +2,17 @@ import { apiFetch } from './client'
 
 export type ReadSourceKind = 'x' | 'hackernews' | 'github' | 'v2ex' | 'telegram' | 'reddit' | 'webpage'
 
+export type TraceRelation =
+  | 'root'
+  | 'parent'
+  | 'quote'
+  | 'comment_branch'
+  | 'comment_link'
+  | 'post_link'
+  | 'author_history'
+
+export type TraceStance = 'supports' | 'contradicts' | 'context' | 'unverified'
+
 export type IntelLink = {
   text: string
   url: string
@@ -15,6 +26,9 @@ export type ReadSourceComment = {
   url?: string
   tag?: string
   images?: string[]
+  links?: IntelLink[]
+  replyCount?: number
+  stance?: TraceStance
 }
 
 export type ReadSourceMetrics = {
@@ -54,9 +68,14 @@ export type ReadSourceResult = {
   metrics: ReadSourceMetrics
   content: string | null
   images?: string[]
+  parentUrl?: string | null
+  quotedUrl?: string | null
+  collapsedLowSignalCount?: number
   comments: ReadSourceComment[]
   links: IntelLink[]
   linkedSources?: ReadLinkedSourceSummary[]
+  fetchStrategy?: string
+  fallbackReason?: string
   error?: string
 }
 
@@ -72,6 +91,166 @@ export type IntelMemoryItem = {
   publishedAt: string | null
   updatedAt: string
   hitCount: number
+}
+
+export type IntelTraceEdge = {
+  id: string
+  sessionId: string
+  rootUrl: string
+  parentUrl: string
+  childUrl: string
+  relation: TraceRelation
+  stance: TraceStance
+  author: string | null
+  childTitle: string | null
+  note: string | null
+  publishedAt: string | null
+  createdAt: string
+  updatedAt: string
+}
+
+export type AuthorHistoryPlatform = 'x' | 'github' | 'v2ex' | 'reddit'
+
+export type AuthorHistoryInput = {
+  platform?: AuthorHistoryPlatform
+  author: string
+  q?: string
+  timeRange?: '7d' | '30d' | '90d' | 'all'
+  limit?: number
+  includeReplies?: boolean
+  includeRetweets?: boolean
+  expandTopComments?: number
+}
+
+export type AuthorHistoryExpandedDetail = {
+  content: string | null
+  comments: ReadSourceComment[]
+  collapsedLowSignalCount?: number
+  images?: string[]
+  links?: IntelLink[]
+}
+
+export type AuthorHistoryItem = {
+  id: string
+  platform: AuthorHistoryPlatform
+  author: string
+  postType: 'original' | 'quote' | 'reply' | 'retweet' | 'issue' | 'repo' | 'topic' | 'post'
+  title: string
+  summary: string
+  url: string
+  publishedAt: string | null
+  metrics: ReadSourceMetrics
+  quotedText?: string | null
+  quotedUrl?: string | null
+  images?: string[]
+  links?: IntelLink[]
+  matchedKeywords?: string[]
+  expandedDetail?: AuthorHistoryExpandedDetail
+}
+
+export type AuthorHistoryResult = {
+  ok: boolean
+  platform: AuthorHistoryPlatform
+  author: string
+  authorName: string | null
+  profileUrl: string
+  totalScanned: number
+  totalMatched: number
+  timeRange: '7d' | '30d' | '90d' | 'all'
+  query: string | null
+  items: AuthorHistoryItem[]
+  priorTraceWarnings?: IntelTraceEdge[]
+  error?: string
+}
+
+export type TraceSourceInput = {
+  url: string
+  focusQuery?: string
+  maxDepth?: number
+  maxBranches?: number
+  includeParent?: boolean
+  includeCommentLinks?: boolean
+  expandCommentBranches?: number
+  includeAuthorHistory?: boolean
+  authorHistoryLimit?: number
+  saveEdges?: boolean
+}
+
+export type TraceEvidenceNode = {
+  id: string
+  parentId: string | null
+  depth: number
+  relation: TraceRelation
+  stance: TraceStance
+  stanceReason?: string
+  signalScore: number
+  ok: boolean
+  kind: ReadSourceKind
+  platform: string
+  source: string
+  url: string
+  author: string | null
+  title: string | null
+  publishedAt: string | null
+  excerpt: string | null
+  metrics?: ReadSourceMetrics
+  images?: string[]
+  links?: IntelLink[]
+  topComments?: ReadSourceComment[]
+  collapsedLowSignalCount?: number
+  error?: string
+}
+
+export type TraceKeyFinding = {
+  stance: TraceStance
+  nodeId: string
+  relation: TraceRelation
+  author: string | null
+  summary: string
+  url: string
+  publishedAt: string | null
+}
+
+export type TraceAttentionSummary = {
+  headline: string
+  riskLevel: 'low' | 'caution' | 'high' | 'unknown'
+  totalNodesVisited: number
+  keptHighSignalNodes: number
+  collapsedLowSignalComments: number
+  contradictIds: string[]
+  supportIds: string[]
+  contextIds: string[]
+  keyFindings: TraceKeyFinding[]
+}
+
+export type TraceSourceResult = {
+  ok: boolean
+  sessionId: string
+  rootUrl: string
+  focusQuery: string | null
+  budget: {
+    maxDepth: number
+    maxBranches: number
+    visitedCount: number
+  }
+  summary: TraceAttentionSummary
+  nodes: TraceEvidenceNode[]
+  edges: IntelTraceEdge[]
+  priorWarnings: IntelTraceEdge[]
+  authorProfile?: {
+    platform: AuthorHistoryPlatform
+    author: string
+    totalScanned: number
+    relevantCount: number
+  }
+  error?: string
+}
+
+export type QueryTraceEdgesParams = {
+  url?: string
+  author?: string
+  sessionId?: string
+  limit?: number
 }
 
 /** 统一格式化完整年份时间戳（YYYY-MM-DD HH:mm 或仅日期 YYYY-MM-DD；无有效时间返回“未标日期”）。 */
@@ -137,6 +316,47 @@ export function searchIntelMemory(
   if (params.limit !== undefined) query.set('limit', String(params.limit))
   return apiFetch<{ items: IntelMemoryItem[] }>(
     `/intel/memory?${query.toString()}`,
+    options?.signal ? { signal: options.signal } : undefined
+  )
+}
+
+/** 检索指定平台博主的历史公开动态与过往溯源预警。 */
+export function fetchAuthorHistory(
+  input: AuthorHistoryInput,
+  options?: { signal?: AbortSignal }
+): Promise<AuthorHistoryResult> {
+  return apiFetch<AuthorHistoryResult>('/intel/author-history', {
+    method: 'POST',
+    body: JSON.stringify(input),
+    ...(options?.signal ? { signal: options.signal } : {})
+  })
+}
+
+/** 对目标链接执行多层溯源核验（上游父帖、引用、评论分支与博主过往）。 */
+export function traceSource(
+  input: TraceSourceInput,
+  options?: { signal?: AbortSignal }
+): Promise<TraceSourceResult> {
+  return apiFetch<TraceSourceResult>('/intel/trace', {
+    method: 'POST',
+    body: JSON.stringify(input),
+    ...(options?.signal ? { signal: options.signal } : {})
+  })
+}
+
+/** 查询已持久化的溯源关系边（支持按链接、作者或会话筛选）。 */
+export function queryTraceEdges(
+  params: QueryTraceEdgesParams,
+  options?: { signal?: AbortSignal }
+): Promise<{ items: IntelTraceEdge[] }> {
+  const query = new URLSearchParams()
+  if (params.url?.trim()) query.set('url', params.url.trim())
+  if (params.author?.trim()) query.set('author', params.author.trim())
+  if (params.sessionId?.trim()) query.set('sessionId', params.sessionId.trim())
+  if (params.limit !== undefined) query.set('limit', String(params.limit))
+  const qs = query.toString()
+  return apiFetch<{ items: IntelTraceEdge[] }>(
+    qs ? `/intel/trace-edges?${qs}` : '/intel/trace-edges',
     options?.signal ? { signal: options.signal } : undefined
   )
 }
