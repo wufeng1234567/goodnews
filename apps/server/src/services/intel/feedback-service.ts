@@ -12,6 +12,7 @@ import type { XAccountService } from '../credentials/x-accounts.js'
 import type { XBloggerService } from '../x-bloggers/service.js'
 import type { XSearchApiConfigService } from '../x-public/search-api-config.js'
 import { IntelMemoryStore } from './memory-store.js'
+import { IntelTraceStore } from './trace-store.js'
 
 type FeedbackRow = {
   id: string
@@ -60,6 +61,7 @@ function toFeedbackEntry(row: FeedbackRow): IntelFeedbackEntry {
 /** 情报系统自我迭代遥测与诊断服务：聚合健康指标、检索召回质量及外接 Agent 的改进建议。 */
 export class IntelFeedbackService {
   readonly memoryStore: IntelMemoryStore
+  readonly traceStore: IntelTraceStore
 
   constructor(
     private readonly db: Db,
@@ -68,6 +70,11 @@ export class IntelFeedbackService {
     private readonly xAccounts: XAccountService
   ) {
     this.memoryStore = new IntelMemoryStore(this.db)
+    this.traceStore = new IntelTraceStore(this.db)
+  }
+
+  getDb(): Db {
+    return this.db
   }
 
   create(input: CreateIntelFeedbackInput): IntelFeedbackEntry {
@@ -324,7 +331,8 @@ export class IntelFeedbackService {
         bookmarks: bookmarksRow.cnt,
         globalHot: globalHotRow.cnt,
         sources: sourcesRow.cnt,
-        intelMemory: this.memoryStore.count()
+        intelMemory: this.memoryStore.count(),
+        traceEdges: this.traceStore.count()
       }
     }
   }

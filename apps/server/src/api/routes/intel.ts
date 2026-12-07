@@ -2,27 +2,35 @@ import { createReadStream } from 'node:fs'
 import type { FastifyInstance, FastifyReply } from 'fastify'
 import { z } from 'zod'
 import {
+  authorHistoryInputSchema,
   cacheImagesInputSchema,
   createIntelFeedbackSchema,
   intelFeedbackStatusSchema,
+  queryTraceEdgesSchema,
   readSourceInputSchema,
   readSourcesBatchInputSchema,
   readXTweetInputSchema,
   searchIntelMemorySchema,
+  traceSourceInputSchema,
   updateIntelFeedbackSchema,
+  type AuthorHistoryResult,
   type CacheImagesResult,
   type IntelMemoryItem,
+  type IntelTraceEdge,
   type ReadSourceResult,
   type ReadSourcesBatchResult,
-  type ReadXTweetResult
+  type ReadXTweetResult,
+  type TraceSourceResult
 } from '@goodnews/contracts'
 import { isSafePublicHttpUrl } from '../../agent/local-web-tools.js'
+import { fetchAuthorHistory } from '../../services/intel/author-history.js'
 import type { IntelFeedbackService } from '../../services/intel/feedback-service.js'
 import {
   isValidCacheFileName,
   type IntelMediaCache
 } from '../../services/intel/media-cache.js'
 import { readSourcesBatch, readSourceUrl } from '../../services/intel/source-reader.js'
+import { traceSourceUrl } from '../../services/intel/trace-engine.js'
 import { fetchPublicXTweetDetail, parseXTweetUrl } from '../../services/x-public/fxembed.js'
 
 const listQuerySchema = z.object({
@@ -115,6 +123,11 @@ export async function intelRoutes(
       metrics: detail.metrics,
       content: detail.content || null,
       ...(detail.images.length > 0 ? { images: detail.images } : {}),
+      ...(detail.parentUrl ? { parentUrl: detail.parentUrl } : {}),
+      ...(detail.quotedUrl ? { quotedUrl: detail.quotedUrl } : {}),
+      ...(detail.collapsedLowSignalCount !== undefined && detail.collapsedLowSignalCount > 0
+        ? { collapsedLowSignalCount: detail.collapsedLowSignalCount }
+        : {}),
       ...(detail.comments.length > 0 ? { comments: detail.comments } : {}),
       links: detail.links
     }
@@ -142,6 +155,30 @@ export async function intelRoutes(
       archiveReadResultWithLinks(feedbackService, item)
     }
     return { items }
+  })
+
+  app.post('/intel/author-history', async (request): Promise<AuthorHistoryResult> => {
+    const body = authorHistoryInputSchema.parse(request.body ?? {})
+    return fetchAuthorHistory(body, {
+      db: feedbackService.getDb(),
+      traceStore: feedbackService.traceStore
+    })
+  })
+
+  app.post('/intel/trace', async (request): Promise<TraceSourceResult> => {
+    const body = traceSourceInputSchema.parse(request.body ?? {})
+    return traceSourceUrl(body, {
+      db: feedbackService.getDb(),
+      memoryStore: feedbackService.memoryStore,
+      traceStore: feedbackService.traceStore
+    })
+  })
+
+  app.get('/intel/trace-edges', async (request): Promise<{ items: IntelTraceEdge[] }> => {
+    const q = queryTraceEdgesSchema.parse(request.query ?? {})
+    return {
+      items: feedbackService.traceStore.query(q)
+    }
   })
 
   app.post('/intel/cache-images', async (request, reply): Promise<CacheImagesResult> => {

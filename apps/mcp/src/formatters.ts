@@ -1,6 +1,7 @@
 import type {
   IntelMemoryItem,
   KeywordSearchReport,
+  ReadSourceComment,
   ReadSourceResult,
   XBloggerPostView
 } from '@goodnews/contracts'
@@ -321,17 +322,24 @@ export function compactDomesticHotItems(items: CompactableHotItem[], limit = 20)
   })
 }
 
-export function formatReadSourceItem(res: ReadSourceResult, nowMs = Date.now()) {
-  const timeFields = formatPublishedTimeFields(res.publishedAt, nowMs)
-  const formattedComments = (res.comments ?? []).slice(0, 30).map((c) => ({
+export function formatReadSourceComment(c: ReadSourceComment, nowMs = Date.now()) {
+  return {
     author: c.author,
     text: c.text,
     ...(c.score !== undefined ? { score: c.score } : {}),
     ...(c.url ? { url: c.url } : {}),
     ...(c.tag ? { tag: c.tag } : {}),
     ...(c.images && c.images.length > 0 ? { images: c.images } : {}),
+    ...(c.links && c.links.length > 0 ? { links: c.links } : {}),
+    ...(c.replyCount !== undefined ? { replyCount: c.replyCount } : {}),
+    ...(c.stance ? { stance: c.stance } : {}),
     ...formatPublishedTimeFields(c.publishedAt, nowMs)
-  }))
+  }
+}
+
+export function formatReadSourceItem(res: ReadSourceResult, nowMs = Date.now()) {
+  const timeFields = formatPublishedTimeFields(res.publishedAt, nowMs)
+  const formattedComments = (res.comments ?? []).slice(0, 30).map((c) => formatReadSourceComment(c, nowMs))
   const formattedLinkedSources = res.linkedSources?.map((linked) => {
     const linkedTime = formatPublishedTimeFields(linked.publishedAt, nowMs)
     return {
@@ -348,6 +356,11 @@ export function formatReadSourceItem(res: ReadSourceResult, nowMs = Date.now()) 
   })
   return {
     ...res,
+    ...(res.parentUrl ? { parentUrl: res.parentUrl } : {}),
+    ...(res.quotedUrl ? { quotedUrl: res.quotedUrl } : {}),
+    ...(res.collapsedLowSignalCount !== undefined
+      ? { collapsedLowSignalCount: res.collapsedLowSignalCount }
+      : {}),
     ...timeFields,
     sourceCitation: buildSourceCitation({
       platform: res.platform,
