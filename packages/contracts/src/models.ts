@@ -24,5 +24,20 @@ export type ModelTestResult = {
   text: boolean
   tools: boolean
   vision: boolean
+  webSearch?: boolean
   message: string
+}
+
+export type AvailableModelItem = {
+  id: string
+  label: string
+  recommended?: boolean
+  vision?: boolean
+  webSearch?: boolean
+  costTier?: 'flash' | 'standard' | 'high'
+}
+
+export type AvailableModelsResponse = {
+  models: AvailableModelItem[]
+  error?: string
 }

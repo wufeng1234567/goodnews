@@ -114,6 +114,8 @@ export type DiagnosisDomainKey =
   | 'gov_cn'
   | 'health_official'
   | 'edu_official'
+  | 'tech_official'
+  | 'en_web'
   | 'academic'
   | 'bing_zh'
   | 'reuters'
@@ -189,6 +191,8 @@ export type DiagnosisCard = {
   understanding: string
   entityProfile: DiagnosisEntityProfile
   headline: string
+  analysisSummary?: string
+  keyFacts?: string[]
   tags: DiagnosisTag[]
   entities: DiagnosisEntity[]
   claims: DiagnosisClaim[]
@@ -209,6 +213,7 @@ export type DiagnosisCard = {
 export type CreateDiagnosisRequest = {
   text: string
   imageUrls?: string[]
+  imageIds?: string[]
 }
 
 export type DiagnosisFeedbackRequest = {

@@ -10,6 +10,8 @@ export default [
       '**/coverage/**',
       '**/*.d.ts',
       'data/**',
+      '**/data/**',
+      '**/data-dev/**',
       'apps/server/vendor/**',
       'logs/**',
       'codearts_proof/**'
