@@ -72,6 +72,7 @@ export const POLITICS_PENALTIES: KeywordRule[] = [
 ]
 
 export const SOURCE_BONUS_BY_ID: Record<string, number> = {
+  'src-github-trending': 10,
   'src-hf-papers': 10,
   'src-hn-ai': 10,
   'src-openai-blog': 10,

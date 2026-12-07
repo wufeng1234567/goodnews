@@ -163,11 +163,9 @@ function toItem(row: ItemRow): TriagedHotItem {
 
 function heatValue(metrics: HotMetrics): number {
   return (
-    (metrics.likes ?? 0) +
-    (metrics.retweets ?? 0) * 2 +
-    (metrics.points ?? 0) +
-    (metrics.upvotes ?? 0) * 2 +
-    (metrics.comments ?? metrics.replies ?? 0)
+    (metrics.likes ?? 0) + (metrics.retweets ?? 0) * 2 + (metrics.points ?? 0) +
+    (metrics.upvotes ?? 0) * 2 + (metrics.todayStars ?? 0) * 3 +
+    Math.round((metrics.stars ?? 0) / 100) + (metrics.comments ?? metrics.replies ?? 0)
   )
 }
 

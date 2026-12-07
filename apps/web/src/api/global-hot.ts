@@ -17,6 +17,8 @@ export type HotMetrics = {
   points?: number
   comments?: number
   upvotes?: number
+  stars?: number
+  todayStars?: number
   postCount?: string
 }
 
@@ -31,7 +33,7 @@ export type ScoreBreakdown = {
 export type TriagedHotItem = {
   id?: string
   sourceId: string
-  platform: 'x' | 'hackernews' | 'huggingface' | 'reddit' | 'rss'
+  platform: 'x' | 'hackernews' | 'huggingface' | 'reddit' | 'rss' | 'v2ex' | 'nodeseek' | 'telegram' | 'github'
   sourceName: string
   categoryHint: HotCategory
   title: string
@@ -95,7 +97,7 @@ export type XAuthStatusView = {
 export type GlobalHotPreviewItem = {
   sourceId: string
   sourceName: string
-  platform: 'x' | 'hackernews' | 'huggingface' | 'reddit' | 'rss'
+  platform: 'x' | 'hackernews' | 'huggingface' | 'reddit' | 'rss' | 'v2ex' | 'nodeseek' | 'telegram' | 'github'
   categoryHint: HotCategory
   title: string
   url: string

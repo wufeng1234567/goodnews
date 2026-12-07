@@ -60,6 +60,13 @@ function computeHeatScore(candidate: CleanedCandidate): number {
     return heatRaw > 0 ? Math.min(25, Math.round(Math.log10(1 + heatRaw) * 7)) : 0
   }
 
+  if (platform === 'github') {
+    const todayStars = metrics.todayStars ?? 0
+    const totalStars = metrics.stars ?? 0
+    const heatRaw = todayStars * 4 + Math.round(totalStars / 80)
+    return heatRaw > 0 ? Math.min(25, Math.round(Math.log10(1 + heatRaw) * 6.5)) : 0
+  }
+
   return 0
 }
 
@@ -109,17 +116,23 @@ export function scoreCandidates(
     const techEval = evaluateRules(text, TECH_RULES)
     const polEval = evaluateRules(text, POLITICS_RULES)
 
-    // HuggingFace Daily Papers 经过人工/社区每日精选，专有学术词未命中大厂名词时保底纳入 AI 领域
+    // HuggingFace Daily Papers 与 GitHub Trending 均为精选榜单，无大厂词时给予领域保底分
     const effectiveAiScore =
       candidate.platform === 'huggingface' && aiEval.score < 14 ? 14 : aiEval.score
     const aiTags =
       candidate.platform === 'huggingface' && aiEval.score < 14
         ? [...aiEval.tags, 'HF每日论文']
         : aiEval.tags
+    const effectiveTechScore =
+      candidate.platform === 'github' && techEval.score < 14 ? 14 : techEval.score
+    const techTags =
+      candidate.platform === 'github' && techEval.score < 14
+        ? [...techEval.tags, 'GitHub Trending']
+        : techEval.tags
 
     const { category: bestCategory, maxScore } = pickCategory(
       effectiveAiScore,
-      techEval.score,
+      effectiveTechScore,
       polEval.score,
       candidate.categoryHint
     )
@@ -164,7 +177,7 @@ export function scoreCandidates(
 
     const tagSet = new Set<string>()
     const primaryTags =
-      category === 'ai' ? aiTags : category === 'politics' ? polEval.tags : techEval.tags
+      category === 'ai' ? aiTags : category === 'politics' ? polEval.tags : techTags
     for (const tag of primaryTags.slice(0, 4)) tagSet.add(tag)
     if (ageHours !== null && ageHours <= 18) tagSet.add('18h内')
     if (heatScore >= 15) tagSet.add('高互动')

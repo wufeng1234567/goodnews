@@ -59,6 +59,7 @@ const PLATFORM_OPTIONS = [
   { value: '', label: '全部平台' },
   { value: 'x', label: 'X' },
   { value: 'hackernews', label: 'HN' },
+  { value: 'github', label: 'GitHub' },
   { value: 'huggingface', label: 'HF' },
   { value: 'reddit', label: 'Reddit' },
   { value: 'v2ex', label: 'V2EX' },

@@ -11,12 +11,14 @@ export type HotMetrics = {
   points?: number
   comments?: number
   upvotes?: number
+  stars?: number
+  todayStars?: number
   postCount?: string
 }
 
 export type RawGlobalCandidate = {
   sourceId: string
-  platform: 'x' | 'hackernews' | 'huggingface' | 'reddit' | 'rss' | 'v2ex' | 'nodeseek' | 'telegram'
+  platform: 'x' | 'hackernews' | 'huggingface' | 'reddit' | 'rss' | 'v2ex' | 'nodeseek' | 'telegram' | 'github'
   sourceName: string
   categoryHint: HotCategory
   title: string

@@ -159,13 +159,24 @@ function detectHardDropReason(candidate: RawGlobalCandidate, normalizedUrl: stri
 }
 
 function sourcePriority(candidate: RawGlobalCandidate): number {
-  if (candidate.platform === 'huggingface' || candidate.platform === 'hackernews') return 4
+  if (
+    candidate.platform === 'huggingface' ||
+    candidate.platform === 'hackernews' ||
+    candidate.platform === 'github'
+  ) {
+    return 4
+  }
   if (candidate.platform === 'rss' || candidate.platform === 'reddit') return 3
   return 2
 }
 
 function richnessScore(candidate: RawGlobalCandidate): number {
-  const likes = candidate.metrics.likes ?? candidate.metrics.points ?? candidate.metrics.upvotes ?? 0
+  const likes =
+    candidate.metrics.likes ??
+    candidate.metrics.points ??
+    candidate.metrics.upvotes ??
+    candidate.metrics.todayStars ??
+    0
   return candidate.summary.length + Math.min(likes, 500)
 }
 
@@ -181,6 +192,8 @@ function mergeMetrics(target: HotMetrics, incoming: HotMetrics): HotMetrics {
     ...(maxOpt(target.points, incoming.points) !== undefined ? { points: maxOpt(target.points, incoming.points) } : {}),
     ...(maxOpt(target.comments, incoming.comments) !== undefined ? { comments: maxOpt(target.comments, incoming.comments) } : {}),
     ...(maxOpt(target.upvotes, incoming.upvotes) !== undefined ? { upvotes: maxOpt(target.upvotes, incoming.upvotes) } : {}),
+    ...(maxOpt(target.stars, incoming.stars) !== undefined ? { stars: maxOpt(target.stars, incoming.stars) } : {}),
+    ...(maxOpt(target.todayStars, incoming.todayStars) !== undefined ? { todayStars: maxOpt(target.todayStars, incoming.todayStars) } : {}),
     ...(target.postCount || incoming.postCount ? { postCount: target.postCount ?? incoming.postCount } : {})
   }
 }

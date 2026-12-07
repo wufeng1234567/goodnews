@@ -2,6 +2,7 @@ import { asArray, asRecord, asString } from '../../collectors/base.js'
 import { proxyFetch } from '../../infra/net/proxy.js'
 import { cleanText, decodeEntities, parseDate, stripHtml } from '../ingest/clean.js'
 import { parseFeed } from '../ingest/rss.js'
+import { parseGitHubTrendingHtml } from '../intel/source-reader-github-trending.js'
 import {
   parseTelegramChannelHtml,
   parseV2exTopicsPayload
@@ -245,6 +246,19 @@ export const GLOBAL_SEED_SOURCES: GlobalHotSource[] = [
     kind: 'rss',
     categoryHint: 'tech',
     url: 'https://t.me/s/durov',
+    enabled: true,
+    requiresXAuth: false,
+    lastRunAt: null,
+    lastStatus: null,
+    lastError: null
+  },
+  {
+    id: 'src-github-trending',
+    name: 'GitHub Trending 日榜',
+    platform: 'github',
+    kind: 'rss',
+    categoryHint: 'tech',
+    url: 'https://github.com/trending?since=daily',
     enabled: true,
     requiresXAuth: false,
     lastRunAt: null,
@@ -506,7 +520,7 @@ export async function fetchPublicGlobalSource(
   const accept =
     source.kind === 'api'
       ? 'application/json'
-      : source.platform === 'telegram'
+      : source.platform === 'telegram' || source.platform === 'github'
         ? 'text/html,application/xhtml+xml'
         : 'application/rss+xml, application/atom+xml, application/xml, text/xml'
 
@@ -615,6 +629,32 @@ export async function fetchPublicGlobalSource(
         ...(entry.replies !== undefined ? { comments: entry.replies } : {})
       }
     }))
+  }
+
+  if (source.platform === 'github' || /github\.com\/trending/i.test(source.url)) {
+    const html = await response.text()
+    const nowIso = new Date().toISOString()
+    return parseGitHubTrendingHtml(html, 'daily').map((repo) => {
+      const langPart = repo.language ? ` · ${repo.language}` : ''
+      const deltaPart = repo.periodStars > 0 ? ` · 今日 +${repo.periodStars.toLocaleString('en-US')}` : ''
+      const starsPart = repo.stars > 0 ? ` · ★ ${repo.stars.toLocaleString('en-US')}` : ''
+      const header = `[GitHub Trending #${repo.rank}${langPart}${starsPart}${deltaPart}]`
+      return {
+        sourceId: source.id,
+        platform: 'github' as const,
+        sourceName: source.name,
+        categoryHint: source.categoryHint,
+        title: repo.description ? `${repo.fullName} — ${repo.description.slice(0, 96)}` : `${repo.fullName} (GitHub Trending #${repo.rank})`,
+        summary: repo.description ? `${header} ${repo.description}` : header,
+        url: repo.url,
+        author: repo.owner,
+        publishedAt: nowIso,
+        metrics: {
+          ...(repo.stars > 0 ? { stars: repo.stars } : {}),
+          ...(repo.periodStars > 0 ? { todayStars: repo.periodStars } : {})
+        }
+      }
+    })
   }
 
   if (source.platform === 'telegram' || /^https?:\/\/t\.me\/s\//i.test(source.url)) {
