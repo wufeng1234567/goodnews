@@ -1471,4 +1471,157 @@ describe('@goodnews/mcp server protocol integration (Phase 92)', () => {
       }
     })
   })
+
+  it('forwards xhsMode=safe_note_only with truncated noteDesc/noteTags/noteMetrics and routes space.bilibili.com to /comments/creator', async () => {
+    const calls: Array<{ method: string; path: string; body?: unknown }> = []
+    const longDesc = `留香洗衣液实测正文：${'香'.repeat(1300)}`
+    const mockClient: GoodNewsClient = {
+      requestJson: vi.fn(async <T>(method: string, reqPath: string, body?: unknown): Promise<T> => {
+        calls.push({ method, path: reqPath, body })
+        if (reqPath === '/comments/fetch') {
+          return {
+            localContentId: 'cnt_xhs_safe_001',
+            nextCursor: null,
+            totalFetched: 0,
+            warnings: ['xiaohongshu_zero_login_note_only'],
+            content: {
+              platform: 'xiaohongshu',
+              contentId: '675safe001',
+              url: 'https://www.xiaohongshu.com/explore/675safe001?xsec_token=demo',
+              title: '低泡留香洗衣液避坑实测',
+              author: '日化成分党',
+              publishedAt: '2026-12-06T06:00:00.000Z',
+              raw: {
+                desc: longDesc,
+                tags: ['洗衣液测评', '日化好物'],
+                metrics: { likes: 12000, collects: 3400, comments: 560 }
+              }
+            },
+            comments: []
+          } as T
+        }
+        if (reqPath === '/comments/creator') {
+          return {
+            ok: true,
+            mid: '946974',
+            author: '影视飓风',
+            profileUrl: 'https://space.bilibili.com/946974',
+            total: 420,
+            fetchStrategy: 'wbi_guest',
+            warnings: [],
+            items: [
+              {
+                bvid: 'BV1upDemo001',
+                title: '免登录 WBI 主页投稿测试',
+                description: 'UP 主实测合集',
+                url: 'https://www.bilibili.com/video/BV1upDemo001',
+                pic: 'https://i0.hdslb.com/bfs/archive/demo.jpg',
+                publishedAt: '2026-12-07T04:00:00.000Z',
+                duration: '12:34',
+                playCount: 88500,
+                commentCount: 640
+              }
+            ]
+          } as T
+        }
+        return {} as T
+      }),
+      streamCapture: vi.fn(async () => ({ batches: [], usedAccounts: [], warnings: [], totalItems: 0 }))
+    }
+
+    const { client } = await connectTestPair(mockClient)
+
+    const xhsRes = await client.callTool({
+      name: 'goodnews_collect_comments',
+      arguments: {
+        url: 'https://www.xiaohongshu.com/explore/675safe001?xsec_token=demo',
+        xhsMode: 'safe_note_only'
+      }
+    })
+    expect(xhsRes.isError).toBeFalsy()
+    expect(calls[0]).toEqual({
+      method: 'POST',
+      path: '/comments/fetch',
+      body: {
+        url: 'https://www.xiaohongshu.com/explore/675safe001?xsec_token=demo',
+        maxComments: 80,
+        includeReplies: true,
+        xhsMode: 'safe_note_only'
+      }
+    })
+
+    const parsedXhs = JSON.parse((xhsRes.content[0] as { type: 'text'; text: string }).text) as {
+      platform: string
+      warnings: string[]
+      noteDesc: string
+      noteTags: string[]
+      noteMetrics: { likes: number; collects: number; comments: number }
+    }
+    expect(parsedXhs.platform).toBe('xiaohongshu')
+    expect(parsedXhs.warnings).toEqual(['xiaohongshu_zero_login_note_only'])
+    expect(parsedXhs.noteDesc.length).toBeLessThanOrEqual(1200)
+    expect(parsedXhs.noteDesc.endsWith('…')).toBe(true)
+    expect(parsedXhs.noteTags).toEqual(['洗衣液测评', '日化好物'])
+    expect(parsedXhs.noteMetrics).toEqual({ likes: 12000, collects: 3400, comments: 560 })
+
+    const creatorRes = await client.callTool({
+      name: 'goodnews_collect_comments',
+      arguments: {
+        url: 'https://space.bilibili.com/946974',
+        maxComments: 25
+      }
+    })
+    expect(creatorRes.isError).toBeFalsy()
+    expect(calls[1]).toEqual({
+      method: 'POST',
+      path: '/comments/creator',
+      body: {
+        url: 'https://space.bilibili.com/946974',
+        limit: 25
+      }
+    })
+
+    const parsedCreator = JSON.parse(
+      (creatorRes.content[0] as { type: 'text'; text: string }).text
+    ) as {
+      serverTime: string
+      mode: string
+      platform: string
+      mid: string
+      author: string
+      profileUrl: string
+      total: number
+      fetchStrategy: string
+      warnings: string[]
+      sourceCitation: string
+      items: Array<{
+        bvid: string
+        title: string
+        url: string
+        playCount: number
+        commentCount: number
+        publishedDate: string
+        publishedTime: string
+      }>
+    }
+    expect(parsedCreator.serverTime).toContain('(UTC+8)')
+    expect(parsedCreator.mode).toBe('creator_feed')
+    expect(parsedCreator.platform).toBe('bilibili')
+    expect(parsedCreator.mid).toBe('946974')
+    expect(parsedCreator.author).toBe('影视飓风')
+    expect(parsedCreator.profileUrl).toBe('https://space.bilibili.com/946974')
+    expect(parsedCreator.total).toBe(420)
+    expect(parsedCreator.fetchStrategy).toBe('wbi_guest')
+    expect(parsedCreator.warnings).toEqual([])
+    expect(parsedCreator.sourceCitation).toContain('GoodNews · B站 · UP主投稿列表 | 影视飓风')
+    expect(parsedCreator.items[0]).toMatchObject({
+      bvid: 'BV1upDemo001',
+      title: '免登录 WBI 主页投稿测试',
+      url: 'https://www.bilibili.com/video/BV1upDemo001',
+      playCount: 88500,
+      commentCount: 640,
+      publishedDate: '2026-12-07',
+      publishedTime: '2026-12-07 12:00'
+    })
+  })
 })

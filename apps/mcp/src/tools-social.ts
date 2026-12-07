@@ -1,4 +1,8 @@
-import type { CommentInsightsInput, CommentInsightsResult } from '@goodnews/contracts'
+import type {
+  BilibiliCreatorFeedResult,
+  CommentInsightsInput,
+  CommentInsightsResult
+} from '@goodnews/contracts'
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { z } from 'zod'
 import type { GoodNewsClient } from './client.js'
@@ -11,6 +15,8 @@ import {
 import type { RunSafeFn } from './tools-trace.js'
 
 const TOP_COMMENTS_LIMIT = 30
+const NOTE_DESC_MAX_CHARS = 1200
+const BILIBILI_SPACE_RE = /(?:https?:\/\/)?space\.bilibili\.com\/(\d+)/i
 
 const SOCIAL_PLATFORM_LABELS: Record<string, string> = {
   bilibili: 'B站',
@@ -37,6 +43,12 @@ type FetchCommentsResponse = {
     title: string
     author: string | null
     publishedAt: string | null
+    raw?: {
+      desc?: unknown
+      tags?: unknown
+      metrics?: unknown
+      stats?: unknown
+    }
   }
   comments: FetchedCommentNode[]
   totalFetched: number
@@ -49,6 +61,34 @@ function clipCommentText(text: string | null | undefined, max = 360): string {
   const clean = (text ?? '').replace(/\s+/g, ' ').trim()
   if (clean.length <= max) return clean
   return `${clean.slice(0, max - 1)}…`
+}
+
+function extractNoteExtras(raw: FetchCommentsResponse['content']['raw']) {
+  if (!raw || typeof raw !== 'object') return {}
+  const descRaw = typeof raw.desc === 'string' ? raw.desc.trim() : ''
+  const noteDesc = descRaw
+    ? descRaw.length <= NOTE_DESC_MAX_CHARS
+      ? descRaw
+      : `${descRaw.slice(0, NOTE_DESC_MAX_CHARS - 1)}…`
+    : undefined
+
+  const noteTags = Array.isArray(raw.tags)
+    ? raw.tags
+        .map((tag) => (typeof tag === 'string' ? tag.trim() : ''))
+        .filter(Boolean)
+    : []
+
+  const rawMetrics = raw.metrics ?? raw.stats
+  const noteMetrics =
+    rawMetrics && typeof rawMetrics === 'object' && !Array.isArray(rawMetrics) && Object.keys(rawMetrics).length > 0
+      ? rawMetrics
+      : undefined
+
+  return {
+    ...(noteDesc ? { noteDesc } : {}),
+    ...(noteTags.length > 0 ? { noteTags } : {}),
+    ...(noteMetrics ? { noteMetrics } : {})
+  }
 }
 
 function flattenAndPickTopComments(
@@ -123,36 +163,90 @@ export function registerSocialCommentTools(
     'goodnews_collect_comments',
     {
       description:
-        '抓取 B站 / 抖音 / 小红书视频或笔记评论区（含可选楼中楼回复）并落库，返回紧凑摘要：localContentId（可直接传给 goodnews_comment_insights 做结构化口碑拆解）、平台/作者/标题/总抓取条数、告警信息以及按点赞与回复互动排序的前 30 条代表性评论，避免把数百条原始评论倾倒进上下文。',
+        '抓取 B站（视频评论及 space.bilibili.com UP 主主页近期投稿列表）/ 抖音 / 小红书视频或笔记内容与评论（小红书默认采用 safe_note_only 零登录防风控模式仅提正文图文、标签与互动且 0 封号风险，可选 guarded_comments 受限抓≤60条带 6h 冷却熔断；B站/抖音免登录直采）并落库，返回紧凑摘要：localContentId（可直接传给 goodnews_comment_insights）、平台/作者/标题/总抓取条数、告警信息以及按点赞与回复互动排序的前 30 条代表性评论，避免把数百条原始评论倾倒进上下文。',
       inputSchema: {
         url: z
           .string()
           .trim()
           .min(5)
           .max(2000)
-          .describe('B站 / 抖音 / 小红书视频或笔记链接（支持短链与 App 分享链接）'),
+          .describe('B站（含 space.bilibili.com UP 主主页）/ 抖音 / 小红书视频或笔记链接（支持短链与 App 分享链接）'),
         maxComments: z
           .number()
           .int()
           .min(10)
           .max(500)
           .optional()
-          .describe('最多抓取评论条数（10~500，默认 80）'),
-        includeReplies: z.boolean().optional().describe('是否一并抓取楼中楼回复，默认 true')
+          .describe('最多抓取评论条数（10~500，默认 80；UP 主主页模式下自动折算为 1~30 条投稿）'),
+        includeReplies: z.boolean().optional().describe('是否一并抓取楼中楼回复，默认 true'),
+        xhsMode: z
+          .enum(['safe_note_only', 'guarded_comments'])
+          .optional()
+          .describe(
+            '可选，小红书防风控模式：safe_note_only（默认零登录仅提正文图文，0 封号风险）或 guarded_comments（受限抓≤60条并带 6h 冷却熔断）'
+          )
       }
     },
     async (args) =>
       runSafe(async () => {
+        const nowMs = Date.now()
+        if (BILIBILI_SPACE_RE.test(args.url)) {
+          const feed = await client.requestJson<BilibiliCreatorFeedResult>(
+            'POST',
+            '/comments/creator',
+            {
+              url: args.url,
+              limit: Math.min(30, Math.max(1, args.maxComments ?? 20))
+            }
+          )
+          if (feed.ok === false && (feed.items?.length ?? 0) === 0) {
+            throw new Error(feed.error || '获取 B 站 UP 主投稿列表失败')
+          }
+
+          const items = (feed.items ?? []).map((video) => ({
+            bvid: video.bvid,
+            title: video.title,
+            url: video.url,
+            playCount: video.playCount,
+            commentCount: video.commentCount,
+            ...(video.duration ? { duration: video.duration } : {}),
+            ...formatPublishedTimeFields(video.publishedAt, nowMs)
+          }))
+
+          return {
+            serverTime: currentServerTime(nowMs),
+            mode: 'creator_feed',
+            platform: 'bilibili',
+            platformLabel: SOCIAL_PLATFORM_LABELS.bilibili ?? 'bilibili',
+            mid: feed.mid,
+            author: feed.author,
+            profileUrl: feed.profileUrl,
+            total: feed.total,
+            returnedItems: items.length,
+            fetchStrategy: feed.fetchStrategy,
+            warnings: feed.warnings ?? [],
+            sourceCitation: buildSourceCitation({
+              platform: SOCIAL_PLATFORM_LABELS.bilibili ?? 'bilibili',
+              source: 'B站 · UP主投稿列表',
+              author: feed.author,
+              publishedTime: items[0]?.publishedTime ?? '发布日期未标明',
+              nowMs
+            }),
+            items
+          }
+        }
+
         const res = await client.requestJson<FetchCommentsResponse>('POST', '/comments/fetch', {
           url: args.url,
           maxComments: args.maxComments ?? 80,
-          includeReplies: args.includeReplies ?? true
+          includeReplies: args.includeReplies ?? true,
+          ...(args.xhsMode ? { xhsMode: args.xhsMode } : {})
         })
-        const nowMs = Date.now()
         const platform = res.content?.platform ?? 'other'
         const platformLabel = SOCIAL_PLATFORM_LABELS[platform] ?? platform
         const contentTimeFields = formatPublishedTimeFields(res.content?.publishedAt ?? null, nowMs)
         const topComments = flattenAndPickTopComments(res.comments ?? [], nowMs, TOP_COMMENTS_LIMIT)
+        const noteExtras = extractNoteExtras(res.content?.raw)
 
         return {
           serverTime: currentServerTime(nowMs),
@@ -173,6 +267,7 @@ export function registerSocialCommentTools(
           totalFetched: res.totalFetched ?? topComments.length,
           returnedComments: topComments.length,
           warnings: res.warnings ?? [],
+          ...noteExtras,
           comments: topComments
         }
       })
