@@ -22,12 +22,17 @@ export type SearchSceneCategory = {
   presets: SearchScenePreset[]
 }
 
-export const SEARCH_FOCUS_OPTIONS: Array<{ value: KeywordSearchFocusPreset; label: string }> = [
-  { value: 'auto', label: '综合提炼' },
-  { value: 'deals', label: '专找羊毛渠道' },
-  { value: 'pitfalls', label: '避坑与风控' },
-  { value: 'alternatives', label: '对比平替方案' },
-  { value: 'tech_updates', label: '技术与新发布' }
+export const SEARCH_FOCUS_OPTIONS: Array<{
+  value: KeywordSearchFocusPreset
+  label: string
+  tip: string
+}> = [
+  { value: 'auto', label: '综合提炼', tip: '自动识别检索意图并提炼核心结论' },
+  { value: 'deals', label: '专找羊毛渠道', tip: '聚焦免费额度、折扣与活动渠道' },
+  { value: 'learn', label: '学习教程', tip: '优先官方、活跃仓库与社区口碑，降权内容农场' },
+  { value: 'pitfalls', label: '避坑与风控', tip: '重点排查封号、风控、失效与社区踩坑反馈' },
+  { value: 'alternatives', label: '对比平替方案', tip: '横向对比同类工具、开源平替与性价比' },
+  { value: 'tech_updates', label: '技术与新发布', tip: '追踪模型发布、版本更新与开源项目动态' }
 ]
 
 export const SEARCH_SCENE_CATEGORIES: SearchSceneCategory[] = [
@@ -56,6 +61,34 @@ export const SEARCH_SCENE_CATEGORIES: SearchSceneCategory[] = [
         scope: 'domestic',
         timeRange: '30d',
         focusPreset: 'deals'
+      }
+    ]
+  },
+  {
+    id: 'learn',
+    label: '学习教程',
+    presets: [
+      {
+        label: 'Rust 路线与实战',
+        query: 'Rust 学习 路线图 实战 教程',
+        scope: 'all',
+        timeRange: '90d',
+        focusPreset: 'learn',
+        customPrompt: '优先官方文档、活跃仓库与社区口碑书单'
+      },
+      {
+        label: 'AI Agent / MCP 教程',
+        query: 'AI Agent MCP tutorial roadmap',
+        scope: 'all',
+        timeRange: '90d',
+        focusPreset: 'learn'
+      },
+      {
+        label: '系统设计开源书单',
+        query: 'system design roadmap best resources',
+        scope: 'overseas',
+        timeRange: '90d',
+        focusPreset: 'learn'
       }
     ]
   },

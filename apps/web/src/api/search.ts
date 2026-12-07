@@ -11,10 +11,12 @@ export type KeywordSearchChannel =
   | 'zh_guides'
   | 'github'
   | 'hn'
-export type KeywordSearchIntent = 'deals' | 'vendor_news' | 'general'
+export type KeywordSearchIntent = 'deals' | 'vendor_news' | 'learn' | 'general'
+/** 全网搜索视角预设；'learn' 启用找优质教程模式（优先官方、活跃仓库与社区口碑，降权内容农场）。 */
 export type KeywordSearchFocusPreset =
   | 'auto'
   | 'deals'
+  | 'learn'
   | 'pitfalls'
   | 'alternatives'
   | 'tech_updates'
@@ -45,6 +47,15 @@ export type KeywordSearchMetrics = {
   comments?: number
 }
 
+/** 命中信源信誉账本时的可信/风险警示摘要。 */
+export type KeywordSearchItemReputation = {
+  score: number
+  tier: 'trusted' | 'neutral' | 'caution'
+  contradictsCount: number
+  supportsCount: number
+  reason?: string
+}
+
 export type KeywordSearchItem = {
   id: string
   channel: KeywordSearchChannel
@@ -59,6 +70,8 @@ export type KeywordSearchItem = {
   metrics: KeywordSearchMetrics
   isAdOrReseller: boolean
   tags: string[]
+  reputation?: KeywordSearchItemReputation
+  qualityHints?: string[]
 }
 
 export type KeywordSearchMethodSource = {
@@ -101,6 +114,7 @@ export type KeywordSearchReport = {
   channelStats: KeywordSearchChannelStat[]
   warnings: string[]
   xStatus: KeywordSearchXStatus
+  xPoolLastRefreshedAt?: string | null
   createdAt: string
 }
 

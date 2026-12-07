@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import {
+  buildSourceArchiveMarkdown,
   formatExactTime,
   safeHttpUrl,
   searchIntelMemory,
@@ -53,6 +54,7 @@ const resizing = ref(false)
 const inputUrl = ref(currentUrl.value)
 const urlInputRef = ref<HTMLInputElement | null>(null)
 const copiedCite = ref(false)
+const exportedMd = ref(false)
 
 const lightboxImages = ref<string[]>([])
 const lightboxIndex = ref(0)
@@ -199,6 +201,20 @@ async function copyProvenance() {
   } catch {
     window.prompt('复制溯源引用', citation)
   }
+}
+
+function exportArchiveMarkdown() {
+  const r = result.value
+  if (!r?.ok) return
+  const { filename, content } = buildSourceArchiveMarkdown(r, fallbackTitle.value)
+  const url = URL.createObjectURL(new Blob([content], { type: 'text/markdown;charset=utf-8' }))
+  const link = document.createElement('a')
+  link.href = url
+  link.download = filename
+  link.click()
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+  exportedMd.value = true
+  window.setTimeout(() => { exportedMd.value = false }, 1600)
 }
 
 function toggleSaveCurrent() {
@@ -485,31 +501,16 @@ onBeforeUnmount(() => {
             </div>
 
             <div class="sr-prov-ops">
-              <button
-                type="button"
-                class="sr-btn sr-btn--xs"
-                :class="{ 'is-active': isBookmarked(result.url) }"
-                title="收藏到本地知识书签"
-                @click="toggleSaveCurrent"
-              >
+              <button type="button" class="sr-btn sr-btn--xs" :class="{ 'is-active': isBookmarked(result.url) }" title="收藏到本地知识书签" @click="toggleSaveCurrent">
                 {{ isBookmarked(result.url) ? '已收藏' : '收藏' }}
               </button>
-              <button
-                type="button"
-                class="sr-btn sr-btn--xs"
-                title="复制带来源、作者与完整日期的溯源引用"
-                @click="void copyProvenance()"
-              >
+              <button type="button" class="sr-btn sr-btn--xs" title="复制带来源、作者与完整日期的溯源引用" @click="void copyProvenance()">
                 {{ copiedCite ? '已复制' : '复制溯源' }}
               </button>
-              <a
-                v-if="safeHttpUrl(result.url)"
-                :href="safeHttpUrl(result.url)"
-                target="_blank"
-                rel="noopener noreferrer"
-                class="sr-ext-link"
-                title="在新标签页打开原帖"
-              >
+              <button type="button" class="sr-btn sr-btn--xs" :disabled="!result?.ok" title="导出带溯源元信息的 Markdown，可直接放入 MyVibe 文档库" @click="exportArchiveMarkdown">
+                {{ exportedMd ? '已导出' : '导出 MD' }}
+              </button>
+              <a v-if="safeHttpUrl(result.url)" :href="safeHttpUrl(result.url)" target="_blank" rel="noopener noreferrer" class="sr-ext-link" title="在新标签页打开原帖">
                 原帖 ↗
               </a>
             </div>
@@ -642,7 +643,7 @@ onBeforeUnmount(() => {
 .sr-prov__src { font-weight: 600; color: var(--os-text); }
 .sr-prov__sep { color: var(--os-text-4); }
 .sr-prov__time { color: var(--os-text-3); font-variant-numeric: tabular-nums; }
-.sr-prov-ops { display: inline-flex; align-items: center; gap: 8px; }
+.sr-prov-ops { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .sr-ext-link { font-size: 12px; font-weight: 500; color: var(--os-primary); text-decoration: none; white-space: nowrap; }
 .sr-ext-link:hover { text-decoration: underline; }
 

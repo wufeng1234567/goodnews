@@ -31,6 +31,7 @@ const VALID_TIME_RANGES: KeywordSearchTimeRange[] = ['24h', '7d', '30d', '90d', 
 const VALID_FOCUS_PRESETS: KeywordSearchFocusPreset[] = [
   'auto',
   'deals',
+  'learn',
   'pitfalls',
   'alternatives',
   'tech_updates'

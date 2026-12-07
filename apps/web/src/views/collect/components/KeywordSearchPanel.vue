@@ -9,6 +9,7 @@ import { useKeywordSearch } from '../composables/useKeywordSearch'
 import {
   SEARCH_CHANNEL_LABEL_MAP,
   SEARCH_CHANNEL_META,
+  SEARCH_FOCUS_OPTIONS,
   SEARCH_SCENE_CATEGORIES,
   SEARCH_TIME_RANGE_LABELS,
   type SearchScenePreset
@@ -194,6 +195,12 @@ const HISTORY_MENU_ITEMS: ContextMenuItem[] = [
 const currentScenePresets = computed(
   () => SEARCH_SCENE_CATEGORIES.find((c) => c.id === activeSceneCat.value)?.presets ?? []
 )
+
+const activeReportFocus = computed(() => {
+  const preset = report.value?.focusPreset
+  if (!preset || preset === 'auto') return null
+  return SEARCH_FOCUS_OPTIONS.find((opt) => opt.value === preset) ?? null
+})
 
 const hasResultView = computed(
   () => searching.value || loadingHistoryDetail.value || Boolean(report.value) || displayItems.value.length > 0
@@ -542,6 +549,9 @@ function stepClass(target: 'planning' | 'searching' | 'synthesizing'): string {
             <div class="ks-card__title-row">
               <strong>AI 要点提炼</strong>
               <span v-if="report.timeRange" class="ks-stat">{{ SEARCH_TIME_RANGE_LABELS[report.timeRange] }}</span>
+              <span v-if="activeReportFocus" class="ks-stat" :title="activeReportFocus.tip">
+                {{ activeReportFocus.label }}
+              </span>
               <div class="ks-stat-chips">
                 <span
                   v-for="st in report.channelStats"

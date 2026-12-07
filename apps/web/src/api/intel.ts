@@ -253,6 +253,39 @@ export type QueryTraceEdgesParams = {
   limit?: number
 }
 
+export type SourceReputationTier = 'trusted' | 'neutral' | 'caution'
+
+export type SourceReputationEntry = {
+  key: string
+  kind: 'author' | 'domain'
+  label: string
+  score: number
+  tier: SourceReputationTier
+  contradictsCount: number
+  supportsCount: number
+  contextCount: number
+  totalEdges: number
+  lastSeenAt: string | null
+  latestWarning?: string | null
+}
+
+export type QuerySourceReputationInput = {
+  author?: string
+  domain?: string
+  url?: string
+  tier?: SourceReputationTier
+  limit?: number
+}
+
+export type SourceReputationListResult = {
+  items: SourceReputationEntry[]
+  summary: {
+    totalTracked: number
+    cautionCount: number
+    trustedCount: number
+  }
+}
+
 /** 统一格式化完整年份时间戳（YYYY-MM-DD HH:mm 或仅日期 YYYY-MM-DD；无有效时间返回“未标日期”）。 */
 export function formatExactTime(value: string | null | undefined): string {
   const raw = value?.trim()
@@ -359,4 +392,155 @@ export function queryTraceEdges(
     qs ? `/intel/trace-edges?${qs}` : '/intel/trace-edges',
     options?.signal ? { signal: options.signal } : undefined
   )
+}
+
+/** 查询基于溯源边实时聚合的信源信誉账本（支持按作者、域名、链接或等级筛选）。 */
+export function fetchSourceReputation(
+  params: QuerySourceReputationInput = {},
+  options?: { signal?: AbortSignal }
+): Promise<SourceReputationListResult> {
+  const query = new URLSearchParams()
+  if (params.author?.trim()) query.set('author', params.author.trim())
+  if (params.domain?.trim()) query.set('domain', params.domain.trim())
+  if (params.url?.trim()) query.set('url', params.url.trim())
+  if (params.tier) query.set('tier', params.tier)
+  if (params.limit !== undefined) query.set('limit', String(params.limit))
+  const qs = query.toString()
+  return apiFetch<SourceReputationListResult>(
+    qs ? `/intel/reputation?${qs}` : '/intel/reputation',
+    options?.signal ? { signal: options.signal } : undefined
+  )
+}
+
+function yamlScalar(value: string): string {
+  return JSON.stringify(value.replace(/\r?\n/g, ' ').trim())
+}
+
+function formatLocalYmd(date: Date): string {
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
+}
+
+function toSafeArchiveSlug(raw: string, fallback: string): string {
+  const slug = raw
+    .replace(/[^0-9A-Za-z\u4e00-\u9fff_-]+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^[-_]+|[-_]+$/g, '')
+    .slice(0, 48)
+    .replace(/[-_]+$/g, '')
+  return slug || fallback
+}
+
+function escapeMdLinkLabel(text: string): string {
+  return text.replace(/\r?\n/g, ' ').replace(/[[\]]/g, '').trim()
+}
+
+function formatArchiveCommentTag(comment: ReadSourceComment): string {
+  const tags: string[] = []
+  if (comment.stance === 'contradicts') tags.push('风险/反驳')
+  else if (comment.stance === 'supports') tags.push('实证')
+  if (comment.tag === 'hot_issue') tags.push('热门 Issue')
+  else if (comment.tag === 'recent_issue') tags.push('最新 Issue')
+  else if (comment.tag === 'author_reply') tags.push('作者回复')
+  else if (comment.tag === 'thread') tags.push('串推')
+  return tags.length > 0 ? `[${tags.join(' · ')}] ` : ''
+}
+
+/** 将深读结果导出为带 YAML frontmatter 与三要素溯源的归档 Markdown（适配 MyVibe 文档库）。 */
+export function buildSourceArchiveMarkdown(
+  result: ReadSourceResult,
+  fallbackTitle?: string | null
+): { filename: string; content: string } {
+  const now = new Date()
+  const archivedAt = formatExactTime(now.toISOString())
+  const title = result.title?.trim() || fallbackTitle?.trim() || result.url
+  const platform = result.platform?.trim() || result.kind
+  const source = result.source?.trim() || platform
+  const rawAuthor = result.author?.trim() ?? ''
+  const formattedAuthor = rawAuthor
+    ? result.kind === 'x' && !rawAuthor.startsWith('@')
+      ? `@${rawAuthor}`
+      : rawAuthor
+    : ''
+  const authorDisplay = formattedAuthor || '未署作者'
+  const publishedExact = formatExactTime(result.publishedAt)
+  const publishedFrontmatter = publishedExact === '未标日期' ? '' : publishedExact
+
+  const frontmatter = [
+    '---',
+    `title: ${yamlScalar(title)}`,
+    `source_url: ${yamlScalar(result.url)}`,
+    `platform: ${yamlScalar(platform)}`,
+    `source: ${yamlScalar(source)}`,
+    `author: ${yamlScalar(formattedAuthor)}`,
+    `published_at: ${yamlScalar(publishedFrontmatter)}`,
+    `archived_at: ${yamlScalar(archivedAt)}`,
+    `kind: ${yamlScalar(result.kind)}`,
+    '---'
+  ].join('\n')
+
+  const origin = source !== platform ? `${platform} · ${source}` : platform
+  const sections: string[] = [
+    frontmatter,
+    '',
+    `# ${title}`,
+    '',
+    `> **出处**：${origin} ｜ 作者：${authorDisplay} ｜ 发布时间：${publishedExact}`,
+    `> **原链**：${result.url}`,
+    '',
+    '## 正文',
+    '',
+    result.content?.trim() || '（暂无独立正文）'
+  ]
+
+  const linkedByUrl = new Map(
+    (result.linkedSources ?? [])
+      .filter((item) => item.ok && safeHttpUrl(item.url))
+      .map((item) => [safeHttpUrl(item.url), item])
+  )
+  const seenLinkUrls = new Set<string>()
+  const linkLines: string[] = []
+  for (const link of result.links ?? []) {
+    const safeUrl = safeHttpUrl(link.url)
+    if (!safeUrl || seenLinkUrls.has(safeUrl)) continue
+    seenLinkUrls.add(safeUrl)
+    const linked = linkedByUrl.get(safeUrl)
+    const label = escapeMdLinkLabel(linked?.title || link.text || safeUrl)
+    const note = linked?.content?.trim()
+      ? ` — ${linked.content.replace(/\s+/g, ' ').trim().slice(0, 120)}`
+      : ''
+    linkLines.push(`- [${label}](${safeUrl})${note}`)
+    if (linkLines.length >= 12) break
+  }
+  if (linkLines.length > 0) {
+    sections.push('', '## 关键外链', '', ...linkLines)
+  }
+
+  const topComments = (result.comments ?? []).filter((c) => c.text?.trim()).slice(0, 10)
+  if (topComments.length > 0) {
+    const commentLines = topComments.map((c) => {
+      const cAuthorRaw = c.author?.trim() ?? ''
+      const cAuthor = cAuthorRaw
+        ? result.kind === 'x' && !cAuthorRaw.startsWith('@')
+          ? `@${cAuthorRaw}`
+          : cAuthorRaw
+        : '匿名用户'
+      const cTime = formatExactTime(c.publishedAt)
+      const cScore =
+        typeof c.score === 'number' && c.score > 0
+          ? result.kind === 'telegram'
+            ? ` · ${c.score.toLocaleString()} 浏览`
+            : ` · ${c.score.toLocaleString()} 赞`
+          : ''
+      const body = c.text.replace(/\s+/g, ' ').trim()
+      const snippet = body.length > 360 ? `${body.slice(0, 360)}…` : body
+      const safeCommentUrl = safeHttpUrl(c.url)
+      const linkSuffix = safeCommentUrl ? ` ([原评](${safeCommentUrl}))` : ''
+      return `- ${formatArchiveCommentTag(c)}**${cAuthor}**（${cTime}${cScore}）：${snippet}${linkSuffix}`
+    })
+    sections.push('', '## 高信号评论摘要', '', ...commentLines)
+  }
+
+  const filename = `goodnews-${formatLocalYmd(now)}-${toSafeArchiveSlug(title, result.kind || 'source')}.md`
+  return { filename, content: `${sections.join('\n')}\n` }
 }

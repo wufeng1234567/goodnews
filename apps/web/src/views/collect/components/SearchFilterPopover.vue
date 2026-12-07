@@ -55,6 +55,18 @@ const triggerSummary = computed(() => {
   return `${scopeLabel} · ${timeShort}`
 })
 
+const activeFocusOption = computed(
+  () => SEARCH_FOCUS_OPTIONS.find((opt) => opt.value === props.focusPreset) ?? SEARCH_FOCUS_OPTIONS[0]
+)
+
+const triggerTitle = computed(() => {
+  const focus = activeFocusOption.value
+  if (props.focusPreset !== 'auto' && focus) {
+    return `当前视角：${focus.label}（${focus.tip}）`
+  }
+  return '筛选检索范围、时间窗、通道与 AI 提炼偏好'
+})
+
 const extraCount = computed(() => {
   let count = 0
   if (props.focusPreset !== 'auto') count += 1
@@ -92,7 +104,7 @@ onBeforeUnmount(() => {
       type="button"
       class="ks-btn sf-trigger"
       :class="{ 'is-active': open || extraCount > 0 }"
-      title="筛选检索范围、时间窗、通道与 AI 提炼偏好"
+      :title="triggerTitle"
       @click="open = !open"
     >
       <span>{{ triggerSummary }}</span>
@@ -157,6 +169,7 @@ onBeforeUnmount(() => {
             class="sf-pill"
             :class="{ 'is-active': focusPreset === opt.value }"
             :disabled="disabled"
+            :title="opt.tip"
             @click="emit('update:focusPreset', opt.value)"
           >
             {{ opt.label }}
