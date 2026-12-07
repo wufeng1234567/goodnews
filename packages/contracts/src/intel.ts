@@ -558,3 +558,31 @@ export type CommentInsightsResult = {
   markdownBrief: string
   generatedAt: string
 }
+
+export const xhsCollectModeSchema = z.enum(['safe_note_only', 'guarded_comments'])
+export type XhsCollectMode = z.infer<typeof xhsCollectModeSchema>
+
+export type BilibiliCreatorVideoItem = {
+  bvid: string
+  aid?: number
+  title: string
+  description: string
+  url: string
+  pic: string | null
+  publishedAt: string | null
+  duration: string | null
+  playCount: number
+  commentCount: number
+}
+
+export type BilibiliCreatorFeedResult = {
+  ok: boolean
+  mid: string
+  author: string | null
+  profileUrl: string
+  total: number
+  items: BilibiliCreatorVideoItem[]
+  fetchStrategy: 'wbi_guest' | 'wbi_cookie'
+  warnings: string[]
+  error?: string
+}

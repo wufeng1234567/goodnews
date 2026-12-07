@@ -12,10 +12,22 @@ export const CAPABILITY_REASONS = [
 export const capabilityReasonSchema = z.enum(CAPABILITY_REASONS)
 export type CapabilityReason = z.infer<typeof capabilityReasonSchema>
 
+export const platformAuthModeSchema = z.enum(['guest_free', 'guest_first', 'login_guarded'])
+export type PlatformAuthMode = z.infer<typeof platformAuthModeSchema>
+
+export const platformRiskLevelSchema = z.enum(['low', 'medium', 'high'])
+export type PlatformRiskLevel = z.infer<typeof platformRiskLevelSchema>
+
 export const capabilitySchema = z.object({
   id: z.string().min(1),
   available: z.boolean(),
-  reason: capabilityReasonSchema
+  reason: capabilityReasonSchema,
+  authMode: platformAuthModeSchema.optional(),
+  riskLevel: platformRiskLevelSchema.optional(),
+  supportedTargets: z.array(z.string()).optional(),
+  safeDefault: z.string().optional(),
+  antiBanNotes: z.array(z.string()).optional(),
+  cooldownUntil: z.string().nullable().optional()
 })
 export type Capability = z.infer<typeof capabilitySchema>
 
