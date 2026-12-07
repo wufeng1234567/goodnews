@@ -75,6 +75,17 @@ export type LocalDownloadedImage = {
 
 export type ReadSourceKind = 'x' | 'hackernews' | 'github' | 'v2ex' | 'telegram' | 'reddit' | 'webpage'
 
+export type TraceRelation =
+  | 'root'
+  | 'parent'
+  | 'quote'
+  | 'comment_branch'
+  | 'comment_link'
+  | 'post_link'
+  | 'author_history'
+
+export type TraceStance = 'supports' | 'contradicts' | 'context' | 'unverified'
+
 export type ReadSourceComment = {
   author: string | null
   text: string
@@ -83,6 +94,9 @@ export type ReadSourceComment = {
   url?: string
   tag?: string
   images?: string[]
+  links?: IntelLink[]
+  replyCount?: number
+  stance?: TraceStance
 }
 
 export type ReadSourceMetrics = {
@@ -122,6 +136,9 @@ export type ReadSourceResult = {
   metrics: ReadSourceMetrics
   content: string | null
   images?: string[]
+  parentUrl?: string | null
+  quotedUrl?: string | null
+  collapsedLowSignalCount?: number
   comments: ReadSourceComment[]
   links: IntelLink[]
   linkedSources?: ReadLinkedSourceSummary[]
@@ -217,6 +234,7 @@ export type IntelDiagnosticsSnapshot = {
     globalHot: number
     sources: number
     intelMemory?: number
+    traceEdges?: number
   }
 }
 
@@ -239,7 +257,174 @@ export type ReadXTweetResult = {
   }
   content: string | null
   images?: string[]
+  parentUrl?: string | null
+  quotedUrl?: string | null
+  collapsedLowSignalCount?: number
   comments?: ReadSourceComment[]
   links: IntelLink[]
   error?: string
 }
+
+export const authorHistoryPlatformSchema = z.enum(['x', 'github', 'v2ex', 'reddit'])
+export type AuthorHistoryPlatform = z.infer<typeof authorHistoryPlatformSchema>
+
+export const authorHistoryInputSchema = z.object({
+  platform: authorHistoryPlatformSchema.default('x'),
+  author: z.string().trim().min(1).max(100),
+  q: z.string().trim().max(200).optional(),
+  timeRange: z.enum(['7d', '30d', '90d', 'all']).optional(),
+  limit: z.coerce.number().int().min(1).max(50).optional(),
+  includeReplies: z.boolean().optional(),
+  includeRetweets: z.boolean().optional(),
+  expandTopComments: z.coerce.number().int().min(0).max(4).optional()
+})
+export type AuthorHistoryInput = z.infer<typeof authorHistoryInputSchema>
+
+export type AuthorHistoryExpandedDetail = {
+  content: string | null
+  comments: ReadSourceComment[]
+  collapsedLowSignalCount?: number
+  images?: string[]
+  links?: IntelLink[]
+}
+
+export type AuthorHistoryItem = {
+  id: string
+  platform: AuthorHistoryPlatform
+  author: string
+  postType: 'original' | 'quote' | 'reply' | 'retweet' | 'issue' | 'repo' | 'topic' | 'post'
+  title: string
+  summary: string
+  url: string
+  publishedAt: string | null
+  metrics: ReadSourceMetrics
+  quotedText?: string | null
+  quotedUrl?: string | null
+  images?: string[]
+  links?: IntelLink[]
+  matchedKeywords?: string[]
+  expandedDetail?: AuthorHistoryExpandedDetail
+}
+
+export type IntelTraceEdge = {
+  id: string
+  sessionId: string
+  rootUrl: string
+  parentUrl: string
+  childUrl: string
+  relation: TraceRelation
+  stance: TraceStance
+  author: string | null
+  childTitle: string | null
+  note: string | null
+  publishedAt: string | null
+  createdAt: string
+  updatedAt: string
+}
+
+export type AuthorHistoryResult = {
+  ok: boolean
+  platform: AuthorHistoryPlatform
+  author: string
+  authorName: string | null
+  profileUrl: string
+  totalScanned: number
+  totalMatched: number
+  timeRange: '7d' | '30d' | '90d' | 'all'
+  query: string | null
+  items: AuthorHistoryItem[]
+  priorTraceWarnings?: IntelTraceEdge[]
+  error?: string
+}
+
+export const traceSourceInputSchema = z.object({
+  url: z.string().trim().min(1).max(1000),
+  focusQuery: z.string().trim().max(200).optional(),
+  maxDepth: z.coerce.number().int().min(1).max(2).optional(),
+  maxBranches: z.coerce.number().int().min(1).max(8).optional(),
+  includeParent: z.boolean().optional(),
+  includeCommentLinks: z.boolean().optional(),
+  expandCommentBranches: z.coerce.number().int().min(0).max(3).optional(),
+  includeAuthorHistory: z.boolean().optional(),
+  authorHistoryLimit: z.coerce.number().int().min(5).max(30).optional(),
+  saveEdges: z.boolean().optional()
+})
+export type TraceSourceInput = z.infer<typeof traceSourceInputSchema>
+
+export type TraceEvidenceNode = {
+  id: string
+  parentId: string | null
+  depth: number
+  relation: TraceRelation
+  stance: TraceStance
+  stanceReason?: string
+  signalScore: number
+  ok: boolean
+  kind: ReadSourceKind
+  platform: string
+  source: string
+  url: string
+  author: string | null
+  title: string | null
+  publishedAt: string | null
+  excerpt: string | null
+  metrics?: ReadSourceMetrics
+  images?: string[]
+  links?: IntelLink[]
+  topComments?: ReadSourceComment[]
+  collapsedLowSignalCount?: number
+  error?: string
+}
+
+export type TraceKeyFinding = {
+  stance: TraceStance
+  nodeId: string
+  relation: TraceRelation
+  author: string | null
+  summary: string
+  url: string
+  publishedAt: string | null
+}
+
+export type TraceAttentionSummary = {
+  headline: string
+  riskLevel: 'low' | 'caution' | 'high' | 'unknown'
+  totalNodesVisited: number
+  keptHighSignalNodes: number
+  collapsedLowSignalComments: number
+  contradictIds: string[]
+  supportIds: string[]
+  contextIds: string[]
+  keyFindings: TraceKeyFinding[]
+}
+
+export type TraceSourceResult = {
+  ok: boolean
+  sessionId: string
+  rootUrl: string
+  focusQuery: string | null
+  budget: {
+    maxDepth: number
+    maxBranches: number
+    visitedCount: number
+  }
+  summary: TraceAttentionSummary
+  nodes: TraceEvidenceNode[]
+  edges: IntelTraceEdge[]
+  priorWarnings: IntelTraceEdge[]
+  authorProfile?: {
+    platform: AuthorHistoryPlatform
+    author: string
+    totalScanned: number
+    relevantCount: number
+  }
+  error?: string
+}
+
+export const queryTraceEdgesSchema = z.object({
+  url: z.string().trim().max(1000).optional(),
+  author: z.string().trim().max(100).optional(),
+  sessionId: z.string().trim().max(100).optional(),
+  limit: z.coerce.number().int().min(1).max(100).optional()
+})
+export type QueryTraceEdgesInput = z.infer<typeof queryTraceEdgesSchema>
