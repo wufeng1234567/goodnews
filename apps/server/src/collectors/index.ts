@@ -8,7 +8,7 @@ export function detectPlatform(url: string): Platform {
   if (platform) return platform
   throw collectorError(
     'INVALID_ARGUMENT',
-    '无法识别的平台链接，目前支持 Bilibili / 抖音 / 小红书'
+    '无法识别的平台链接，目前支持 Bilibili / 抖音 / 小红书 / 淘宝天猫 / 京东'
   )
 }
 
@@ -19,12 +19,11 @@ export async function fetchContent(url: string, signal: AbortSignal, cookie?: st
     if (!target) throw collectorError('INVALID_ARGUMENT', '无法解析 Bilibili 链接')
     return fetchBilibiliVideo(target, signal, cookie)
   }
-  if (platform === 'douyin') {
-    throw collectorError('CAPABILITY_UNAVAILABLE', '抖音详情由评论采集链路处理')
-  }
-  throw collectorError('CAPABILITY_UNAVAILABLE', '小红书详情由小红书采集器返回')
+  throw collectorError('CAPABILITY_UNAVAILABLE', `${platform} 内容详情由对应平台评论采集器直接返回`)
 }
 
 export type { Platform, CollectedContent, CollectedComment } from './types.js'
 export { fetchBilibiliComments } from './bilibili.js'
-export { detectPlatformByUrl, extractFirstUrl, normalizeSourceUrl } from './url.js'
+export { fetchTaobaoProductReviews } from './taobao.js'
+export { fetchJdProductReviews } from './jd.js'
+export { detectPlatformByUrl, extractFirstUrl, isDeadEcommerceUrl, normalizeSourceUrl } from './url.js'

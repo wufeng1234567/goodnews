@@ -97,6 +97,8 @@ export function parseXhsCount(value: unknown): number {
   if (!text) return 0
   const wan = text.match(/^([\d.]+)\s*(?:万|w)/i)
   if (wan?.[1]) return Math.round(Number(wan[1]) * 10_000) || 0
+  const thousand = text.match(/^([\d.]+)\s*(?:k|千)/i)
+  if (thousand?.[1]) return Math.round(Number(thousand[1]) * 1_000) || 0
   const numeric = Number(text.replace(/[,+\s]/g, ''))
   return Number.isFinite(numeric) ? numeric : 0
 }
@@ -168,19 +170,24 @@ function unwrapVueRef(value: Record<string, unknown>): Record<string, unknown> {
   return value
 }
 
-function parseSsrComments(rawComments: unknown): CollectedComment[] {
+export function extractInitialComments(rawComments: unknown): CollectedComment[] {
   const out: CollectedComment[] = []
+  const seenRoots = new Set<string>()
   for (const item of asArray(rawComments)) {
     const rec = asRecord(item)
-    const id = asString(rec.id) || asString(rec.commentId)
+    const id = asString(rec.id) || asString(rec.commentId) || asString(rec.comment_id)
     const content = asString(rec.content)
-    if (!id || !content) continue
+    if (!id || !content || seenRoots.has(id)) continue
+    seenRoots.add(id)
+
     const replies: CollectedComment[] = []
+    const seenSubs = new Set<string>()
     for (const sub of asArray(rec.subComments ?? rec.sub_comments)) {
       const subRec = asRecord(sub)
-      const subId = asString(subRec.id) || asString(subRec.commentId)
+      const subId = asString(subRec.id) || asString(subRec.commentId) || asString(subRec.comment_id)
       const subText = asString(subRec.content)
-      if (!subId || !subText) continue
+      if (!subId || !subText || seenSubs.has(subId)) continue
+      seenSubs.add(subId)
       replies.push({
         platformCommentId: subId,
         parentPlatformCommentId: id,
@@ -192,6 +199,10 @@ function parseSsrComments(rawComments: unknown): CollectedComment[] {
         replies: []
       })
     }
+    if (replies.length > 1) {
+      replies.sort((a, b) => b.likeCount - a.likeCount)
+    }
+
     out.push({
       platformCommentId: id,
       parentPlatformCommentId: null,
@@ -287,7 +298,7 @@ export function parseXiaohongshuInitialStateHtml(
       ...(interact.shareCount !== undefined ? { shares: parseXhsCount(interact.shareCount) } : {})
     }
 
-    const initialComments = parseSsrComments(asRecord(entry.comments).list)
+    const initialComments = extractInitialComments(asRecord(entry.comments).list)
 
     return {
       content: {

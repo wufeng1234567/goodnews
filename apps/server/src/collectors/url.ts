@@ -7,7 +7,9 @@ const UA =
 const PLATFORM_HOSTS: Array<{ platform: Platform; roots: string[] }> = [
   { platform: 'bilibili', roots: ['bilibili.com', 'b23.tv'] },
   { platform: 'douyin', roots: ['douyin.com', 'iesdouyin.com'] },
-  { platform: 'xiaohongshu', roots: ['xiaohongshu.com', 'xhslink.com', 'xhslink.cn', 'rednote.com'] }
+  { platform: 'xiaohongshu', roots: ['xiaohongshu.com', 'xhslink.com', 'xhslink.cn', 'rednote.com'] },
+  { platform: 'taobao', roots: ['taobao.com', 'tmall.com', 'tmall.hk', 'tb.cn'] },
+  { platform: 'jd', roots: ['jd.com', 'jd.hk', '3.cn', 'jingxi.com'] }
 ]
 
 const SHORT_HOSTS = [
@@ -16,8 +18,16 @@ const SHORT_HOSTS = [
   'xhslink.cn',
   'v.douyin.com',
   'www.iesdouyin.com',
-  'iesdouyin.com'
+  'iesdouyin.com',
+  'e.tb.cn',
+  'm.tb.cn',
+  's.tb.cn',
+  '3.cn',
+  'u.jd.com'
 ]
+
+const TB_HTML_TARGET_RE =
+  /https?:\/\/(?:item\.taobao\.com|detail\.tmall\.(?:com|hk)|chaoshi\.detail\.tmall\.com|h5\.m\.taobao\.com|a\.m\.taobao\.com|m\.intl\.taobao\.com)\/[^\s"'<>\\]+/i
 
 const URL_PATTERN = /https?:\/\/[^\s"'<>，。；、）】》]+/i
 const TRAILING = /[.,;:!?)\]】》。，；：！？]+$/
@@ -40,6 +50,25 @@ export function extractFirstUrl(text: string): string | null {
   if (!match?.[0]) return null
   const cleaned = match[0].replace(TRAILING, '')
   return cleaned.length > 10 ? cleaned : null
+}
+
+/** 判断是否为淘宝百科 404 等已明确失效的电商死链，避免把空页或 404 重定向当成商品详情 */
+export function isDeadEcommerceUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url)
+    const host = parsed.hostname.toLowerCase()
+    const path = parsed.pathname.toLowerCase()
+    if (host === 'bk.taobao.com' && path.includes('404')) return true
+    if ((host.endsWith('.taobao.com') || host.endsWith('.tmall.com')) && /\/404\.html?$/.test(path)) {
+      return true
+    }
+    if ((host.endsWith('.jd.com') || host === 'jd.com') && /\/404\.html?$/.test(path)) {
+      return true
+    }
+    return false
+  } catch {
+    return false
+  }
 }
 
 /** 仅按域名判断平台，避免 xsec_token 里的内容被误判（例如 ABV4... 被当成 BV 号） */
@@ -74,9 +103,24 @@ export async function resolveShortUrl(url: string, signal: AbortSignal): Promise
         signal
       })
       const location = response.headers.get('location')
-      await response.body?.cancel().catch(() => undefined)
+      if (!location) {
+        // 淘宝 e.tb.cn / m.tb.cn 短链常通过 200 HTML 内嵌 var url = '...' 跳转
+        const host = hostnameOf(current) ?? ''
+        if (host.endsWith('tb.cn') || host === '3.cn' || host === 'u.jd.com') {
+          const html = (await response.text().catch(() => '')).slice(0, 16_384)
+          const embedded = html.match(TB_HTML_TARGET_RE)?.[0]
+          if (embedded) {
+            current = embedded.replace(TRAILING, '')
+            if (!isShortUrl(current)) return current
+            continue
+          }
+        } else {
+          await response.body?.cancel().catch(() => undefined)
+        }
+        return current
+      }
 
-      if (!location) return current
+      await response.body?.cancel().catch(() => undefined)
       current = new URL(location, current).toString()
       if (!isShortUrl(current)) return current
     } catch {

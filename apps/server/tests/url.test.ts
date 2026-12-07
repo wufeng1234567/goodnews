@@ -3,6 +3,7 @@ import {
   containsSupportedUrl,
   detectPlatformByUrl,
   extractFirstUrl,
+  isDeadEcommerceUrl,
   isShortUrl
 } from '../src/collectors/url.js'
 
@@ -19,6 +20,18 @@ describe('unified url layer', () => {
     expect(detectPlatformByUrl('https://www.iesdouyin.com/share/video/123')).toBe('douyin')
     expect(detectPlatformByUrl('https://xhslink.com/a/abc')).toBe('xiaohongshu')
     expect(detectPlatformByUrl('https://www.xiaohongshu.com/explore/abc')).toBe('xiaohongshu')
+    expect(detectPlatformByUrl('https://item.taobao.com/item.htm?id=675803888565')).toBe('taobao')
+    expect(detectPlatformByUrl('https://detail.tmall.com/item.htm?id=675803888565')).toBe('taobao')
+    expect(detectPlatformByUrl('https://e.tb.cn/h.g12345')).toBe('taobao')
+    expect(detectPlatformByUrl('https://item.jd.com/100012043978.html')).toBe('jd')
+    expect(detectPlatformByUrl('https://3.cn/100-abc')).toBe('jd')
+  })
+
+  it('detects dead ecommerce wiki 404 urls safely', () => {
+    expect(isDeadEcommerceUrl('https://bk.taobao.com/404.html')).toBe(true)
+    expect(isDeadEcommerceUrl('https://item.taobao.com/404.html')).toBe(true)
+    expect(isDeadEcommerceUrl('https://item.jd.com/404.html')).toBe(true)
+    expect(isDeadEcommerceUrl('https://item.taobao.com/item.htm?id=675803888565')).toBe(false)
   })
 
   it('does not misclassify an xsec token that looks like a BV id', () => {
@@ -37,6 +50,8 @@ describe('unified url layer', () => {
     expect(isShortUrl('https://b23.tv/abcd')).toBe(true)
     expect(isShortUrl('https://xhslink.com/a/abc')).toBe(true)
     expect(isShortUrl('https://v.douyin.com/abc')).toBe(true)
+    expect(isShortUrl('https://e.tb.cn/abc')).toBe(true)
+    expect(isShortUrl('https://3.cn/abc')).toBe(true)
     expect(isShortUrl('https://www.bilibili.com/video/BV1oWss6FEkC/')).toBe(false)
   })
 

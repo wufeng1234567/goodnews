@@ -1,0 +1,519 @@
+import { createHash } from 'node:crypto'
+import type {
+  CommentFetchStats,
+  CommentSortMode,
+  EcommerceCollectMode,
+  ReviewFilter
+} from '@goodnews/contracts'
+import { asArray, asNumber, asRecord, asString, collectorError } from './base.js'
+import {
+  captureTaobaoReviewsInBrowser,
+  unwrapTaobaoJsonp,
+  type TaobaoBrowserCaptureOptions,
+  type TaobaoBrowserCaptureResult
+} from './taobao-browser.js'
+import type { CollectedComment, CollectedContent, CollectResult } from './types.js'
+import { isDeadEcommerceUrl } from './url.js'
+
+const DESKTOP_UA =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
+const MTOP_ENDPOINT = 'https://h5api.m.taobao.com/h5/mtop.taobao.rate.detaillist.get/6.0/'
+const TAOBAO_APP_KEY = '12574478'
+const TAOBAO_COOLDOWN_MS = 6 * 60 * 60 * 1000
+const MAX_HTTP_PAGES = 5
+
+const PLACEHOLDER_APPEND_RE = /^(?:此用户)?(?:未填写追评|系统默认|默认追评|用户未填写)/
+const RISK_RET_RE = /RGV587|USER_VALIDATE|FAIL_SYS_ACCESS_DENIED|x5sec/i
+const TOKEN_RET_RE = /FAIL_SYS_TOKEN_EMPTY|FAIL_SYS_TOKEN_EXOIRED|FAIL_SYS_TOKEN_EXPIRED|TOKEN_EMPTY|TOKEN_EXOIRED|TOKEN_EXPIRED/i
+
+let taobaoCooldownUntilMs = 0
+
+export function getTaobaoCooldownUntil(): string | null {
+  if (taobaoCooldownUntilMs <= Date.now()) { taobaoCooldownUntilMs = 0; return null }
+  return new Date(taobaoCooldownUntilMs).toISOString()
+}
+
+export function resetTaobaoCooldownForTest(): void { taobaoCooldownUntilMs = 0 }
+export function recordTaobaoRiskCooldown(): void { taobaoCooldownUntilMs = Date.now() + TAOBAO_COOLDOWN_MS }
+
+export type TaobaoFetchOptions = {
+  url: string
+  maxComments?: number
+  includeReplies?: boolean
+  mode?: EcommerceCollectMode
+  sortMode?: CommentSortMode
+  reviewFilter?: ReviewFilter
+  maxParentPages?: number
+  cookie?: string
+  profileDir?: string
+  signal: AbortSignal
+  fetchFn?: typeof fetch
+  browserCaptureFn?: (opts: TaobaoBrowserCaptureOptions) => Promise<TaobaoBrowserCaptureResult>
+  onProgress?: (fetched: number) => void
+}
+
+async function jitterDelay(minMs: number, maxMs: number, signal: AbortSignal): Promise<void> {
+  if (process.env.NODE_ENV === 'test' || signal.aborted) return
+  const wait = minMs + Math.floor(Math.random() * Math.max(1, maxMs - minMs))
+  await new Promise<void>((resolve) => {
+    const timer = setTimeout(resolve, wait)
+    signal.addEventListener('abort', () => { clearTimeout(timer); resolve() }, { once: true })
+  })
+}
+
+/** 提取淘宝/天猫商品 ID：支持 ?id=、itemId=、item_id=、a.m.taobao.com/i<id>.htm */
+export function extractTaobaoItemId(input: string): string | null {
+  const trimmed = input.trim()
+  if (!trimmed) return null
+  try {
+    const parsed = new URL(trimmed)
+    for (const key of ['id', 'itemId', 'item_id']) {
+      const val = parsed.searchParams.get(key)?.trim()
+      if (val && /^\d{5,}$/.test(val)) return val
+    }
+    const mobileMatch = parsed.pathname.match(/\/i(\d{5,})\.htm/i)
+    if (mobileMatch?.[1]) return mobileMatch[1]
+  } catch { /* fallback regex */ }
+  const q = trimmed.match(/(?:[?&#]|^)(?:id|itemId|item_id)=(\d{5,})/i)
+  if (q?.[1]) return q[1]
+  return trimmed.match(/a\.m\.taobao\.com\/i(\d{5,})\.htm/i)?.[1] ?? null
+}
+
+/** 计算淘宝 MTOP MD5 签名：md5(`${token}&${timestampMs}&${appKey}&${dataJson}`) */
+export function signTaobaoMtop(
+  token: string,
+  timestampMs: string,
+  dataJson: string,
+  appKey = TAOBAO_APP_KEY
+): string {
+  return createHash('md5').update(`${token}&${timestampMs}&${appKey}&${dataJson}`).digest('hex')
+}
+
+function parseIntLike(value: unknown): number {
+  const num = asNumber(value, Number.NaN)
+  if (Number.isFinite(num)) return Math.max(0, Math.floor(num))
+  if (typeof value === 'string') {
+    const parsed = Number(value.trim().replace(/[,+\s]/g, ''))
+    if (Number.isFinite(parsed)) return Math.max(0, Math.floor(parsed))
+  }
+  return 0
+}
+
+function parseTaobaoDate(value: unknown): string | null {
+  if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
+    return new Date(value < 1_000_000_000_000 ? value * 1000 : value).toISOString()
+  }
+  const text = asString(value).trim()
+  if (!text) return null
+  if (/^\d{10,13}$/.test(text)) {
+    const n = Number(text)
+    return new Date(n < 1_000_000_000_000 ? n * 1000 : n).toISOString()
+  }
+  const d = new Date(text.replace(/年|月/g, '-').replace(/日/g, '').trim())
+  return Number.isNaN(d.getTime()) ? null : d.toISOString()
+}
+
+function extractAppendChild(rec: Record<string, unknown>, rootId: string): CollectedComment | null {
+  const raw = rec.appendedFeed ?? rec.appendComment
+  if (!raw) return null
+  let obj: Record<string, unknown> = {}
+  let directText = ''
+  if (typeof raw === 'string') {
+    const t = raw.trim()
+    if (!t) return null
+    if (t.startsWith('{')) { try { obj = asRecord(JSON.parse(t)) } catch { directText = t } }
+    else directText = t
+  } else {
+    obj = asRecord(raw)
+  }
+
+  const appendText = (
+    asString(obj.appendedFeedback) || asString(obj.appendContent) ||
+    asString(obj.content) || asString(obj.feedback) || asString(obj.text) || directText
+  ).trim()
+  if (!appendText || PLACEHOLDER_APPEND_RE.test(appendText)) return null
+
+  let days =
+    parseIntLike(obj.intervalDay) || parseIntLike(obj.intervalDays) ||
+    parseIntLike(obj.days) || parseIntLike(obj.afterDays)
+  if (!days) {
+    const m = (asString(obj.intervalDayText) || asString(obj.dayText)).match(/(\d+)\s*天/)
+    if (m?.[1]) days = Number(m[1])
+  }
+  return {
+    platformCommentId: `${rootId}:append`,
+    parentPlatformCommentId: rootId,
+    text: `[${days > 0 ? `${days}天后追评` : '买家追评'}] ${appendText}`,
+    likeCount: 0,
+    replyCount: 0,
+    publishedAt: parseTaobaoDate(obj.feedbackDate ?? obj.gmtCreate ?? obj.replyDate ?? obj.date),
+    depth: 2,
+    replies: []
+  }
+}
+
+function extractSellerReplies(rec: Record<string, unknown>, rootId: string): CollectedComment[] {
+  const list: Array<{ text: string; publishedAt: string | null; likeCount: number }> = []
+  const seen = new Set<string>()
+  const push = (entry: unknown) => {
+    if (!entry) return
+    if (typeof entry === 'string') {
+      const text = entry.trim()
+      if (text && !seen.has(text)) { seen.add(text); list.push({ text, publishedAt: null, likeCount: 0 }) }
+      return
+    }
+    const obj = asRecord(entry)
+    const text = (asString(obj.content) || asString(obj.replyContent) || asString(obj.feedback) || asString(obj.text)).trim()
+    if (!text || seen.has(text)) return
+    seen.add(text)
+    list.push({
+      text,
+      publishedAt: parseTaobaoDate(obj.gmtCreate ?? obj.replyDate ?? obj.date ?? obj.createTime),
+      likeCount: parseIntLike(obj.likeCount ?? obj.useful)
+    })
+  }
+  push(rec.reply)
+  push(rec.sellerReply)
+  for (const sub of asArray(rec.subComments)) push(sub)
+  for (const sub of asArray(rec.replyList)) push(sub)
+
+  return list.map((item, idx) => ({
+    platformCommentId: `${rootId}:reply-${idx}`,
+    parentPlatformCommentId: rootId,
+    text: `[商家回复] ${item.text}`,
+    likeCount: item.likeCount,
+    replyCount: 0,
+    publishedAt: item.publishedAt,
+    depth: 2,
+    replies: []
+  }))
+}
+
+function extractImpressTags(data: Record<string, unknown>, rateDetail: Record<string, unknown>): string[] {
+  const raw = [...asArray(data.impress), ...asArray(data.rateTags), ...asArray(asRecord(rateDetail.tags).impress)]
+  const out: string[] = []
+  const seen = new Set<string>()
+  for (const entry of raw) {
+    let label = ''
+    if (typeof entry === 'string') label = entry.trim()
+    else {
+      const obj = asRecord(entry)
+      const name = (asString(obj.title) || asString(obj.word) || asString(obj.name)).trim()
+      const count = parseIntLike(obj.count)
+      if (name) label = count > 0 ? `${name}(${count})` : name
+    }
+    if (label && !seen.has(label)) { seen.add(label); out.push(label) }
+  }
+  return out
+}
+
+/** 解析淘宝/天猫评价负载（兼容 MTOP v6.0 data.rateList 与 JSONP v4.0 rateDetail.rateList） */
+export function parseTaobaoRatePayload(
+  payload: unknown,
+  itemId: string,
+  meta?: { url?: string; title?: string }
+): { content: CollectedContent; comments: CollectedComment[]; total?: number; hasNext?: boolean } {
+  const root = asRecord(typeof payload === 'string' ? (unwrapTaobaoJsonp(payload) ?? {}) : payload)
+  const data = asRecord(root.data)
+  const rateDetail = asRecord(root.rateDetail)
+  const v6 = asArray(data.rateList)
+  const rawList = v6.length > 0 ? v6 : asArray(rateDetail.rateList)
+
+  let inferredTitle = asString(data.auctionTitle).trim() || asString(data.itemTitle).trim() || asString(rateDetail.itemTitle).trim()
+  const shopName = asString(data.shopName).trim() || asString(rateDetail.shopName).trim() || null
+  const comments: CollectedComment[] = []
+  const seen = new Set<string>()
+
+  rawList.forEach((item, idx) => {
+    const rec = asRecord(item)
+    if (!inferredTitle) inferredTitle = asString(rec.auctionTitle).trim() || asString(rec.itemTitle).trim()
+    const rawId = rec.id ?? rec.rateId ?? rec.feedId
+    const rootId = rawId !== undefined && rawId !== null && String(rawId).trim() ? String(rawId).trim() : `${itemId}:rate-${idx}`
+    if (seen.has(rootId)) return
+
+    const bodyText = (asString(rec.feedback) || asString(rec.rateContent) || asString(rec.content)).trim()
+    const sku = (asString(rec.skuValueStr) || asString(rec.auctionSku) || asString(rec.skuMapText)).trim()
+    const appendChild = extractAppendChild(rec, rootId)
+    const replyChildren = extractSellerReplies(rec, rootId)
+    if (!bodyText && !appendChild && replyChildren.length === 0) return
+
+    seen.add(rootId)
+    const replies = [...(appendChild ? [appendChild] : []), ...replyChildren]
+    const interact = asRecord(rec.interactInfo)
+    const likeCount = parseIntLike(interact.likeCount) || parseIntLike(rec.useful) || parseIntLike(rec.likeCount)
+    const rawReplyCount = parseIntLike(interact.replyCount) || parseIntLike(rec.replyCount) || parseIntLike(rec.commentCount)
+
+    comments.push({
+      platformCommentId: rootId,
+      parentPlatformCommentId: null,
+      text: `${sku ? `[规格: ${sku}] ` : ''}${bodyText || '（主评为空）'}`,
+      likeCount,
+      replyCount: Math.max(rawReplyCount, replies.length),
+      publishedAt: parseTaobaoDate(rec.feedbackDate ?? rec.rateDate ?? rec.gmtCreate),
+      depth: 1,
+      replies
+    })
+  })
+
+  const tags = extractImpressTags(data, rateDetail)
+  const resolvedTitle = (meta?.title?.trim() || inferredTitle).trim()
+  const total = parseIntLike(data.total ?? data.totalCount) || parseIntLike(asRecord(rateDetail.rateCount).total) || undefined
+
+  let hasNext: boolean | undefined
+  if (typeof data.hasNext === 'boolean') hasNext = data.hasNext
+  else if (typeof data.hasMore === 'boolean') hasNext = data.hasMore
+  else {
+    const pag = asRecord(rateDetail.paginator)
+    const p = parseIntLike(pag.page)
+    const last = parseIntLike(pag.lastPage)
+    if (p > 0 && last > 0) hasNext = p < last
+  }
+
+  return {
+    content: {
+      platform: 'taobao',
+      contentId: itemId,
+      url: meta?.url || `https://item.taobao.com/item.htm?id=${itemId}`,
+      title: resolvedTitle || `淘宝/天猫商品 ${itemId}`,
+      author: shopName,
+      publishedAt: null,
+      raw: { tags, ...(resolvedTitle ? { desc: resolvedTitle } : {}) }
+    },
+    comments,
+    ...(total !== undefined ? { total } : {}),
+    ...(hasNext !== undefined ? { hasNext } : {})
+  }
+}
+
+function parseCookieMap(cookie: string | undefined): Map<string, string> {
+  const map = new Map<string, string>()
+  for (const part of (cookie ?? '').split(';')) {
+    const idx = part.indexOf('=')
+    if (idx <= 0) continue
+    const k = part.slice(0, idx).trim()
+    const v = part.slice(idx + 1).trim()
+    if (k && v) map.set(k, v)
+  }
+  return map
+}
+
+function absorbSetCookies(headers: Headers, cookieMap: Map<string, string>): void {
+  const list =
+    typeof headers.getSetCookie === 'function'
+      ? headers.getSetCookie()
+      : headers.get('set-cookie')
+        ? [headers.get('set-cookie')!]
+        : []
+  for (const h of list) {
+    for (const m of h.matchAll(/(_m_h5_tk(?:_enc)?)=([^;,\s]+)/g)) {
+      if (m[1] && m[2]) cookieMap.set(m[1], m[2])
+    }
+  }
+}
+
+const countComments = (comments: CollectedComment[]): number =>
+  comments.reduce((sum, c) => sum + 1 + c.replies.length, 0)
+
+function buildStats(
+  sortMode: CommentSortMode, parentPagesFetched: number, maxParentPages: number,
+  totalRequestsUsed: number, requestBudget: number, comments: CollectedComment[]
+): CommentFetchStats {
+  return {
+    sortMode, parentPagesFetched, maxParentPages, replyRootsExpanded: 0, maxReplyRoots: 0,
+    replyRequestsFetched: 0, totalRequestsUsed, requestBudget,
+    parentCommentsCount: comments.length,
+    replyCommentsCount: comments.reduce((sum, item) => sum + item.replies.length, 0)
+  }
+}
+
+function makeDefaultContent(itemId: string, url: string, title?: string): CollectedContent {
+  return {
+    platform: 'taobao', contentId: itemId, url, title: title ?? `淘宝/天猫商品 ${itemId}`,
+    author: null, publishedAt: null, raw: { tags: [], ...(title ? { desc: title } : {}) }
+  }
+}
+
+async function probeTaobaoTitle(url: string, fetchFn: typeof fetch, signal: AbortSignal): Promise<string | undefined> {
+  try {
+    const res = await fetchFn(url, {
+      method: 'GET',
+      redirect: 'follow',
+      headers: { 'user-agent': DESKTOP_UA, accept: 'text/html,*/*;q=0.8', 'accept-language': 'zh-CN,zh;q=0.9' },
+      signal
+    })
+    if (!res.ok) return undefined
+    const raw = (await res.text()).slice(0, 32_768).match(/<title[^>]*>([^<]+)<\/title>/i)?.[1]?.trim() ?? ''
+    if (!raw || /登录|验证|安全|404/i.test(raw)) return undefined
+    return raw.replace(/\s*[-–—_]\s*(?:淘宝网|tmall\.com天猫|天猫).*$/i, '').trim() || undefined
+  } catch {
+    return undefined
+  }
+}
+
+function mergeComments(
+  target: CollectedComment[], seen: Set<string>, incoming: CollectedComment[],
+  maxComments: number, includeReplies: boolean
+): number {
+  let added = 0
+  for (const item of incoming) {
+    if (seen.has(item.platformCommentId)) continue
+    if (maxComments > 0 && target.length >= maxComments) break
+    seen.add(item.platformCommentId)
+    target.push(includeReplies ? item : { ...item, replies: [] })
+    added += 1
+  }
+  return added
+}
+
+/** 采集淘宝/天猫商品评价：默认无 Cookie 轻量探测；有 Cookie 走 MTOP v6.0；受限模式走隔离浏览器被动抓包。 */
+export async function fetchTaobaoProductReviews(options: TaobaoFetchOptions): Promise<CollectResult> {
+  if (options.signal.aborted) throw collectorError('CANCELLED', '任务已取消')
+  if (isDeadEcommerceUrl(options.url)) {
+    throw collectorError('EMPTY_RESULT', '该淘宝/天猫链接已失效或已下架（商品百科 404）')
+  }
+  const cooldownUntil = getTaobaoCooldownUntil()
+  if (cooldownUntil) {
+    throw collectorError('PLATFORM_BLOCKED', `淘宝评价处于防风控冷却期（预计解封：${cooldownUntil}），请稍后再试或使用「评价文本导入」`)
+  }
+  const itemId = extractTaobaoItemId(options.url)
+  if (!itemId) throw collectorError('INVALID_ARGUMENT', '无法从淘宝/天猫链接识别商品 ID')
+
+  const mode: EcommerceCollectMode = options.mode ?? 'safe_probe'
+  const sortMode: CommentSortMode = options.sortMode ?? 'hot'
+  const reviewFilter: ReviewFilter = options.reviewFilter ?? 'all_hot'
+  const includeReplies = options.includeReplies ?? true
+  const maxComments = Math.max(1, Math.floor(options.maxComments ?? 60))
+  const maxPages = Math.min(MAX_HTTP_PAGES, Math.max(1, Math.floor(options.maxParentPages ?? 2)))
+  const fetchFn = options.fetchFn ?? fetch
+
+  if (!options.cookie?.trim() && mode !== 'guarded_comments') {
+    const probed = await probeTaobaoTitle(options.url, fetchFn, options.signal)
+    options.onProgress?.(0)
+    return {
+      content: makeDefaultContent(itemId, options.url, probed),
+      comments: [],
+      totalFetched: 0,
+      warnings: ['taobao_auth_or_paste_required'],
+      fetchStats: buildStats(sortMode, 0, 1, 1, 1, [])
+    }
+  }
+
+  if (mode === 'guarded_comments') {
+    const captureFn = options.browserCaptureFn ?? captureTaobaoReviewsInBrowser
+    const cap = Math.min(4, maxPages)
+    let res: TaobaoBrowserCaptureResult
+    try {
+      res = await captureFn({
+        url: options.url, itemId, maxPages: cap, cookie: options.cookie, profileDir: options.profileDir,
+        sortMode, reviewFilter, signal: options.signal, onRisk: () => recordTaobaoRiskCooldown()
+      })
+    } catch (err) {
+      if (err && typeof err === 'object' && 'code' in err && err.code === 'PLATFORM_BLOCKED') recordTaobaoRiskCooldown()
+      throw err
+    }
+
+    const comments: CollectedComment[] = []
+    const seen = new Set<string>()
+    let content = makeDefaultContent(itemId, options.url, res.title)
+    for (const payload of res.payloads) {
+      const parsed = parseTaobaoRatePayload(payload, itemId, { url: options.url, title: res.title })
+      content = parsed.content
+      mergeComments(comments, seen, parsed.comments, maxComments, includeReplies)
+    }
+    if (res.riskTriggered) {
+      recordTaobaoRiskCooldown()
+      if (comments.length === 0) {
+        throw collectorError('PLATFORM_BLOCKED', `淘宝触发风控校验（${res.riskReason || 'RGV587'}），已进入 6 小时冷却保护`)
+      }
+    }
+    const totalFetched = countComments(comments)
+    options.onProgress?.(totalFetched)
+    const warnings = [
+      ...(res.riskTriggered ? ['taobao_risk_cooldown'] : []),
+      ...(totalFetched === 0 ? ['taobao_comments_empty'] : [])
+    ]
+    return {
+      content, comments, totalFetched, warnings,
+      fetchStats: buildStats(sortMode, res.pagesCaptured, cap, Math.max(1, res.pagesCaptured), cap, comments)
+    }
+  }
+
+  const cookieMap = parseCookieMap(options.cookie)
+  const comments: CollectedComment[] = []
+  const seen = new Set<string>()
+  const warnings: string[] = []
+  let content = makeDefaultContent(itemId, options.url)
+  let parentPagesFetched = 0
+  let totalRequestsUsed = 0
+
+  const requestPage = async (pageNo: number, allowRetry: boolean): Promise<Record<string, unknown>> => {
+    const dataJson = JSON.stringify({
+      auctionNumId: itemId, pageNo: String(pageNo), pageSize: '20',
+      rateType: reviewFilter === 'negative' ? '-1' : '',
+      orderType: sortMode === 'latest' ? 'feedbackdate' : '',
+      filter: reviewFilter === 'append' ? 'append' : reviewFilter === 'with_media' ? 'pic' : ''
+    })
+    const t = String(Date.now())
+    const token = (cookieMap.get('_m_h5_tk') ?? '').split('_')[0] ?? ''
+    const params = new URLSearchParams({
+      jsv: '2.7.2', appKey: TAOBAO_APP_KEY, t, sign: signTaobaoMtop(token, t, dataJson, TAOBAO_APP_KEY),
+      api: 'mtop.taobao.rate.detaillist.get', v: '6.0', type: 'originaljson', dataType: 'json', data: dataJson
+    })
+    totalRequestsUsed += 1
+    const res = await fetchFn(`${MTOP_ENDPOINT}?${params.toString()}`, {
+      method: 'GET',
+      headers: {
+        'user-agent': DESKTOP_UA, referer: options.url, accept: 'application/json, text/plain, */*',
+        'accept-language': 'zh-CN,zh;q=0.9',
+        cookie: Array.from(cookieMap.entries()).map(([k, v]) => `${k}=${v}`).join('; ')
+      },
+      signal: options.signal
+    })
+    absorbSetCookies(res.headers, cookieMap)
+    const bodyText = await res.text()
+    if (RISK_RET_RE.test(bodyText) || res.status === 429) {
+      throw collectorError('PLATFORM_BLOCKED', '淘宝 MTOP 接口返回风控拦截（RGV587/x5sec）')
+    }
+    if (!res.ok) throw collectorError('NETWORK_TIMEOUT', `淘宝 MTOP 接口返回 HTTP ${res.status}`)
+    const parsedJson = unwrapTaobaoJsonp(bodyText)
+    if (!parsedJson) throw collectorError('PLATFORM_BLOCKED', '淘宝 MTOP 接口返回非 JSON 响应，可能触发风控')
+
+    const payload = asRecord(parsedJson)
+    const retText = asArray(payload.ret).map(String).join(' | ')
+    if (RISK_RET_RE.test(retText)) throw collectorError('PLATFORM_BLOCKED', `淘宝 MTOP 风控拦截：${retText}`)
+    if (TOKEN_RET_RE.test(retText)) {
+      if (allowRetry) return requestPage(pageNo, false)
+      throw collectorError('AUTH_REQUIRED', `淘宝 MTOP Token 刷新后仍失效：${retText}`)
+    }
+    return payload
+  }
+
+  for (let pageNo = 1; pageNo <= maxPages; pageNo += 1) {
+    if (options.signal.aborted) throw collectorError('CANCELLED', '任务已取消')
+    if (comments.length >= maxComments) break
+    let payload: Record<string, unknown>
+    try {
+      payload = await requestPage(pageNo, true)
+    } catch (error) {
+      if (error && typeof error === 'object' && 'code' in error && error.code === 'PLATFORM_BLOCKED') {
+        recordTaobaoRiskCooldown()
+        if (comments.length > 0) { warnings.push('taobao_risk_cooldown'); break }
+      }
+      throw error
+    }
+    parentPagesFetched += 1
+    const parsed = parseTaobaoRatePayload(payload, itemId, { url: options.url })
+    content = parsed.content
+    const added = mergeComments(comments, seen, parsed.comments, maxComments, includeReplies)
+    options.onProgress?.(countComments(comments))
+    if (added === 0 || parsed.hasNext === false || comments.length >= maxComments) break
+    if (pageNo < maxPages) await jitterDelay(2_600, 4_200, options.signal)
+  }
+
+  const totalFetched = countComments(comments)
+  if (totalFetched === 0 && !warnings.includes('taobao_comments_empty')) warnings.push('taobao_comments_empty')
+  return {
+    content, comments, totalFetched, warnings,
+    fetchStats: buildStats(sortMode, parentPagesFetched, maxPages, totalRequestsUsed, maxPages + 1, comments)
+  }
+}

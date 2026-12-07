@@ -55,14 +55,7 @@ async function jitterDelay(minMs: number, maxMs: number, signal: AbortSignal): P
   const wait = minMs + Math.floor(Math.random() * Math.max(1, maxMs - minMs))
   await new Promise<void>((resolve) => {
     const timer = setTimeout(resolve, wait)
-    signal.addEventListener(
-      'abort',
-      () => {
-        clearTimeout(timer)
-        resolve()
-      },
-      { once: true }
-    )
+    signal.addEventListener('abort', () => { clearTimeout(timer); resolve() }, { once: true })
   })
 }
 
@@ -76,17 +69,12 @@ async function getJson(
     'user-agent': UA,
     referer,
     accept: 'application/json, text/plain, */*',
-    'accept-language': 'zh-CN,zh;q=0.9'
+    'accept-language': 'zh-CN,zh;q=0.9',
+    ...(cookie ? { cookie } : {})
   }
-  if (cookie) headers.cookie = cookie
-
   const response = await fetch(url, { headers, signal })
-
   if (response.status === 412) {
-    throw collectorError(
-      'PLATFORM_BLOCKED',
-      'Bilibili 风控拦截（HTTP 412），已立即停机保护，请稍后重试'
-    )
+    throw collectorError('PLATFORM_BLOCKED', 'Bilibili 风控拦截（HTTP 412），已立即停机保护，请稍后重试')
   }
   if (!response.ok) {
     throw collectorError('NETWORK_TIMEOUT', `Bilibili 接口返回 HTTP ${response.status}`)
@@ -95,16 +83,10 @@ async function getJson(
   const payload = asRecord(await response.json())
   const code = asNumber(payload.code, -1)
   if (code === -412 || code === -352) {
-    throw collectorError(
-      'PLATFORM_BLOCKED',
-      `Bilibili 风控拦截（${code}），已停止请求避免触发频繁风控`
-    )
+    throw collectorError('PLATFORM_BLOCKED', `Bilibili 风控拦截（${code}），已停止请求避免触发频繁风控`)
   }
   if (code !== 0) {
-    throw collectorError(
-      'EMPTY_RESULT',
-      `Bilibili 接口错误 (${code})：${asString(payload.message, '未知错误')}`
-    )
+    throw collectorError('EMPTY_RESULT', `Bilibili 接口错误 (${code})：${asString(payload.message, '未知错误')}`)
   }
   return asRecord(payload.data)
 }
@@ -141,27 +123,73 @@ export type ParsedCommentPage = {
   comments: CollectedComment[]
   next: string | null
   isEnd: boolean
+  cursorAllCount?: number
+}
+
+function parseBilibiliReplyRecord(
+  raw: unknown,
+  parentId: string | null,
+  depth: number,
+  includeInline: boolean
+): CollectedComment | null {
+  const reply = asRecord(raw)
+  const rpidNum = asNumber(reply.rpid)
+  const rpidStr = asString(reply.rpid_str).trim() || (rpidNum > 0 ? String(rpidNum) : '')
+  if (!rpidStr) return null
+
+  const inlineReplies: CollectedComment[] = []
+  if (includeInline) {
+    const seenInline = new Set<string>()
+    for (const subRaw of asArray(reply.replies)) {
+      const sub = parseBilibiliReplyRecord(subRaw, rpidStr, 2, false)
+      if (!sub || seenInline.has(sub.platformCommentId)) continue
+      seenInline.add(sub.platformCommentId)
+      inlineReplies.push(sub)
+    }
+  }
+
+  return {
+    platformCommentId: rpidStr,
+    parentPlatformCommentId: parentId,
+    text: asString(asRecord(reply.content).message),
+    likeCount: asNumber(reply.like),
+    replyCount: asNumber(reply.rcount),
+    publishedAt: unixToIso(reply.ctime),
+    depth,
+    replies: inlineReplies
+  }
 }
 
 export function parseCommentPage(payload: unknown): ParsedCommentPage {
   const data = asRecord(payload)
-  const replies = asArray(data.replies)
   const cursor = asRecord(data.cursor)
+  const upperTop = asRecord(asRecord(data.upper).top)
+  const rawSources: unknown[] = [
+    ...(Object.keys(upperTop).length > 0 ? [upperTop] : []),
+    ...asArray(data.top_replies),
+    ...asArray(data.hots),
+    ...asArray(data.replies)
+  ]
 
-  const comments: CollectedComment[] = replies.map((item) => {
-    const reply = asRecord(item)
-
-    return {
-      platformCommentId: String(asNumber(reply.rpid)),
-      parentPlatformCommentId: null,
-      text: asString(asRecord(reply.content).message),
-      likeCount: asNumber(reply.like),
-      replyCount: asNumber(reply.rcount),
-      publishedAt: unixToIso(reply.ctime),
-      depth: 1,
-      replies: []
+  const comments: CollectedComment[] = []
+  const byId = new Map<string, CollectedComment>()
+  for (const item of rawSources) {
+    const parsed = parseBilibiliReplyRecord(item, null, 1, true)
+    if (!parsed) continue
+    const existing = byId.get(parsed.platformCommentId)
+    if (existing) {
+      const seenSub = new Set(existing.replies.map((r) => r.platformCommentId))
+      for (const sub of parsed.replies) {
+        if (!seenSub.has(sub.platformCommentId)) {
+          seenSub.add(sub.platformCommentId)
+          existing.replies.push(sub)
+        }
+      }
+      continue
     }
-  })
+    byId.set(parsed.platformCommentId, parsed)
+    comments.push(parsed)
+  }
 
   const paginationReply = asRecord(cursor.pagination_reply)
   const nextOffset = asString(paginationReply.next_offset).trim()
@@ -170,29 +198,27 @@ export function parseCommentPage(payload: unknown): ParsedCommentPage {
     nextValue !== undefined && nextValue !== null && nextValue !== 0
       ? String(nextValue)
       : nextOffset || null
+  const cursorAllCount =
+    typeof cursor.all_count === 'number' && Number.isFinite(cursor.all_count)
+      ? cursor.all_count
+      : undefined
 
   return {
     comments,
     next,
-    isEnd: Boolean(cursor.is_end) || next === null
+    isEnd: Boolean(cursor.is_end) || next === null,
+    ...(cursorAllCount !== undefined ? { cursorAllCount } : {})
   }
 }
 
 export function parseReplyPage(payload: unknown, rootId: string): CollectedComment[] {
   const data = asRecord(payload)
-  return asArray(data.replies).map((item) => {
-    const reply = asRecord(item)
-    return {
-      platformCommentId: String(asNumber(reply.rpid)),
-      parentPlatformCommentId: rootId,
-      text: asString(asRecord(reply.content).message),
-      likeCount: asNumber(reply.like),
-      replyCount: asNumber(reply.rcount),
-      publishedAt: unixToIso(reply.ctime),
-      depth: 2,
-      replies: []
-    }
-  })
+  const out: CollectedComment[] = []
+  for (const item of asArray(data.replies)) {
+    const parsed = parseBilibiliReplyRecord(item, rootId, 2, false)
+    if (parsed) out.push(parsed)
+  }
+  return out
 }
 
 export type FetchCommentsOptions = {
@@ -206,6 +232,7 @@ export type FetchCommentsOptions = {
   maxReplyRoots?: number
   maxReplyPagesPerRoot?: number
   maxTotalRequests?: number
+  expectedTotalCount?: number
   onProgress?: (fetched: number) => void
 }
 
@@ -243,11 +270,14 @@ export async function fetchBilibiliComments(options: FetchCommentsOptions): Prom
     : parentPageCap + (options.includeReplies ? replyRootsCap * replyPagesPerRootCap : 0)
 
   const effectiveCookie = await ensureBilibiliGuestBuvid(options.signal, options.cookie)
+  const hasSessData = /(?:^|;\s*)SESSDATA=[^;\s]+/i.test(effectiveCookie ?? '')
   const wbiKeys = await getBilibiliWbiKeys(options.signal, effectiveCookie)
   let useWbi = Boolean(wbiKeys)
   let cursor: string | null = null
   let rateLimited = false
   let reachedEnd = false
+  let lastPageIsEnd = false
+  let firstPageCursorAllCount: number | undefined
   let parentPagesFetched = 0
   let replyRootsExpanded = 0
   let replyRequestsFetched = 0
@@ -307,10 +337,15 @@ export async function fetchBilibiliComments(options: FetchCommentsOptions): Prom
 
     parentPagesFetched += 1
     const page = parseCommentPage(rawPage)
+    if (parentPagesFetched === 1 && page.cursorAllCount !== undefined) {
+      firstPageCursorAllCount = page.cursorAllCount
+    }
+    lastPageIsEnd = page.isEnd
     for (const comment of page.comments) {
       if (collected.length >= options.maxComments) break
       if (seenRoots.has(comment.platformCommentId)) continue
       seenRoots.add(comment.platformCommentId)
+      if (!options.includeReplies) comment.replies = []
       collected.push(comment)
     }
 
@@ -332,6 +367,19 @@ export async function fetchBilibiliComments(options: FetchCommentsOptions): Prom
     ) {
       await jitterDelay(350, 650, options.signal)
     }
+  }
+
+  const expectedTotal = Math.max(firstPageCursorAllCount ?? 0, options.expectedTotalCount ?? 0)
+  if (
+    !hasSessData &&
+    parentPagesFetched === 1 &&
+    lastPageIsEnd &&
+    collected.length >= 1 &&
+    collected.length <= 5 &&
+    expectedTotal > collected.length + 3 &&
+    !warnings.includes('bilibili_guest_top_preview')
+  ) {
+    warnings.push('bilibili_guest_top_preview')
   }
 
   if (
@@ -366,7 +414,7 @@ export async function fetchBilibiliComments(options: FetchCommentsOptions): Prom
         break
       }
 
-      const seenReplies = new Set<string>()
+      const seenReplies = new Set<string>(comment.replies.map((r) => r.platformCommentId))
       let expandedThisRoot = false
 
       for (let pn = 1; pn <= replyPagesPerRootCap; pn += 1) {
@@ -406,6 +454,9 @@ export async function fetchBilibiliComments(options: FetchCommentsOptions): Prom
         }
       }
 
+      if (sortMode === 'hot' && comment.replies.length > 1) {
+        comment.replies.sort((a, b) => b.likeCount - a.likeCount)
+      }
       if (expandedThisRoot) replyRootsExpanded += 1
     }
   }
@@ -461,16 +512,8 @@ export async function fetchBilibiliCreatorVideos(
   }
 
   const params: Record<string, string | number> = {
-    mid: cleanMid,
-    ps: limit,
-    tid: 0,
-    pn: 1,
-    order: 'pubdate',
-    platform: 'web',
-    web_location: 1550101
-  }
-  if (options.keyword?.trim()) {
-    params.keyword = options.keyword.trim()
+    mid: cleanMid, ps: limit, tid: 0, pn: 1, order: 'pubdate', platform: 'web', web_location: 1550101,
+    ...(options.keyword?.trim() ? { keyword: options.keyword.trim() } : {})
   }
 
   const signedQuery = encodeWbiParams(params, wbiKeys.imgKey, wbiKeys.subKey)
