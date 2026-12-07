@@ -1,3 +1,8 @@
+import type {
+  CommentHotVoiceSummary,
+  CommentSortMode,
+  CommentThreadDebateItem
+} from './social-collect'
 import { apiFetch } from './client'
 import { readPostSse } from './sse'
 
@@ -153,6 +158,7 @@ export {
   cancelCommentJob,
   collectComments,
   createCommentJob,
+  discoverSocialVideos,
   fetchBilibiliCreator,
   fetchCapabilities,
   getCommentJob,
@@ -160,13 +166,24 @@ export {
   type BilibiliCreatorFeedResult,
   type BilibiliCreatorVideoItem,
   type CapabilitiesResponse,
+  type CollectCandidateAdvisory,
+  type CollectContentKind,
   type CollectResponse,
+  type CollectWorthinessTier,
+  type CommentFetchStats,
+  type CommentHotVoiceSummary,
   type CommentJobStatus,
   type CommentJobView,
   type CommentRow,
+  type CommentSortMode,
+  type CommentThreadDebateItem,
+  type CommentThreadDebateKind,
+  type DiscoverSocialVideosOrder,
+  type DiscoverSocialVideosResult,
   type PlatformAuthMode,
   type PlatformCapabilityItem,
   type PlatformRiskLevel,
+  type SocialVideoCandidate,
   type StoredCommentRow,
   type XhsCollectMode
 } from './social-collect'
@@ -561,8 +578,16 @@ export type CommentInsightSourcePlatform =
   | 'bilibili' | 'douyin' | 'xiaohongshu' | 'taobao' | 'jd' | 'pasted' | 'other'
 
 export type CommentInsightSnippet = {
-  id: string; text: string; author?: string | null; likeCount: number
-  replyCount: number; stance: CommentInsightStance; dimensions: string[]; isReply?: boolean
+  id: string
+  text: string
+  author?: string | null
+  likeCount: number
+  replyCount: number
+  stance: CommentInsightStance
+  dimensions: string[]
+  isReply?: boolean
+  parentId?: string | null
+  parentQuote?: string | null
 }
 
 export type CommentInsightDimensionSummary = {
@@ -577,9 +602,18 @@ export type CommentInsightTopicIdea = {
 export type CommentInsightFaqItem = { question: string; frequency: number; sampleComment: string }
 
 export type CommentInsightsInput = {
-  contentId?: string; url?: string; rawText?: string
-  sourcePlatform?: CommentInsightSourcePlatform; productName?: string
-  category?: 'auto' | 'daily_care' | 'general'; maxComments?: number; includeReplies?: boolean
+  contentId?: string
+  url?: string
+  rawText?: string
+  sourcePlatform?: CommentInsightSourcePlatform
+  productName?: string
+  category?: 'auto' | 'daily_care' | 'general'
+  maxComments?: number
+  includeReplies?: boolean
+  sortMode?: CommentSortMode
+  maxParentPages?: number
+  maxReplyRoots?: number
+  maxReplyPagesPerRoot?: number
 }
 
 export type CommentInsightsResult = {
@@ -597,6 +631,10 @@ export type CommentInsightsResult = {
   topPraises: CommentInsightSnippet[]; topComplaints: CommentInsightSnippet[]; topQuestions: CommentInsightSnippet[]
   faqItems: CommentInsightFaqItem[]; topicIdeas: CommentInsightTopicIdea[]
   complianceReminders: string[]; warnings: string[]; markdownBrief: string; generatedAt: string
+  hotVoice?: CommentHotVoiceSummary
+  topParentHot?: CommentInsightSnippet[]
+  topReplyHot?: CommentInsightSnippet[]
+  threadDebates?: CommentThreadDebateItem[]
 }
 
 export function analyzeCommentInsights(

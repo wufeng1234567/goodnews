@@ -65,6 +65,34 @@ export const SEARCH_SCENE_CATEGORIES: SearchSceneCategory[] = [
     ]
   },
   {
+    id: 'consumer_reviews',
+    label: '消费口碑',
+    presets: [
+      {
+        label: '洗衣液多品横评',
+        query: '洗衣液 测评 横评',
+        scope: 'domestic',
+        timeRange: '90d',
+        focusPreset: 'alternatives',
+        customPrompt: '对比真实去渍力、留香与性价比，排除纯商单软广'
+      },
+      {
+        label: '日化洗护避坑红黑榜',
+        query: '香氛洗衣液 避坑 成分',
+        scope: 'domestic',
+        timeRange: '90d',
+        focusPreset: 'pitfalls'
+      },
+      {
+        label: '帕尼缇娜 / 竞品口碑',
+        query: '洗衣液 留香 去渍 对比',
+        scope: 'domestic',
+        timeRange: 'all',
+        focusPreset: 'auto'
+      }
+    ]
+  },
+  {
     id: 'learn',
     label: '学习教程',
     presets: [
@@ -174,6 +202,7 @@ export const SEARCH_CHANNEL_META: Array<{ id: KeywordSearchChannel; label: strin
   { id: 'x', label: 'X 推文' },
   { id: 'reddit', label: 'Reddit' },
   { id: 'web', label: 'AI 联网' },
+  { id: 'bilibili', label: 'B站视频' },
   { id: 'domestic_news', label: '国内新闻' },
   { id: 'zh_guides', label: '中文攻略' },
   { id: 'github', label: 'GitHub' },
@@ -184,6 +213,7 @@ export const SEARCH_CHANNEL_LABEL_MAP: Record<KeywordSearchChannel, string> = {
   x: 'X 推文',
   reddit: 'Reddit 讨论',
   web: 'AI 联网',
+  bilibili: 'B站视频',
   domestic_news: '国内新闻',
   zh_guides: '中文攻略',
   github: 'GitHub 项目',
@@ -202,6 +232,7 @@ export const SEARCH_CHANNEL_BADGE: Record<KeywordSearchChannel, string> = {
   x: 'X',
   reddit: 'Reddit',
   web: 'AI 联网',
+  bilibili: 'B站',
   domestic_news: '国内新闻',
   zh_guides: '攻略',
   github: 'GitHub',
@@ -212,11 +243,20 @@ export function formatSearchTime(value: string | null): string {
   return formatExactTime(value)
 }
 
+function formatCompactCount(n: number): string {
+  if (n >= 10000) return `${(n / 10000).toFixed(1).replace(/\.0$/, '')}万`
+  return String(n)
+}
+
 export function formatSearchMetrics(item: KeywordSearchItem): string {
   const m = item.metrics
-  if (typeof m.likes === 'number' && m.likes > 0) return `♥ ${m.likes}`
-  if (typeof m.stars === 'number' && m.stars > 0) return `★ ${m.stars}`
-  if (typeof m.points === 'number' && m.points > 0) return `${m.points} 分`
-  if (typeof m.comments === 'number' && m.comments > 0) return `${m.comments} 回复`
-  return ''
+  const parts: string[] = []
+  if (typeof m.views === 'number' && m.views > 0) parts.push(`${formatCompactCount(m.views)}播`)
+  if (typeof m.likes === 'number' && m.likes > 0) parts.push(`♥ ${m.likes}`)
+  if (typeof m.stars === 'number' && m.stars > 0) parts.push(`★ ${m.stars}`)
+  if (typeof m.points === 'number' && m.points > 0) parts.push(`${m.points} 分`)
+  if (typeof m.comments === 'number' && m.comments > 0) parts.push(`${m.comments}评`)
+  if (typeof m.favorites === 'number' && m.favorites > 0) parts.push(`${formatCompactCount(m.favorites)}藏`)
+  if (typeof m.danmaku === 'number' && m.danmaku > 0) parts.push(`${formatCompactCount(m.danmaku)}弹`)
+  return parts.slice(0, 3).join(' · ')
 }

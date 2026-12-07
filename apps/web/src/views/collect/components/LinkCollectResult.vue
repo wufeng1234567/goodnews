@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import {
   analyzeCommentInsights,
   type CollectResponse,
@@ -7,6 +7,8 @@ import {
   type CommentJobView
 } from '@/api/resources'
 import CommentInsightsPanel from '@/components/CommentInsightsPanel.vue'
+
+type CommentFilterMode = 'all' | 'parent' | 'reply'
 
 const props = defineProps<{
   result: CollectResponse | null
@@ -22,6 +24,7 @@ const props = defineProps<{
   loading: boolean
   error: string | null
   exportTip: string | null
+  autoAnalyze?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -34,11 +37,30 @@ const insightOpen = ref(false)
 const insightLoading = ref(false)
 const insightError = ref<string | null>(null)
 const insightResult = ref<CommentInsightsResult | null>(null)
+const commentFilter = ref<CommentFilterMode>('all')
 let insightController: AbortController | null = null
 
 const hasComments = computed(
   () => props.tableRows.length > 0 && (props.result?.totalFetched ?? 0) > 0
 )
+
+const fetchStats = computed(() => props.result?.fetchStats ?? null)
+
+const parentRowCount = computed(
+  () => props.tableRows.filter((row) => row.parentPlatformCommentId === null).length
+)
+const replyRowCount = computed(
+  () => props.tableRows.filter((row) => row.parentPlatformCommentId !== null).length
+)
+const filteredRows = computed(() => {
+  if (commentFilter.value === 'parent') {
+    return props.tableRows.filter((row) => row.parentPlatformCommentId === null)
+  }
+  if (commentFilter.value === 'reply') {
+    return props.tableRows.filter((row) => row.parentPlatformCommentId !== null)
+  }
+  return props.tableRows
+})
 
 const METRIC_LABELS: Record<string, string> = {
   likes: '赞',
@@ -82,12 +104,31 @@ function resetInsights() {
   insightResult.value = null
 }
 
-watch(() => props.result, resetInsights)
+watch(
+  () => props.result,
+  (next) => {
+    resetInsights()
+    commentFilter.value = 'all'
+    if (
+      props.autoAnalyze &&
+      next &&
+      next.localContentId?.trim() &&
+      next.totalFetched > 0 &&
+      ((next.rows?.length ?? 0) > 0 || next.comments.length > 0)
+    ) {
+      void nextTick().then(() => runInsights())
+    }
+  }
+)
 onBeforeUnmount(() => insightController?.abort())
 
 async function runInsights() {
   const contentId = props.result?.localContentId?.trim()
-  if (!contentId || !hasComments.value) return
+  const hasAny =
+    hasComments.value ||
+    (props.result?.comments.length ?? 0) > 0 ||
+    (props.result?.rows?.length ?? 0) > 0
+  if (!contentId || !hasAny) return
   insightController?.abort()
   const controller = new AbortController()
   insightController = controller
@@ -177,6 +218,13 @@ function warningText(key: string): string {
             {{ result.totalFetched }} 条评论 ·
             <a :href="result.content.url" target="_blank" rel="noreferrer">打开原链接 ↗</a>
           </p>
+          <p v-if="fetchStats" class="lcr__stats-line">
+            实际请求 {{ fetchStats.totalRequestsUsed }}/{{ fetchStats.requestBudget }} 次 · 父评
+            {{ fetchStats.parentCommentsCount }} 条 · 楼中楼
+            {{ fetchStats.replyCommentsCount }} 条（{{
+              fetchStats.sortMode === 'hot' ? '热评排序' : '最新排序'
+            }}）
+          </p>
         </div>
         <div class="lcr__exports">
           <button
@@ -235,25 +283,60 @@ function warningText(key: string): string {
         </button>
       </div>
 
-      <div v-else class="lcr__table-wrap">
-        <table class="lcr__table">
-          <thead>
-            <tr>
-              <th>点赞</th>
-              <th>回复</th>
-              <th>评论内容</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="comment in tableRows" :key="comment.platformCommentId">
-              <td>{{ comment.likeCount }}</td>
-              <td>{{ comment.replyCount }}</td>
-              <td class="lcr__text" :class="{ 'is-reply': comment.parentPlatformCommentId !== null }">
-                {{ comment.text }}
-              </td>
-            </tr>
-          </tbody>
-        </table>
+      <div v-else class="lcr__table-section">
+        <div class="lcr__filter-bar" role="tablist" aria-label="评论层级筛选">
+          <button
+            type="button"
+            class="lcr__filter-pill"
+            :class="{ 'is-active': commentFilter === 'all' }"
+            @click="commentFilter = 'all'"
+          >
+            全部 ({{ tableRows.length }})
+          </button>
+          <button
+            type="button"
+            class="lcr__filter-pill"
+            :class="{ 'is-active': commentFilter === 'parent' }"
+            @click="commentFilter = 'parent'"
+          >
+            仅父热评 ({{ parentRowCount }})
+          </button>
+          <button
+            type="button"
+            class="lcr__filter-pill"
+            :class="{ 'is-active': commentFilter === 'reply' }"
+            @click="commentFilter = 'reply'"
+          >
+            仅楼中楼热评 ({{ replyRowCount }})
+          </button>
+        </div>
+
+        <div class="lcr__table-wrap">
+          <table class="lcr__table">
+            <thead>
+              <tr>
+                <th>点赞</th>
+                <th>回复</th>
+                <th>评论内容</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-if="filteredRows.length === 0">
+                <td colspan="3" class="lcr__filter-empty">当前筛选下暂无评论</td>
+              </tr>
+              <tr v-for="comment in filteredRows" :key="comment.platformCommentId">
+                <td>{{ comment.likeCount }}</td>
+                <td>{{ comment.replyCount }}</td>
+                <td class="lcr__text" :class="{ 'is-reply': comment.parentPlatformCommentId !== null }">
+                  <span v-if="comment.parentPlatformCommentId !== null" class="lcr__reply-tag">
+                    ↳ 楼中楼
+                  </span>
+                  {{ comment.text }}
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
       </div>
     </div>
   </section>
@@ -288,6 +371,10 @@ function warningText(key: string): string {
 .lcr__meta { margin: 4px 0 0; font-size: 12px; color: var(--os-text-3); }
 .lcr__meta a { color: var(--os-primary); text-decoration: none; }
 .lcr__meta a:hover { text-decoration: underline; }
+.lcr__stats-line {
+  margin: 4px 0 0; padding: 3px 8px; border-radius: 6px; background: var(--os-bg-subtle);
+  color: var(--os-text-2); font-size: 11.5px; font-variant-numeric: tabular-nums; display: inline-block;
+}
 .lcr__exports { display: flex; gap: 6px; flex-wrap: wrap; }
 .lcr__exports button {
   height: 28px; padding: 0 10px; border: 1px solid var(--os-border); border-radius: 7px;
@@ -327,7 +414,18 @@ function warningText(key: string): string {
   background: var(--gn-card); color: var(--os-primary); font-size: 12px; font-weight: 500; cursor: pointer; white-space: nowrap;
 }
 .lcr__go-import:hover { background: var(--gn-accent-soft); }
-.lcr__table-wrap { max-height: 420px; overflow: auto; border-top: 1px solid var(--os-border-soft); }
+.lcr__table-section { display: flex; flex-direction: column; gap: 6px; border-top: 1px solid var(--os-border-soft); padding-top: 8px; }
+.lcr__filter-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.lcr__filter-pill {
+  height: 24px; padding: 0 9px; border: 1px solid var(--os-border-soft); border-radius: 999px;
+  background: var(--os-bg-subtle); color: var(--os-text-3); font-size: 11.5px; cursor: pointer; white-space: nowrap;
+}
+.lcr__filter-pill:hover { border-color: var(--os-primary); color: var(--os-primary); }
+.lcr__filter-pill.is-active {
+  border-color: transparent; background: var(--gn-accent-soft); color: var(--os-primary); font-weight: 600;
+}
+.lcr__filter-empty { text-align: center; color: var(--os-text-4); padding: 16px 0; font-size: 12px; }
+.lcr__table-wrap { max-height: 420px; overflow: auto; }
 .lcr__table-wrap::-webkit-scrollbar { width: 4px; height: 4px; }
 .lcr__table-wrap::-webkit-scrollbar-track { background: transparent; }
 .lcr__table-wrap::-webkit-scrollbar-thumb { background: transparent; border-radius: 999px; }
@@ -343,5 +441,9 @@ function warningText(key: string): string {
 .lcr__table th:nth-child(2), .lcr__table td:nth-child(2) { width: 56px; white-space: nowrap; }
 .lcr__text { white-space: pre-wrap; color: var(--os-text); line-height: 1.45; }
 .lcr__text.is-reply { padding-left: 20px; color: var(--os-text-2); }
+.lcr__reply-tag {
+  display: inline-block; margin-right: 6px; padding: 0 5px; border-radius: 4px;
+  background: var(--gn-accent-soft); color: var(--os-primary); font-size: 10.5px; font-weight: 600;
+}
 @keyframes lcr-shimmer { 0% { background-position: 200% 0; } 100% { background-position: -200% 0; } }
 </style>

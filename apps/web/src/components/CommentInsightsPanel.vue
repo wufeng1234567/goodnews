@@ -6,9 +6,10 @@ import type {
   CommentInsightSourcePlatform,
   CommentInsightsResult
 } from '@/api/resources'
+import CommentThreadInsightsSection from './CommentThreadInsightsSection.vue'
 
 type PromoTab = 'topics' | 'faq' | 'quotes'
-type QuoteStanceTab = 'complaint' | 'praise' | 'question'
+type QuoteStanceTab = 'complaint' | 'praise' | 'question' | 'parentHot' | 'replyHot'
 
 const PLATFORM_LABELS: Record<CommentInsightSourcePlatform, string> = {
   bilibili: 'B站',
@@ -91,6 +92,8 @@ const activeQuotes = computed<CommentInsightSnippet[]>(() => {
   if (!r) return []
   if (quoteTab.value === 'praise') return r.topPraises
   if (quoteTab.value === 'question') return r.topQuestions
+  if (quoteTab.value === 'parentHot') return r.topParentHot ?? []
+  if (quoteTab.value === 'replyHot') return r.topReplyHot ?? []
   return r.topComplaints
 })
 
@@ -117,6 +120,9 @@ watch(
 
     if (next.topComplaints.length > 0) quoteTab.value = 'complaint'
     else if (next.topPraises.length > 0) quoteTab.value = 'praise'
+    else if (next.topQuestions.length > 0) quoteTab.value = 'question'
+    else if (next.topParentHot?.length) quoteTab.value = 'parentHot'
+    else if (next.topReplyHot?.length) quoteTab.value = 'replyHot'
     else quoteTab.value = 'question'
   },
   { immediate: true }
@@ -229,31 +235,13 @@ async function copyHookTitle(title: string, index: number) {
           <span class="cip-tag is-soft" title="自动识别的评价分析品类">{{ categoryLabel }}</span>
         </div>
         <div class="cip-head__ops">
-          <button
-            type="button"
-            class="cip-btn"
-            title="复制 Markdown 洞察简报，便于直接粘贴至协作文档"
-            @click="void copyMarkdown()"
-          >
+          <button type="button" class="cip-btn" title="复制 Markdown 洞察简报，便于直接粘贴至协作文档" @click="void copyMarkdown()">
             {{ copiedMd ? '已复制' : '复制 MD' }}
           </button>
-          <button
-            type="button"
-            class="cip-btn cip-btn--accent"
-            title="下载 Markdown 简报，可直接存入 MyVibe 文档库"
-            @click="exportMarkdown"
-          >
+          <button type="button" class="cip-btn cip-btn--accent" title="下载 Markdown 简报，可直接存入 MyVibe 文档库" @click="exportMarkdown">
             {{ exportedMd ? '已导出' : '导出 MD' }}
           </button>
-          <button
-            v-if="closable"
-            type="button"
-            class="cip-btn"
-            title="收起口碑洞察面板"
-            @click="emit('close')"
-          >
-            收起
-          </button>
+          <button v-if="closable" type="button" class="cip-btn" title="收起口碑洞察面板" @click="emit('close')">收起</button>
         </div>
       </header>
 
@@ -286,6 +274,8 @@ async function copyHookTitle(title: string, index: number) {
           <span class="is-question" :style="{ width: barPct(result.stats.questionCount, sentimentTotal) }" />
         </div>
       </div>
+
+      <CommentThreadInsightsSection :hot-voice="result.hotVoice" :thread-debates="result.threadDebates" />
 
       <ul v-if="result.warnings.length > 0" class="cip-warnings">
         <li v-for="w in result.warnings" :key="w">{{ w }}</li>
@@ -374,41 +364,14 @@ async function copyHookTitle(title: string, index: number) {
       <section class="cip-group" aria-label="宣推实战">
         <header class="cip-group__head cip-group__head--tabs">
           <div class="cip-tabs" role="tablist" aria-label="宣推实战视图">
-            <button
-              type="button"
-              role="tab"
-              class="cip-tab"
-              :class="{ 'is-active': activeTab === 'topics' }"
-              :aria-selected="activeTab === 'topics'"
-              title="按痛点与高频卖点提炼的短视频或图文选题钩子"
-              @click="activeTab = 'topics'"
-            >
-              宣推选题
-              <span class="cip-tab__n">{{ result.topicIdeas.length }}</span>
+            <button type="button" role="tab" class="cip-tab" :class="{ 'is-active': activeTab === 'topics' }" :aria-selected="activeTab === 'topics'" title="按痛点与高频卖点提炼的短视频或图文选题钩子" @click="activeTab = 'topics'">
+              宣推选题 <span class="cip-tab__n">{{ result.topicIdeas.length }}</span>
             </button>
-            <button
-              type="button"
-              role="tab"
-              class="cip-tab"
-              :class="{ 'is-active': activeTab === 'faq' }"
-              :aria-selected="activeTab === 'faq'"
-              title="买家反复追问的高频问题，适合置顶回复或口播解答"
-              @click="activeTab = 'faq'"
-            >
-              高频 FAQ
-              <span class="cip-tab__n">{{ result.faqItems.length }}</span>
+            <button type="button" role="tab" class="cip-tab" :class="{ 'is-active': activeTab === 'faq' }" :aria-selected="activeTab === 'faq'" title="买家反复追问的高频问题，适合置顶回复或口播解答" @click="activeTab = 'faq'">
+              高频 FAQ <span class="cip-tab__n">{{ result.faqItems.length }}</span>
             </button>
-            <button
-              type="button"
-              role="tab"
-              class="cip-tab"
-              :class="{ 'is-active': activeTab === 'quotes' }"
-              :aria-selected="activeTab === 'quotes'"
-              title="按负面吐槽、正向夸赞、高频疑问切换查看代表原话"
-              @click="activeTab = 'quotes'"
-            >
-              高信号原话
-              <span class="cip-tab__n">{{ totalSignalQuotes }}</span>
+            <button type="button" role="tab" class="cip-tab" :class="{ 'is-active': activeTab === 'quotes' }" :aria-selected="activeTab === 'quotes'" title="按负面吐槽、正向夸赞、高频疑问与热评层次切换查看代表原话" @click="activeTab = 'quotes'">
+              高信号原话 <span class="cip-tab__n">{{ totalSignalQuotes }}</span>
             </button>
           </div>
         </header>
@@ -447,40 +410,32 @@ async function copyHookTitle(title: string, index: number) {
 
         <div v-else class="cip-quotes-wrap">
           <div class="cip-subtabs">
-            <button
-              type="button"
-              class="cip-subtab is-complaint"
-              :class="{ 'is-active': quoteTab === 'complaint' }"
-              @click="quoteTab = 'complaint'"
-            >
+            <button type="button" class="cip-subtab is-complaint" :class="{ 'is-active': quoteTab === 'complaint' }" @click="quoteTab = 'complaint'">
               负面吐槽 ({{ result.topComplaints.length }})
             </button>
-            <button
-              type="button"
-              class="cip-subtab is-praise"
-              :class="{ 'is-active': quoteTab === 'praise' }"
-              @click="quoteTab = 'praise'"
-            >
+            <button type="button" class="cip-subtab is-praise" :class="{ 'is-active': quoteTab === 'praise' }" @click="quoteTab = 'praise'">
               正向夸赞 ({{ result.topPraises.length }})
             </button>
-            <button
-              type="button"
-              class="cip-subtab is-question"
-              :class="{ 'is-active': quoteTab === 'question' }"
-              @click="quoteTab = 'question'"
-            >
+            <button type="button" class="cip-subtab is-question" :class="{ 'is-active': quoteTab === 'question' }" @click="quoteTab = 'question'">
               高频疑问 ({{ result.topQuestions.length }})
+            </button>
+            <button v-if="result.topParentHot?.length" type="button" class="cip-subtab is-hot" :class="{ 'is-active': quoteTab === 'parentHot' }" @click="quoteTab = 'parentHot'">
+              父热评 ({{ result.topParentHot.length }})
+            </button>
+            <button v-if="result.topReplyHot?.length" type="button" class="cip-subtab is-hot" :class="{ 'is-active': quoteTab === 'replyHot' }" @click="quoteTab = 'replyHot'">
+              楼中楼热评 ({{ result.topReplyHot.length }})
             </button>
           </div>
 
           <div class="cip-scroll cip-scroll--quotes">
             <p v-if="activeQuotes.length === 0" class="cip-empty">该分类暂无高信号原话</p>
             <article v-for="q in activeQuotes" :key="q.id" class="cip-row">
+              <p v-if="q.isReply && q.parentQuote" class="cip-parent-quote">回复父评：{{ q.parentQuote }}</p>
               <p class="cip-quote-text">{{ q.text }}</p>
               <div class="cip-quote-meta">
+                <span v-if="q.isReply" class="cip-reply-badge">↳ 楼中楼</span>
                 <span v-for="d in q.dimensions.slice(0, 3)" :key="d" class="cip-dim-chip">{{ d }}</span>
                 <span v-if="q.author" class="cip-meta">{{ q.author }}</span>
-                <span v-if="q.isReply" class="cip-meta">回复</span>
                 <span v-if="q.likeCount > 0" class="cip-meta">{{ q.likeCount }} 赞</span>
                 <span v-if="q.replyCount > 0" class="cip-meta">{{ q.replyCount }} 评</span>
               </div>
@@ -667,6 +622,9 @@ async function copyHookTitle(title: string, index: number) {
 .cip-subtab.is-complaint.is-active { border-color: transparent; background: var(--dsw-static-red-50); color: var(--os-danger); font-weight: 500; }
 .cip-subtab.is-praise.is-active { border-color: transparent; background: var(--dsw-static-green-100); color: var(--os-success); font-weight: 500; }
 .cip-subtab.is-question.is-active { border-color: transparent; background: var(--dsw-static-amber-100); color: var(--os-warn); font-weight: 500; }
+.cip-subtab.is-hot.is-active { border-color: transparent; background: var(--gn-accent-soft); color: var(--os-primary); font-weight: 500; }
+.cip-parent-quote { margin: 0; padding: 3px 7px; border-left: 2px solid var(--os-border); background: var(--os-bg-subtle); border-radius: 4px; font-size: 11px; color: var(--os-text-3); line-height: 1.4; }
+.cip-reply-badge { padding: 1px 6px; border-radius: 4px; background: var(--gn-accent-soft); color: var(--os-primary); font-size: 10.5px; font-weight: 500; }
 
 .cip-quote-text { margin: 0; font-size: 12.5px; color: var(--os-text); line-height: 1.5; white-space: pre-wrap; word-break: break-word; }
 .cip-quote-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }

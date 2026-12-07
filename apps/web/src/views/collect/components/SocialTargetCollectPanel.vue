@@ -1,21 +1,25 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import {
   fetchBilibiliCreator,
   fetchCapabilities,
   type BilibiliCreatorFeedResult,
-  type PlatformCapabilityItem
+  type PlatformCapabilityItem,
+  type SocialVideoCandidate
 } from '@/api/social-collect'
 import {
   detectBilibiliCreatorSpace,
   detectSocialPlatform,
   SOCIAL_PLATFORM_LABELS
 } from '../composables/detect-social-link'
-import { useCollect } from '../composables/useCollect'
+import { type SuggestedCollectBudget, useCollect } from '../composables/useCollect'
+import CollectBudgetPopover from './CollectBudgetPopover.vue'
 import LinkCollectResult from './LinkCollectResult.vue'
+import SocialCandidateFinder from './SocialCandidateFinder.vue'
 
 const props = defineProps<{
   initialUrl?: string
+  incomingBudget?: SuggestedCollectBudget | null
 }>()
 
 const emit = defineEmits<{
@@ -64,8 +68,17 @@ const capabilities = ref<Record<SocialCapId, PlatformCapabilityItem>>({ ...DEFAU
 
 const {
   url,
+  sortMode,
+  maxParentPages,
   maxComments,
   includeReplies,
+  maxReplyRoots,
+  maxReplyPagesPerRoot,
+  autoAnalyze,
+  estimatedRequests,
+  applyBudgetPreset,
+  applySuggestedBudget,
+  resetBudgetDefaults,
   xhsMode,
   loading,
   error,
@@ -80,8 +93,7 @@ const {
   exportAs
 } = useCollect()
 
-const optsRoot = ref<HTMLElement | null>(null)
-const showOpts = ref(false)
+const showFinder = ref(false)
 const creatorKeyword = ref('')
 const creatorLoading = ref(false)
 const creatorError = ref<string | null>(null)
@@ -97,7 +109,18 @@ watch(
   { immediate: true }
 )
 
+watch(
+  () => props.incomingBudget,
+  (next) => {
+    if (next) applySuggestedBudget(next)
+  },
+  { immediate: true }
+)
+
 const detectedPlatform = computed(() => detectSocialPlatform(url.value))
+const finderInitialQuery = computed(() =>
+  !detectedPlatform.value && url.value.trim() ? url.value.trim() : ''
+)
 const creatorMid = computed(() => detectBilibiliCreatorSpace(url.value))
 const isCreatorMode = computed(() => Boolean(creatorMid.value))
 const isXhsMode = computed(() => !isCreatorMode.value && detectedPlatform.value === 'xiaohongshu')
@@ -213,10 +236,19 @@ async function runCreatorFetch() {
 
 async function runCollect(all: boolean) {
   if (!url.value.trim()) return
-  showOpts.value = false
   if (all) await collectAll()
   else await collect()
   void refreshCapabilities()
+}
+
+function onPickCandidate(candidate: SocialVideoCandidate) {
+  url.value = candidate.url
+  applySuggestedBudget(candidate.advisory.suggestedBudget)
+  if (candidate.platform === 'xiaohongshu' || detectSocialPlatform(candidate.url) === 'xiaohongshu') {
+    xhsMode.value = 'safe_note_only'
+  }
+  showFinder.value = false
+  void runCollect(false)
 }
 
 function collectCreatorVideo(videoUrl: string) {
@@ -252,24 +284,8 @@ function formatDate(iso: string | null): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
 }
 
-function onDocPointerDown(ev: MouseEvent) {
-  if (!showOpts.value || !optsRoot.value) return
-  if (!optsRoot.value.contains(ev.target as Node)) showOpts.value = false
-}
-
-function onDocKeyDown(ev: KeyboardEvent) {
-  if (ev.key === 'Escape' && showOpts.value) showOpts.value = false
-}
-
 onMounted(() => {
   void refreshCapabilities()
-  window.addEventListener('pointerdown', onDocPointerDown)
-  window.addEventListener('keydown', onDocKeyDown)
-})
-
-onBeforeUnmount(() => {
-  window.removeEventListener('pointerdown', onDocPointerDown)
-  window.removeEventListener('keydown', onDocKeyDown)
 })
 </script>
 
@@ -287,7 +303,17 @@ onBeforeUnmount(() => {
         <strong>{{ badge.name }}</strong>
         <span>{{ badge.text }}</span>
       </span>
+
+      <button
+        type="button" class="stc-finder-btn" :class="{ 'is-active': showFinder }"
+        title="按关键词检索 B 站候选视频并查看讨论热度与推荐采集预算"
+        @click="showFinder = !showFinder"
+      >
+        搜视频选目标
+      </button>
     </div>
+
+    <SocialCandidateFinder v-if="showFinder" :initial-query="finderInitialQuery" @pick="onPickCandidate" @close="showFinder = false" />
 
     <form class="stc-bar" @submit.prevent="handleSubmit">
       <div class="stc-input-wrap">
@@ -344,44 +370,25 @@ onBeforeUnmount(() => {
       </template>
 
       <template v-else>
-        <div ref="optsRoot" class="stc-pop">
-          <button
-            type="button"
-            class="stc-btn"
-            :class="{ 'is-active': showOpts }"
-            :disabled="jobRunning"
-            @click="showOpts = !showOpts"
-          >
-            {{ maxComments }}条{{ includeReplies ? ' · 含楼中楼' : '' }} ▾
-          </button>
-          <div v-if="showOpts" class="stc-pop__panel" role="dialog" aria-label="评论采集设置">
-            <label class="stc-field">
-              <span>评论数量</span>
-              <input v-model.number="maxComments" type="number" min="1" max="50000" />
-            </label>
-            <label class="stc-check">
-              <input v-model="includeReplies" type="checkbox" />
-              <span>包含楼中楼</span>
-            </label>
-          </div>
-        </div>
+        <CollectBudgetPopover
+          v-model:sort-mode="sortMode"
+          v-model:max-parent-pages="maxParentPages"
+          v-model:include-replies="includeReplies"
+          v-model:max-reply-roots="maxReplyRoots"
+          v-model:max-reply-pages-per-root="maxReplyPagesPerRoot"
+          v-model:auto-analyze="autoAnalyze"
+          :estimated-requests="estimatedRequests"
+          :disabled="jobRunning"
+          @apply-preset="applyBudgetPreset"
+          @reset-defaults="resetBudgetDefaults"
+        />
 
-        <button
-          type="button"
-          class="stc-btn"
-          :disabled="!url.trim() || loading || jobRunning"
-          title="后台全量抓取该内容全部评论"
-          @click="void runCollect(true)"
-        >
+        <button type="button" class="stc-btn" :disabled="!url.trim() || loading || jobRunning" title="后台全量抓取该内容全部评论" @click="void runCollect(true)">
           {{ jobRunning ? '全量中…' : '全量' }}
         </button>
 
-        <button
-          type="submit"
-          class="stc-btn stc-btn--primary"
-          :disabled="!url.trim() || loading || jobRunning"
-        >
-          {{ loading && !jobRunning ? '采集中…' : '采评论' }}
+        <button type="submit" class="stc-btn stc-btn--primary" :disabled="!url.trim() || loading || jobRunning">
+          {{ loading && !jobRunning ? '采集中…' : sortMode === 'hot' ? '采热评' : '采评论' }}
         </button>
       </template>
     </form>
@@ -471,6 +478,7 @@ onBeforeUnmount(() => {
       :loading="loading"
       :error="error"
       :export-tip="exportTip"
+      :auto-analyze="autoAnalyze"
       @stop-job="stopJob"
       @export="exportAs"
       @go-review-import="emit('go-review-import')"
@@ -481,6 +489,15 @@ onBeforeUnmount(() => {
 <style scoped>
 .stc { display: flex; flex-direction: column; gap: 10px; }
 .stc-status { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.stc-finder-btn {
+  margin-left: auto; height: 26px; padding: 0 10px; border: 1px solid var(--os-border);
+  border-radius: 999px; background: var(--gn-card); color: var(--os-text-2);
+  font-size: 11.5px; font-weight: 500; cursor: pointer; white-space: nowrap;
+}
+.stc-finder-btn:hover,
+.stc-finder-btn.is-active {
+  border-color: var(--os-primary); background: var(--gn-accent-soft); color: var(--os-primary);
+}
 .stc-badge {
   display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 9px;
   border-radius: 999px; font-size: 11.5px; white-space: nowrap; cursor: help;
@@ -521,17 +538,6 @@ onBeforeUnmount(() => {
 .stc-btn--accent { border-color: var(--os-primary); color: var(--os-primary); }
 .stc-btn:disabled { opacity: 0.5; cursor: not-allowed; }
 
-.stc-pop { position: relative; }
-.stc-pop__panel {
-  position: absolute; top: calc(100% + 6px); right: 0; z-index: 40;
-  width: 210px; padding: 10px; border: 1px solid var(--os-border); border-radius: 10px;
-  background: var(--gn-card); box-shadow: var(--os-shadow-2); display: flex; flex-direction: column; gap: 8px;
-}
-.stc-field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--os-text-2); }
-.stc-field input {
-  height: 30px; padding: 0 8px; border: 1px solid var(--os-border); border-radius: 7px;
-  background: var(--os-bg); color: var(--os-text); font-size: 12.5px; outline: none;
-}
 .stc-check { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--os-text-2); cursor: pointer; }
 
 .stc-xhs-box { display: flex; flex-direction: column; gap: 6px; }

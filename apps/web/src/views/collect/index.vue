@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { onMounted, provide, ref, watch } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { useRoute, useRouter, type LocationQuery } from 'vue-router'
+import type { CommentSortMode } from '@/api/social-collect'
 import { useSourceReader } from '@/composables/useSourceReader'
 import GlobalHotAuthPopover from './components/GlobalHotAuthPopover.vue'
 import ReviewTextImportPanel from './components/ReviewTextImportPanel.vue'
 import SocialTargetCollectPanel from './components/SocialTargetCollectPanel.vue'
 import XBloggerPanel from './components/XBloggerPanel.vue'
+import type { SuggestedCollectBudget } from './composables/useCollect'
 import { SHARED_X_AUTH_KEY, useSharedXAuth } from './composables/useSharedXAuth'
 
 const COLLECT_TAB_KEY = 'goodnews:targeted-collect:tab:v1'
@@ -44,6 +46,42 @@ function readSavedTab(): CollectTab {
   }
 }
 
+function clampQueryInt(raw: unknown, min: number, max: number, fallback: number): number {
+  const txt = queryScalar(raw).trim()
+  if (!txt) return fallback
+  const n = Number(txt)
+  if (!Number.isFinite(n)) return fallback
+  return Math.min(max, Math.max(min, Math.round(n)))
+}
+
+function parseIncomingBudget(query: LocationQuery): SuggestedCollectBudget | null {
+  const sortRaw = queryScalar(query.sort).trim()
+  const pagesRaw = queryScalar(query.pages).trim()
+  const rootsRaw = queryScalar(query.roots).trim()
+  const rpagesRaw = queryScalar(query.rpages).trim()
+  const repliesRaw = queryScalar(query.replies).trim()
+  if (!sortRaw && !pagesRaw && !rootsRaw && !rpagesRaw && !repliesRaw) return null
+
+  const sortMode: CommentSortMode = sortRaw === 'latest' ? 'latest' : 'hot'
+  const maxParentPages = clampQueryInt(pagesRaw, 1, 25, 3)
+  const maxReplyRoots = clampQueryInt(rootsRaw, 0, 30, 5)
+  const maxReplyPagesPerRoot = clampQueryInt(rpagesRaw, 1, 5, 1)
+  const includeReplies =
+    repliesRaw === '0' || repliesRaw === 'false'
+      ? false
+      : repliesRaw === '1' || repliesRaw === 'true'
+        ? true
+        : maxReplyRoots > 0
+
+  return {
+    sortMode,
+    maxParentPages,
+    includeReplies,
+    maxReplyRoots,
+    maxReplyPagesPerRoot
+  }
+}
+
 const route = useRoute()
 const router = useRouter()
 
@@ -53,7 +91,10 @@ if (LEGACY_SEARCH_TABS.has(queryScalar(route.query.tab))) {
 
 const initialUrl = queryScalar(route.query.url).trim()
 const incomingUrl = ref<string>(initialUrl)
-const tab = ref<CollectTab>(initialUrl ? 'social' : (mapTab(route.query.tab) ?? readSavedTab()))
+const incomingBudget = ref<SuggestedCollectBudget | null>(parseIncomingBudget(route.query))
+const tab = ref<CollectTab>(
+  initialUrl || incomingBudget.value ? 'social' : (mapTab(route.query.tab) ?? readSavedTab())
+)
 
 watch(tab, (val) => {
   try {
@@ -64,12 +105,22 @@ watch(tab, (val) => {
 })
 
 watch(
-  () => [route.query.tab, route.query.url],
+  () => [
+    route.query.tab,
+    route.query.url,
+    route.query.sort,
+    route.query.pages,
+    route.query.roots,
+    route.query.rpages,
+    route.query.replies
+  ],
   ([nextTab, nextUrlRaw]) => {
     if (LEGACY_SEARCH_TABS.has(queryScalar(nextTab))) {
       void router.replace({ path: '/search', query: route.query })
       return
     }
+    const nextBudget = parseIncomingBudget(route.query)
+    if (nextBudget) incomingBudget.value = nextBudget
     const nextUrl = queryScalar(nextUrlRaw).trim()
     if (nextUrl) {
       incomingUrl.value = nextUrl
@@ -212,6 +263,7 @@ onMounted(() => {
       <SocialTargetCollectPanel
         v-if="tab === 'social'"
         :initial-url="incomingUrl"
+        :incoming-budget="incomingBudget"
         @go-review-import="tab = 'reviews'"
       />
       <XBloggerPanel v-else-if="tab === 'bloggers'" />

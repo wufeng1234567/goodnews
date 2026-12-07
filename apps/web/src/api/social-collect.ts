@@ -3,6 +3,109 @@ import { apiFetch } from './client'
 export type XhsCollectMode = 'safe_note_only' | 'guarded_comments'
 export type PlatformAuthMode = 'guest_free' | 'guest_first' | 'login_guarded'
 export type PlatformRiskLevel = 'low' | 'medium' | 'high'
+export type CommentSortMode = 'hot' | 'latest'
+export type CollectContentKind =
+  | 'multi_review'
+  | 'pitfall_debunk'
+  | 'single_seed'
+  | 'official_or_promo'
+  | 'general'
+export type CollectWorthinessTier = 'recommended' | 'worth_trying' | 'low_value'
+export type DiscoverSocialVideosOrder = 'smart' | 'comments' | 'pubdate' | 'click' | 'totalrank'
+export type CommentThreadDebateKind = 'debunk' | 'answered_qa' | 'echo_pain'
+
+export type CommentFetchStats = {
+  sortMode: CommentSortMode
+  parentPagesFetched: number
+  maxParentPages: number
+  replyRootsExpanded: number
+  maxReplyRoots: number
+  replyRequestsFetched: number
+  totalRequestsUsed: number
+  requestBudget: number
+  parentCommentsCount: number
+  replyCommentsCount: number
+}
+
+export type CollectCandidateAdvisory = {
+  score: number
+  tier: CollectWorthinessTier
+  contentKind: CollectContentKind
+  contentKindLabel: string
+  poolLabel: string
+  commercialSuspect: boolean
+  reason: string
+  suggestedBudget: {
+    sortMode: CommentSortMode
+    maxParentPages: number
+    includeReplies: boolean
+    maxReplyRoots: number
+    maxReplyPagesPerRoot: number
+    estimatedRequests: number
+  }
+}
+
+export type SocialVideoCandidate = {
+  platform: 'bilibili' | 'douyin' | 'xiaohongshu'
+  contentId: string
+  bvid?: string
+  aid?: number
+  url: string
+  title: string
+  description: string
+  author: string | null
+  authorMid?: string | null
+  pic: string | null
+  duration: string | null
+  publishedAt: string | null
+  playCount: number
+  commentCount: number
+  danmakuCount: number
+  favoriteCount: number
+  discussionRatePct: number
+  advisory: CollectCandidateAdvisory
+}
+
+export type DiscoverSocialVideosResult = {
+  ok: boolean
+  query: string
+  order: DiscoverSocialVideosOrder
+  totalMatched: number
+  recommendedCount: number
+  items: SocialVideoCandidate[]
+  fetchStrategy: 'wbi_guest' | 'wbi_cookie'
+  warnings: string[]
+  error?: string
+}
+
+export type CommentThreadDebateItem = {
+  kind: CommentThreadDebateKind
+  kindLabel: string
+  rootId: string
+  rootText: string
+  rootLikeCount: number
+  rootReplyCount: number
+  rootStance: 'praise' | 'complaint' | 'question' | 'neutral'
+  topReplies: Array<{
+    id: string
+    text: string
+    likeCount: number
+    stance: 'praise' | 'complaint' | 'question' | 'neutral'
+  }>
+  takeaway: string
+}
+
+export type CommentHotVoiceSummary = {
+  totalLikes: number
+  likeWeightedPraisePct: number
+  likeWeightedComplaintPct: number
+  countPraisePct: number
+  countComplaintPct: number
+  sentimentInverted: boolean
+  inversionNote: string | null
+  parentEffectiveCount: number
+  replyEffectiveCount: number
+}
 
 export type PlatformCapabilityItem = {
   id: string
@@ -58,6 +161,7 @@ export type CollectResponse = {
   localContentId: string
   warnings: string[]
   nextCursor?: string | null
+  fetchStats?: CommentFetchStats
   /** 后台全量任务完成后的平铺评论（含楼中楼） */
   rows?: StoredCommentRow[]
 }
@@ -78,8 +182,24 @@ export function collectComments(input: {
   maxComments: number
   includeReplies: boolean
   xhsMode?: XhsCollectMode
+  sortMode?: CommentSortMode
+  maxParentPages?: number
+  maxReplyRoots?: number
+  maxReplyPagesPerRoot?: number
+  maxTotalRequests?: number
 }): Promise<CollectResponse> {
   return apiFetch<CollectResponse>('/comments/fetch', {
+    method: 'POST',
+    body: JSON.stringify(input)
+  })
+}
+
+export function discoverSocialVideos(input: {
+  query: string
+  order?: DiscoverSocialVideosOrder
+  limit?: number
+}): Promise<DiscoverSocialVideosResult> {
+  return apiFetch<DiscoverSocialVideosResult>('/comments/discover', {
     method: 'POST',
     body: JSON.stringify(input)
   })
@@ -157,6 +277,11 @@ export function createCommentJob(input: {
   maxComments: number
   includeReplies: boolean
   xhsMode?: XhsCollectMode
+  sortMode?: CommentSortMode
+  maxParentPages?: number
+  maxReplyRoots?: number
+  maxReplyPagesPerRoot?: number
+  maxTotalRequests?: number
 }): Promise<{ id: string; status: string }> {
   return apiFetch('/comments/jobs', { method: 'POST', body: JSON.stringify(input) })
 }

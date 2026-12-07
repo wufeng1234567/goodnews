@@ -1,9 +1,12 @@
 <script setup lang="ts">
 import { onMounted } from 'vue'
+import { useRouter } from 'vue-router'
 import type { KeywordSearchItem, KeywordSearchItemReputation } from '@/api/search'
+import type { CollectCandidateAdvisory } from '@/api/social-collect'
 import { useBookmarks } from '@/composables/useBookmarks'
 import { useItemInspector } from '@/composables/useItemInspector'
 import { useSourceReader } from '@/composables/useSourceReader'
+import { detectSocialPlatform } from '../composables/detect-social-link'
 import {
   formatSearchMetrics,
   formatSearchTime,
@@ -21,6 +24,7 @@ const emit = defineEmits<{
   (event: 'track-author', author: string | null): void
 }>()
 
+const router = useRouter()
 const { ensureLoaded, isBookmarked, toggleBookmark } = useBookmarks()
 const { openInspect, isInspectingUrl } = useItemInspector()
 const { openReader, isReadingUrl } = useSourceReader()
@@ -94,6 +98,56 @@ function qualityHintTitle(hint: string): string {
   if (hint.includes('降权') || hint.includes('农场')) return '疑似内容农场或低质搬运，已降权排序'
   return hint
 }
+
+function advisoryClass(advisory: CollectCandidateAdvisory): string {
+  if (advisory.tier === 'recommended') return 'is-rec'
+  if (advisory.tier === 'worth_trying') return advisory.commercialSuspect ? 'is-warn' : 'is-try'
+  return 'is-low'
+}
+
+function advisoryText(advisory: CollectCandidateAdvisory): string {
+  if (advisory.tier === 'recommended') return `推荐抓 ${advisory.score}分`
+  if (advisory.tier === 'worth_trying') {
+    const base =
+      advisory.contentKindLabel && advisory.contentKindLabel !== '常规讨论'
+        ? advisory.contentKindLabel
+        : '可试抓'
+    return `${base}${advisory.commercialSuspect ? ' · 疑商单建议查楼中楼' : ''}`
+  }
+  return advisory.poolLabel || '评论过少'
+}
+
+function advisoryTitle(advisory: CollectCandidateAdvisory): string {
+  if (advisory.tier === 'low_value') return advisory.reason
+  return `${advisory.reason}（建议：${advisory.suggestedBudget.estimatedRequests} 次请求）`
+}
+
+function canCollectComments(item: KeywordSearchItem): boolean {
+  return Boolean(item.collectAdvisory || detectSocialPlatform(item.url))
+}
+
+function goCollect(item: KeywordSearchItem) {
+  const advisory = item.collectAdvisory
+  if (!advisory) {
+    void router.push({
+      path: '/collect',
+      query: { tab: 'social', url: item.url }
+    })
+    return
+  }
+  void router.push({
+    path: '/collect',
+    query: {
+      tab: 'social',
+      url: item.url,
+      sort: advisory.suggestedBudget.sortMode,
+      pages: String(advisory.suggestedBudget.maxParentPages),
+      roots: String(advisory.suggestedBudget.maxReplyRoots),
+      rpages: String(advisory.suggestedBudget.maxReplyPagesPerRoot),
+      replies: advisory.suggestedBudget.includeReplies ? '1' : '0'
+    }
+  })
+}
 </script>
 
 <template>
@@ -124,6 +178,14 @@ function qualityHintTitle(hint: string): string {
           <span :class="{ 'ks-row__undated': !item.publishedAt }">{{ formatSearchTime(item.publishedAt) }}</span>
           <span v-if="formatSearchMetrics(item)">{{ formatSearchMetrics(item) }}</span>
           <span
+            v-if="item.collectAdvisory"
+            class="ks-adv"
+            :class="advisoryClass(item.collectAdvisory)"
+            :title="advisoryTitle(item.collectAdvisory)"
+          >
+            {{ advisoryText(item.collectAdvisory) }}
+          </span>
+          <span
             v-if="item.reputation?.tier === 'caution'"
             class="ks-sig ks-sig--caution"
             :title="cautionTitle(item.reputation)"
@@ -150,6 +212,15 @@ function qualityHintTitle(hint: string): string {
       </div>
 
       <div class="ks-row__actions">
+        <button
+          v-if="canCollectComments(item)"
+          type="button"
+          class="ks-verify ks-collect-btn"
+          title="前往定向采集抓取热评与楼中楼"
+          @click="goCollect(item)"
+        >
+          采热评 ↗
+        </button>
         <button
           type="button"
           class="ks-verify"
@@ -211,5 +282,30 @@ function qualityHintTitle(hint: string): string {
 }
 .ks-sig--hint.is-warn {
   background: var(--dsw-static-amber-100); color: var(--os-warn);
+}
+.ks-badge.is-bilibili {
+  background: color-mix(in srgb, #fb7299 14%, transparent); color: #be185d;
+}
+.ks-adv {
+  display: inline-flex; align-items: center; flex: none; white-space: nowrap;
+  padding: 1px 7px; border-radius: 4px; font-size: 10.5px; line-height: 1.4; cursor: help;
+}
+.ks-adv.is-rec {
+  background: var(--dsw-static-green-100); color: var(--os-success); font-weight: 600;
+}
+.ks-adv.is-try {
+  background: var(--os-bg-subtle); color: var(--os-text-2);
+}
+.ks-adv.is-warn {
+  background: var(--dsw-static-amber-100); color: var(--os-warn); font-weight: 500;
+}
+.ks-adv.is-low {
+  background: var(--os-bg-subtle); color: var(--os-text-4);
+}
+.ks-collect-btn {
+  border-color: var(--os-primary); color: var(--os-primary); font-weight: 500;
+}
+.ks-collect-btn:hover {
+  background: var(--gn-accent-soft);
 }
 </style>

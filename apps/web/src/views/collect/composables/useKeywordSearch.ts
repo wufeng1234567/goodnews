@@ -16,12 +16,14 @@ import {
 } from '@/api/search'
 import type { SearchScenePreset } from './keyword-search-presets'
 
-const PREFS_KEY = 'goodnews:kw-search:prefs:v2'
+const PREFS_KEY = 'goodnews:kw-search:prefs:v3'
+const LEGACY_PREFS_V2_KEY = 'goodnews:kw-search:prefs:v2'
 const LEGACY_PREFS_KEY = 'goodnews:kw-search:prefs:v1'
 const ALL_CHANNELS: KeywordSearchChannel[] = [
   'x',
   'reddit',
   'web',
+  'bilibili',
   'domestic_news',
   'zh_guides',
   'github',
@@ -60,15 +62,19 @@ function loadPrefs(): SavedPrefs {
     hideAds: true
   }
   try {
-    const raw = localStorage.getItem(PREFS_KEY) ?? localStorage.getItem(LEGACY_PREFS_KEY)
-    const isMigrating = !localStorage.getItem(PREFS_KEY) && Boolean(localStorage.getItem(LEGACY_PREFS_KEY))
+    const v3Raw = localStorage.getItem(PREFS_KEY)
+    const v2Raw = v3Raw ? null : localStorage.getItem(LEGACY_PREFS_V2_KEY)
+    const v1Raw = v3Raw || v2Raw ? null : localStorage.getItem(LEGACY_PREFS_KEY)
+    const raw = v3Raw ?? v2Raw ?? v1Raw
     if (!raw) return defaults
     const parsed = JSON.parse(raw) as Partial<SavedPrefs>
     let channels = Array.isArray(parsed.channels)
       ? parsed.channels.filter((c): c is KeywordSearchChannel => ALL_CHANNELS.includes(c))
       : defaults.channels
-    if (isMigrating && channels.length > 0) {
-      channels = [...new Set<KeywordSearchChannel>([...channels, 'reddit', 'web'])]
+    if (v1Raw && channels.length > 0) {
+      channels = [...new Set<KeywordSearchChannel>([...channels, 'reddit', 'web', 'bilibili'])]
+    } else if (v2Raw && channels.length > 0) {
+      channels = [...new Set<KeywordSearchChannel>([...channels, 'bilibili'])]
     }
     return {
       scope:
@@ -103,7 +109,7 @@ function filterChannelsByScope(
       return ch === 'x' || ch === 'reddit' || ch === 'web' || ch === 'github' || ch === 'hn'
     }
     if (targetScope === 'domestic') {
-      return ch === 'web' || ch === 'domestic_news' || ch === 'zh_guides'
+      return ch === 'web' || ch === 'bilibili' || ch === 'domestic_news' || ch === 'zh_guides'
     }
     return true
   })
