@@ -277,7 +277,7 @@ pnpm --filter @goodnews/server dev     # 开发
 pnpm --filter @goodnews/server start   # 生产（托管 apps/web/dist）
 ```
 
-- 默认 `127.0.0.1:3000`；`PORT` 可覆盖。
+- 默认 `127.0.0.1:18600`；`PORT` 可覆盖。
 - **不提供 `HOST` 配置项**；若未来加入，只允许 `127.0.0.1` / `::1` / `localhost`，
   检测到 `0.0.0.0` 或其他地址时**拒绝启动并打印警告**。
 - 数据目录：
