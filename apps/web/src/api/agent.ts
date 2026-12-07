@@ -6,6 +6,8 @@ export type StreamHandlers = {
   sessionId?: string
   /** 本条消息附带的图片上传 id，供支持视觉的模型直接读取。 */
   imageIds?: string[]
+  /** 是否允许本次运行使用联网搜索与网页直读工具。 */
+  webSearch?: boolean
 }
 
 export async function streamAgentRun(message: string, handlers: StreamHandlers): Promise<void> {
@@ -17,7 +19,8 @@ export async function streamAgentRun(message: string, handlers: StreamHandlers):
       ...(handlers.sessionId ? { sessionId: handlers.sessionId } : {}),
       ...(handlers.imageIds && handlers.imageIds.length > 0
         ? { imageIds: handlers.imageIds }
-        : {})
+        : {}),
+      ...(handlers.webSearch !== undefined ? { webSearch: handlers.webSearch } : {})
     }),
     signal: handlers.signal
   })

@@ -176,6 +176,7 @@ export function useAgentChat() {
         signal: controller.signal,
         ...(sessionId.value ? { sessionId: sessionId.value } : {}),
         imageIds: attachments.filter((item) => item.kind === 'image').map((item) => item.id),
+        webSearch: true,
         onEvent: (event) => applyEvent(assistant, event)
       })
     } catch (error) {

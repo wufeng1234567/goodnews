@@ -1,4 +1,5 @@
 import { apiFetch } from './client'
+import { readPostSse } from './sse'
 
 export type ModelConfigPublic = {
   provider: 'openai' | 'openai-compatible' | 'deepseek'
@@ -13,6 +14,7 @@ export type ModelTestResult = {
   text: boolean
   tools: boolean
   vision: boolean
+  webSearch?: boolean
   message: string
 }
 
@@ -309,13 +311,16 @@ export function getAgentSession(
   return apiFetch(`/agent/sessions/${id}`)
 }
 
-export type PlatformName = 'bilibili' | 'douyin' | 'xiaohongshu'
+export type PlatformName = 'bilibili' | 'douyin' | 'xiaohongshu' | 'x'
 
 export type PlatformCredentialView = {
   platform: PlatformName
   hasCookie: boolean
   cookieMasked: string | null
   hasXsecToken: boolean
+  hasAutoAuth?: boolean
+  autoEmailMasked?: string | null
+  hasAutoPin?: boolean
   expiresAt: string | null
   updatedAt: string | null
 }
@@ -339,12 +344,27 @@ export function removePlatformCredential(
 ): Promise<{ platform: string; removed: boolean }> {
   return apiFetch(`/platforms/${platform}/auth`, { method: 'DELETE' })
 }
-export type PlatformLoginStatus = 'pending' | 'success' | 'failed' | 'cancelled' | 'timeout'
+export type PlatformLoginStatus =
+  | 'pending'
+  | 'needs_human'
+  | 'success'
+  | 'failed'
+  | 'cancelled'
+  | 'timeout'
+
+export type HumanInterventionReason =
+  | 'CAPTCHA'
+  | 'X_USERNAME_OR_PHONE'
+  | 'EMAIL_OTP'
+  | 'HARDWARE_KEY'
+  | 'MANUAL_LOGIN_REQUIRED'
 
 export type PlatformLoginView = {
   loginId: string
   platform: PlatformName
+  accountId?: string
   status: PlatformLoginStatus
+  humanReason?: HumanInterventionReason | string
   message: string
   createdAt: number
 }
@@ -481,6 +501,8 @@ export type DiagnosisCard = {
   understanding: string
   entityProfile: DiagnosisEntityProfile
   headline: string
+  analysisSummary?: string
+  keyFacts?: string[]
   tags: DiagnosisTag[]
   entities: DiagnosisEntity[]
   claims: DiagnosisClaim[]
@@ -547,13 +569,30 @@ export const DIAGNOSIS_RELATION_LABELS: Record<DiagnosisPoint['relation'], strin
   unknown: '待判断'
 }
 
+export type DiagnosisStreamEvent =
+  | { type: 'progress'; message: string }
+  | { type: 'review'; review: DiagnosisReview }
+  | { type: 'done'; card: DiagnosisCard }
+  | { type: 'error'; message: string }
+
 export function createDiagnosis(input: {
   text: string
   imageUrls?: string[]
+  imageIds?: string[]
 }): Promise<DiagnosisCard> {
   return apiFetch<DiagnosisCard>('/diagnoses', {
     method: 'POST',
     body: JSON.stringify(input)
+  })
+}
+
+export function streamCreateDiagnosis(
+  input: { text: string; imageUrls?: string[]; imageIds?: string[] },
+  handlers: { onEvent: (event: DiagnosisStreamEvent) => void; signal?: AbortSignal }
+): Promise<void> {
+  return readPostSse('/diagnoses/stream', input, {
+    ...handlers,
+    errorMessage: '信息核查流式接口不可用'
   })
 }
 

@@ -11,21 +11,19 @@ export const router = createRouter({
     },
     {
       path: '/diagnose',
-      name: 'diagnose',
-      component: () => import('@/views/diagnose/index.vue'),
-      meta: { title: '信息分析', hint: '要点卡片 · 来源 · 待核实' }
+      redirect: '/collect'
     },
     {
       path: '/collect',
       name: 'collect',
       component: () => import('@/views/collect/index.vue'),
-      meta: { title: '手动采集', hint: '多源采集 · 清洗去重 · 检索' }
+      meta: { title: '信息采集', hint: '全网搜 · 热点订阅 · 关注博主' }
     },
     {
       path: '/history',
       name: 'history',
       component: () => import('@/views/history/index.vue'),
-      meta: { title: '历史评价', hint: '筛选与回放' }
+      meta: { title: '记录与收藏', hint: '收藏夹 · 鉴定 · 检索 · 评价' }
     },
     {
       path: '/settings',

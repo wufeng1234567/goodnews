@@ -2,7 +2,8 @@ import { fileURLToPath, URL } from 'node:url'
 import { defineConfig } from 'vite'
 import vue from '@vitejs/plugin-vue'
 
-const apiTarget = process.env.VITE_API_TARGET ?? 'http://127.0.0.1:3000'
+const apiTarget = process.env.VITE_API_TARGET ?? 'http://127.0.0.1:18600'
+const webPort = Number(process.env.VITE_PORT) || 18620
 
 export default defineConfig({
   plugins: [vue()],
@@ -13,7 +14,7 @@ export default defineConfig({
   },
   server: {
     host: '127.0.0.1',
-    port: 5173,
+    port: webPort,
     strictPort: true,
     proxy: {
       '/api': {

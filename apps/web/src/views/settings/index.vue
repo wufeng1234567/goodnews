@@ -1,11 +1,28 @@
 <script setup lang="ts">
-import { onMounted, reactive } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { useModelConfig } from './composables/useModelConfig'
 import PlatformAuthCard from './components/PlatformAuthCard.vue'
+import XSearchApiCard from './components/XSearchApiCard.vue'
 import type { ModelConfigPublic } from '@/api/resources'
 
-const { config, loading, saving, testing, error, savedTip, testResult, load, save, test } =
-  useModelConfig()
+const {
+  config,
+  availableModels,
+  modelsLoading,
+  modelsError,
+  loading,
+  saving,
+  testing,
+  error,
+  savedTip,
+  testResult,
+  load,
+  loadAvailableModels,
+  save,
+  test
+} = useModelConfig()
+
+const manualModel = ref(false)
 
 const form = reactive({
   provider: 'openai-compatible' as ModelConfigPublic['provider'],
@@ -35,10 +52,25 @@ const presets = [
   }
 ]
 
+const hasModelDropdown = computed(() => availableModels.value.length > 0 && !manualModel.value)
+const currentModelMissingFromList = computed(
+  () => Boolean(form.model) && !availableModels.value.some((m) => m.id === form.model)
+)
+
+function modelOptionText(item: (typeof availableModels.value)[number]): string {
+  const tags: string[] = []
+  if (item.costTier === 'flash') tags.push('推荐·轻量')
+  else if (item.costTier === 'high') tags.push('高价')
+  if (item.vision) tags.push('视觉')
+  if (item.webSearch) tags.push('联网')
+  return tags.length > 0 ? `${item.id}（${tags.join(' · ')}）` : item.id
+}
+
 function applyPreset(preset: (typeof presets)[number]) {
   form.provider = preset.provider
   form.baseUrl = preset.baseUrl
   form.model = preset.model
+  void loadAvailableModels(preset.baseUrl)
 }
 
 async function submit() {
@@ -57,13 +89,14 @@ onMounted(async () => {
     form.provider = config.value.provider
     form.baseUrl = config.value.baseUrl
     form.model = config.value.model
+    void loadAvailableModels(config.value.baseUrl)
   }
 })
 </script>
 
 <template>
   <section class="settings">
-    <p class="settings__intro">配置保存在本机 SQLite，Key 加密存储，接口只返回掩码。</p>
+    <p class="settings__intro">配置保存在本机数据库，密钥加密存储，接口仅返回掩码。</p>
 
     <div v-if="loading" class="settings__card">读取中…</div>
 
@@ -84,7 +117,32 @@ onMounted(async () => {
 
       <div class="settings__row">
         <label for="model">模型名称</label>
-        <input id="model" v-model="form.model" placeholder="deepseek-flash" />
+        <div class="settings__model-box">
+          <select v-if="hasModelDropdown" id="model" v-model="form.model">
+            <option v-if="currentModelMissingFromList" :value="form.model">{{ form.model }}</option>
+            <option v-for="item in availableModels" :key="item.id" :value="item.id">
+              {{ modelOptionText(item) }}
+            </option>
+          </select>
+          <input v-else id="model" v-model="form.model" placeholder="deepseek-flash" />
+          <button
+            type="button"
+            class="settings__mini"
+            :disabled="modelsLoading"
+            title="从当前网关拉取可用模型列表"
+            @click="loadAvailableModels(form.baseUrl)"
+          >
+            {{ modelsLoading ? '刷新…' : '刷新' }}
+          </button>
+          <button
+            v-if="availableModels.length > 0"
+            type="button"
+            class="settings__mini"
+            @click="manualModel = !manualModel"
+          >
+            {{ manualModel ? '选列表' : '手填' }}
+          </button>
+        </div>
       </div>
 
       <div class="settings__row">
@@ -109,6 +167,7 @@ onMounted(async () => {
         >
           {{ preset.label }}
         </button>
+        <span v-if="modelsError" class="settings__model-tip">{{ modelsError }}</span>
       </div>
 
       <p v-if="config" class="settings__meta">
@@ -128,7 +187,7 @@ onMounted(async () => {
           :disabled="testing"
           @click="test"
         >
-          {{ testing ? '测试中…' : '测试连接' }}
+          {{ testing ? '探测中…' : '测试连接' }}
         </button>
       </div>
 
@@ -139,16 +198,26 @@ onMounted(async () => {
       >
         <strong>{{ testResult.ok ? '连接成功' : '连接失败' }}</strong>
         <p>{{ testResult.message }}</p>
-        <p>文本：{{ testResult.text ? '可用' : '不可用' }} · 工具：未探测 · 视觉：未探测</p>
+        <div class="settings__caps">
+          <span class="settings__cap" :class="testResult.text ? 'is-ok' : 'is-no'">
+            文本：{{ testResult.text ? '可用' : '不可用' }}
+          </span>
+          <span class="settings__cap" :class="testResult.tools ? 'is-ok' : 'is-no'">
+            工具：{{ testResult.tools ? '可用' : '不支持' }}
+          </span>
+          <span class="settings__cap" :class="testResult.vision ? 'is-ok' : 'is-no'">
+            视觉：{{ testResult.vision ? '可用' : '不支持' }}
+          </span>
+          <span class="settings__cap" :class="testResult.webSearch ? 'is-ok' : 'is-no'">
+            联网：{{ testResult.webSearch ? '原生可用' : '走检索链' }}
+          </span>
+        </div>
       </div>
     </form>
 
-    <PlatformAuthCard />
+    <XSearchApiCard />
 
-    <p class="settings__note">
-      支持 OpenAI / OpenAI-compatible / DeepSeek。Responses、Anthropic、Gemini、System One
-      暂未接入，选择后不会生效。
-    </p>
+    <PlatformAuthCard />
   </section>
 </template>
 
@@ -160,130 +229,61 @@ onMounted(async () => {
   max-width: 760px;
   margin: 0 auto;
 }
-
-.settings__intro {
-  margin: 0 0 16px;
-  color: var(--os-text-3);
-  font-size: 13px;
-}
-
-.settings__header h1 {
-  margin: 0;
-  font-size: var(--font-2xl);
-}
-
-.settings__header p {
-  margin: var(--space-2) 0 var(--space-6);
-  color: var(--color-text-secondary);
-  font-size: var(--font-sm);
-}
-
+.settings__intro { margin: 0 0 16px; color: var(--os-text-3); font-size: 13px; }
 .settings__card {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-4);
-  padding: var(--space-6);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-lg);
-  background: var(--color-surface);
+  display: flex; flex-direction: column; gap: var(--space-4); padding: var(--space-6);
+  border: 1px solid var(--color-border); border-radius: var(--radius-lg); background: var(--color-surface);
 }
-
 .settings__row {
-  display: grid;
-  grid-template-columns: 120px 1fr;
-  align-items: center;
-  gap: var(--space-3);
+  display: grid; grid-template-columns: 120px 1fr; align-items: center; gap: var(--space-3);
 }
-
-.settings__row label {
-  color: var(--color-text-secondary);
-  font-size: var(--font-sm);
-}
-
+.settings__row label { color: var(--color-text-secondary); font-size: var(--font-sm); }
 .settings__row input,
 .settings__row select {
-  width: 100%;
-  padding: var(--space-2) var(--space-3);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-sm);
-  background: var(--color-bg);
+  width: 100%; padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--color-border); border-radius: var(--radius-sm); background: var(--color-bg);
 }
-
+.settings__model-box { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.settings__model-box select,
+.settings__model-box input { flex: 1; min-width: 0; }
+.settings__mini {
+  flex: none; height: 32px; padding: 0 10px;
+  border: 1px solid var(--color-border); border-radius: var(--radius-sm);
+  background: var(--color-surface); color: var(--color-text-secondary); font-size: 12px; cursor: pointer;
+}
+.settings__mini:hover:not(:disabled) { border-color: var(--color-primary); color: var(--color-primary); }
+.settings__mini:disabled { opacity: 0.55; cursor: not-allowed; }
 .settings__presets {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  font-size: var(--font-xs);
-  color: var(--color-text-tertiary);
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2);
+  font-size: var(--font-xs); color: var(--color-text-tertiary);
 }
-
 .settings__chip {
-  border: 1px solid var(--color-border);
-  border-radius: 999px;
-  background: var(--color-surface);
-  padding: 4px 10px;
-  font-size: var(--font-xs);
+  border: 1px solid var(--color-border); border-radius: 999px; background: var(--color-surface);
+  padding: 4px 10px; font-size: var(--font-xs); cursor: pointer;
 }
-
-.settings__meta {
-  margin: 0;
-  color: var(--color-text-tertiary);
-  font-size: var(--font-xs);
-}
-
-.settings__ok {
-  margin: 0;
-  color: var(--color-success);
-  font-size: var(--font-xs);
-}
-
-.settings__error {
-  margin: 0;
-  color: var(--color-danger);
-  font-size: var(--font-xs);
-}
-
-.settings__actions {
-  display: flex;
-  gap: var(--space-3);
-}
-
+.settings__model-tip { color: var(--color-text-tertiary); }
+.settings__meta { margin: 0; color: var(--color-text-tertiary); font-size: var(--font-xs); }
+.settings__ok { margin: 0; color: var(--color-success); font-size: var(--font-xs); }
+.settings__error { margin: 0; color: var(--color-danger); font-size: var(--font-xs); }
+.settings__actions { display: flex; gap: var(--space-3); }
 .settings__btn {
-  border: none;
-  border-radius: var(--radius-md);
-  background: var(--color-primary);
-  color: #fff;
-  padding: var(--space-2) var(--space-5);
-  font-size: var(--font-sm);
-  font-weight: 600;
+  border: none; border-radius: var(--radius-md); background: var(--color-primary); color: #fff;
+  padding: var(--space-2) var(--space-5); font-size: var(--font-sm); font-weight: 600; cursor: pointer;
 }
-
 .settings__btn--ghost {
-  background: var(--color-surface);
-  border: 1px solid var(--color-border);
-  color: var(--color-text-secondary);
+  background: var(--color-surface); border: 1px solid var(--color-border); color: var(--color-text-secondary);
 }
-
 .settings__result {
-  padding: var(--space-3);
-  border-radius: var(--radius-md);
-  background: color-mix(in srgb, var(--color-success) 10%, transparent);
-  font-size: var(--font-sm);
+  padding: var(--space-3); border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--color-success) 10%, transparent); font-size: var(--font-sm);
 }
-
-.settings__result--bad {
-  background: color-mix(in srgb, var(--color-danger) 10%, transparent);
+.settings__result--bad { background: color-mix(in srgb, var(--color-danger) 10%, transparent); }
+.settings__result p { margin: var(--space-1) 0 0; color: var(--color-text-secondary); font-size: var(--font-xs); }
+.settings__caps { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.settings__cap {
+  padding: 2px 8px; border-radius: 999px; font-size: 11.5px; font-weight: 500;
+  background: var(--color-surface); color: var(--color-text-secondary); border: 1px solid var(--color-border);
 }
-
-.settings__result p {
-  margin: var(--space-1) 0 0;
-  color: var(--color-text-secondary);
-  font-size: var(--font-xs);
-}
-
-.settings__note {
-  margin-top: var(--space-4);
-  color: var(--color-text-tertiary);
-  font-size: var(--font-xs);
-}
+.settings__cap.is-ok { color: var(--color-success); border-color: color-mix(in srgb, var(--color-success) 35%, transparent); }
+.settings__cap.is-no { color: var(--color-text-tertiary); }
 </style>

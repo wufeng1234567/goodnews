@@ -1,4 +1,5 @@
 import { ref } from 'vue'
+import { listAvailableModels, type AvailableModelItem } from '@/api/models'
 import {
   getModelConfig,
   saveModelConfig,
@@ -9,6 +10,9 @@ import {
 
 export function useModelConfig() {
   const config = ref<ModelConfigPublic | null>(null)
+  const availableModels = ref<AvailableModelItem[]>([])
+  const modelsLoading = ref(false)
+  const modelsError = ref<string | null>(null)
   const loading = ref(false)
   const saving = ref(false)
   const testing = ref(false)
@@ -25,6 +29,21 @@ export function useModelConfig() {
       error.value = cause instanceof Error ? cause.message : '读取配置失败'
     } finally {
       loading.value = false
+    }
+  }
+
+  async function loadAvailableModels(baseUrl?: string) {
+    modelsLoading.value = true
+    modelsError.value = null
+    try {
+      const res = await listAvailableModels(baseUrl)
+      availableModels.value = res.models
+      if (res.error) modelsError.value = res.error
+    } catch (cause) {
+      availableModels.value = []
+      modelsError.value = cause instanceof Error ? cause.message : '拉取模型列表失败'
+    } finally {
+      modelsLoading.value = false
     }
   }
 
@@ -58,6 +77,7 @@ export function useModelConfig() {
         text: false,
         tools: false,
         vision: false,
+        webSearch: false,
         message: cause instanceof Error ? cause.message : '测试失败'
       }
     } finally {
@@ -65,5 +85,20 @@ export function useModelConfig() {
     }
   }
 
-  return { config, loading, saving, testing, error, savedTip, testResult, load, save, test }
+  return {
+    config,
+    availableModels,
+    modelsLoading,
+    modelsError,
+    loading,
+    saving,
+    testing,
+    error,
+    savedTip,
+    testResult,
+    load,
+    loadAvailableModels,
+    save,
+    test
+  }
 }

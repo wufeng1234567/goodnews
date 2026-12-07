@@ -4,13 +4,18 @@ import OsIcon from '@/components/OsIcon.vue'
 import ChatAttachmentList from '@/components/ChatAttachmentList.vue'
 import { uploadFile, type ModelProfile, type UploadedFile } from '@/api/resources'
 
-const props = defineProps<{
-  running: boolean
-  model: string
-  profiles: ModelProfile[]
-  activeProfile: string
-  sessionId?: string
-}>()
+const props = withDefaults(
+  defineProps<{
+    running: boolean
+    model: string
+    profiles: ModelProfile[]
+    activeProfile: string
+    sessionId?: string
+  }>(),
+  {
+    sessionId: undefined
+  }
+)
 
 const emit = defineEmits<{
   (event: 'send', text: string, attachments: UploadedFile[]): void

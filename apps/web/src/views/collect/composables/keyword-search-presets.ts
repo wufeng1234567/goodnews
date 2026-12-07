@@ -1,0 +1,189 @@
+import { formatExactTime } from '@/api/intel'
+import type {
+  KeywordSearchChannel,
+  KeywordSearchFocusPreset,
+  KeywordSearchItem,
+  KeywordSearchScope,
+  KeywordSearchTimeRange
+} from '@/api/search'
+
+export type SearchScenePreset = {
+  label: string
+  query: string
+  scope: KeywordSearchScope
+  timeRange: KeywordSearchTimeRange
+  focusPreset: KeywordSearchFocusPreset
+  customPrompt?: string
+}
+
+export type SearchSceneCategory = {
+  id: string
+  label: string
+  presets: SearchScenePreset[]
+}
+
+export const SEARCH_FOCUS_OPTIONS: Array<{ value: KeywordSearchFocusPreset; label: string }> = [
+  { value: 'auto', label: '综合提炼' },
+  { value: 'deals', label: '专找羊毛渠道' },
+  { value: 'pitfalls', label: '避坑与风控' },
+  { value: 'alternatives', label: '对比平替方案' },
+  { value: 'tech_updates', label: '技术与新发布' }
+]
+
+export const SEARCH_SCENE_CATEGORIES: SearchSceneCategory[] = [
+  {
+    id: 'deals',
+    label: '羊毛与额度',
+    presets: [
+      {
+        label: 'Gemini 免费/学生',
+        query: 'gemini 免费 学生',
+        scope: 'all',
+        timeRange: '30d',
+        focusPreset: 'deals',
+        customPrompt: '优先列明免费资格、地区限制与有效期'
+      },
+      {
+        label: 'Claude 免费额度',
+        query: 'claude 免费 额度 API',
+        scope: 'overseas',
+        timeRange: '30d',
+        focusPreset: 'deals'
+      },
+      {
+        label: '国内大模型福利',
+        query: 'DeepSeek 豆包 通义 免费额度',
+        scope: 'domestic',
+        timeRange: '30d',
+        focusPreset: 'deals'
+      }
+    ]
+  },
+  {
+    id: 'alternatives',
+    label: '低价与平替',
+    presets: [
+      {
+        label: 'ChatGPT 跨区订阅',
+        query: 'ChatGPT Plus 跨区 低价',
+        scope: 'all',
+        timeRange: '30d',
+        focusPreset: 'alternatives',
+        customPrompt: '对比官方跨区价格与账号风险，排除代充'
+      },
+      {
+        label: 'Cursor 开源平替',
+        query: 'Cursor 免费 平替 开源',
+        scope: 'overseas',
+        timeRange: '30d',
+        focusPreset: 'alternatives'
+      },
+      {
+        label: '本地开源模型',
+        query: '开源 本地部署 大模型 推荐',
+        scope: 'all',
+        timeRange: '30d',
+        focusPreset: 'alternatives'
+      }
+    ]
+  },
+  {
+    id: 'pitfalls',
+    label: '避坑预警',
+    presets: [
+      {
+        label: 'X / AI 封号潮',
+        query: '封号 风控 冻结 原因',
+        scope: 'overseas',
+        timeRange: '7d',
+        focusPreset: 'pitfalls',
+        customPrompt: '重点提炼触发风控的操作特征与规避建议'
+      },
+      {
+        label: '跑路与停服避雷',
+        query: '跑路 骗局 停服 避坑',
+        scope: 'all',
+        timeRange: '30d',
+        focusPreset: 'pitfalls'
+      }
+    ]
+  },
+  {
+    id: 'tech_updates',
+    label: '前沿与时政',
+    presets: [
+      {
+        label: 'AI 模型新发布',
+        query: 'release model open source AI',
+        scope: 'overseas',
+        timeRange: '7d',
+        focusPreset: 'tech_updates'
+      },
+      {
+        label: '芯片出口与算力',
+        query: 'AI 芯片 出口 算力 管制',
+        scope: 'all',
+        timeRange: '7d',
+        focusPreset: 'tech_updates'
+      },
+      {
+        label: 'AI Agent 热门项目',
+        query: 'AI agent MCP open source',
+        scope: 'overseas',
+        timeRange: '7d',
+        focusPreset: 'tech_updates'
+      }
+    ]
+  }
+]
+
+export const SEARCH_CHANNEL_META: Array<{ id: KeywordSearchChannel; label: string }> = [
+  { id: 'x', label: 'X 推文' },
+  { id: 'reddit', label: 'Reddit' },
+  { id: 'web', label: 'AI 联网' },
+  { id: 'domestic_news', label: '国内新闻' },
+  { id: 'zh_guides', label: '中文攻略' },
+  { id: 'github', label: 'GitHub' },
+  { id: 'hn', label: 'HN' }
+]
+
+export const SEARCH_CHANNEL_LABEL_MAP: Record<KeywordSearchChannel, string> = {
+  x: 'X 推文',
+  reddit: 'Reddit 讨论',
+  web: 'AI 联网',
+  domestic_news: '国内新闻',
+  zh_guides: '中文攻略',
+  github: 'GitHub 项目',
+  hn: 'Hacker News'
+}
+
+export const SEARCH_TIME_RANGE_LABELS: Record<KeywordSearchTimeRange, string> = {
+  '24h': '24小时内',
+  '7d': '近 7 天',
+  '30d': '近 30 天',
+  '90d': '近 3 个月',
+  all: '不限时间'
+}
+
+export const SEARCH_CHANNEL_BADGE: Record<KeywordSearchChannel, string> = {
+  x: 'X',
+  reddit: 'Reddit',
+  web: 'AI 联网',
+  domestic_news: '国内新闻',
+  zh_guides: '攻略',
+  github: 'GitHub',
+  hn: 'HN'
+}
+
+export function formatSearchTime(value: string | null): string {
+  return formatExactTime(value)
+}
+
+export function formatSearchMetrics(item: KeywordSearchItem): string {
+  const m = item.metrics
+  if (typeof m.likes === 'number' && m.likes > 0) return `♥ ${m.likes}`
+  if (typeof m.stars === 'number' && m.stars > 0) return `★ ${m.stars}`
+  if (typeof m.points === 'number' && m.points > 0) return `${m.points} 分`
+  if (typeof m.comments === 'number' && m.comments > 0) return `${m.comments} 回复`
+  return ''
+}

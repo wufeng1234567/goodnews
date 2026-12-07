@@ -1,5 +1,8 @@
 <script setup lang="ts">
 import CollapsibleCard from '@/components/CollapsibleCard.vue'
+import HotListBlock from './HotListBlock.vue'
+import SearchReportBlock from './SearchReportBlock.vue'
+import XBloggerDigestBlock from './XBloggerDigestBlock.vue'
 import WikiCard from './WikiCard.vue'
 import {
   DIAGNOSIS_REVIEWER_LABELS,
@@ -15,11 +18,6 @@ const emit = defineEmits<{
 defineProps<{
   block: UiBlock
 }>()
-
-function hotMissing(block: UiBlock): boolean {
-  const warnings = (block.payload.warnings as string[] | undefined) ?? []
-  return warnings.includes('keyword_not_in_hot_board')
-}
 
 const DIMENSION_LABEL: Record<string, string> = {
   source_transparency: '来源透明度',
@@ -70,11 +68,6 @@ type DiagnosisCardPayload = {
 
 function asDiagnosisCard(payload: Record<string, unknown>): DiagnosisCardPayload {
   return payload.card as DiagnosisCardPayload
-}
-
-function hotSourcePartial(block: UiBlock): boolean {
-  const warnings = (block.payload.warnings as string[] | undefined) ?? []
-  return warnings.includes('hot_source_partial')
 }
 
 function extraEvidence(block: UiBlock, origin: 'reviewer' | 'previous'): number {
@@ -145,30 +138,17 @@ function factLabel(status: string): string {
     </CollapsibleCard>
 
     <!-- hot list -->
-    <CollapsibleCard
+    <HotListBlock
       v-else-if="block.type === 'hot_list'"
-      :title="`热搜 · ${String(block.payload.keyword ?? '')}`"
-    >
-      <p v-if="hotMissing(block)" class="block__hint">
-        当前热搜没有与「{{ block.payload.keyword }}」相关的内容。
-      </p>
-      <template v-else>
-        <ul class="block__list">
-          <li
-            v-for="(item, index) in (block.payload.items as Array<Record<string, unknown>>) ?? []"
-            :key="index"
-          >
-            <a :href="String(item.url)" target="_blank" rel="noreferrer">
-              {{ item.title }}
-            </a>
-            <p>{{ item.source }} · {{ item.publishedAt ?? '时间未知' }}</p>
-          </li>
-        </ul>
-        <p v-if="hotSourcePartial(block)" class="block__hint">
-          部分来源这次没有获取到，以下只展示已取到的榜单。
-        </p>
-      </template>
-    </CollapsibleCard>
+      :block="block"
+      @action="(actionId, target) => emit('action', actionId, target)"
+    />
+
+    <!-- keyword search report -->
+    <SearchReportBlock v-else-if="block.type === 'search_report'" :block="block" />
+
+    <!-- x blogger digest -->
+    <XBloggerDigestBlock v-else-if="block.type === 'blogger_digest'" :block="block" />
 
     <!-- reviewer card -->
     <CollapsibleCard

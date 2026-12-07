@@ -1,11 +1,17 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import AppSidebar from '@/components/AppSidebar.vue'
 import AppDialog from '@/components/AppDialog.vue'
+import ItemInspectDrawer from '@/components/ItemInspectDrawer.vue'
+import SourceReaderDrawer from '@/components/SourceReaderDrawer.vue'
 import OsIcon from '@/components/OsIcon.vue'
+import { useItemInspector } from '@/composables/useItemInspector'
+import { useSourceReader } from '@/composables/useSourceReader'
 
 const route = useRoute()
+const { isOpen: inspectOpen, closeInspect } = useItemInspector()
+const { isOpen: readerOpen, closeReader } = useSourceReader()
 const COLLAPSE_KEY = 'gn_sidebar_collapsed'
 
 const collapsed = ref(localStorage.getItem(COLLAPSE_KEY) === '1')
@@ -27,6 +33,16 @@ function syncMobile(event: MediaQueryListEvent | MediaQueryList) {
   isMobile.value = event.matches
   if (!event.matches) mobileOpen.value = false
 }
+
+watch(
+  () => route.path,
+  (path) => {
+    if (path === '/' || path === '/settings') {
+      if (inspectOpen.value) closeInspect()
+      if (readerOpen.value) closeReader()
+    }
+  }
+)
 
 onMounted(() => {
   media = window.matchMedia('(max-width: 900px)')
@@ -64,9 +80,13 @@ onBeforeUnmount(() => {
         </div>
       </header>
 
-      <main class="os-content" :class="{ 'is-flush': isFlush }">
-        <RouterView />
-      </main>
+      <div class="os-workspace">
+        <main class="os-content" :class="{ 'is-flush': isFlush }">
+          <RouterView />
+        </main>
+        <SourceReaderDrawer />
+        <ItemInspectDrawer />
+      </div>
     </div>
 
     <AppDialog />
@@ -160,8 +180,16 @@ onBeforeUnmount(() => {
   color: var(--os-text);
 }
 
+.os-workspace {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  overflow: hidden;
+}
+
 .os-content {
   flex: 1;
+  min-width: 0;
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;

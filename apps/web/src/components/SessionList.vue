@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, ref } from 'vue'
+import ContextMenu, { type ContextMenuItem } from './ContextMenu.vue'
 import OsIcon from './OsIcon.vue'
 import { deleteAgentSession, type AgentSession } from '@/api/resources'
 import { confirmAction } from '@/composables/useDialog'
@@ -19,8 +20,10 @@ const keyword = ref('')
 const menu = ref<{ id: string; title: string; x: number; y: number } | null>(null)
 const toast = ref('')
 
-const MENU_WIDTH = 168
-const MENU_HEIGHT = 84
+const SESSION_MENU_ITEMS: ContextMenuItem[] = [
+  { id: 'copy_id', label: '复制会话 ID', icon: 'copy' },
+  { id: 'delete', label: '删除会话', icon: 'trash', danger: true }
+]
 
 const filtered = computed(() => {
   const q = keyword.value.trim().toLowerCase()
@@ -43,13 +46,16 @@ function showToast(text: string) {
 }
 
 function openMenu(item: AgentSession, event: MouseEvent) {
-  const x = Math.min(event.clientX, window.innerWidth - MENU_WIDTH - 8)
-  const y = Math.min(event.clientY, window.innerHeight - MENU_HEIGHT - 8)
-  menu.value = { id: item.id, title: item.title, x, y }
+  menu.value = { id: item.id, title: item.title, x: event.clientX, y: event.clientY }
 }
 
 function closeMenu() {
   menu.value = null
+}
+
+function onMenuSelect(actionId: string) {
+  if (actionId === 'copy_id') void copySessionId()
+  else if (actionId === 'delete') void removeSession()
 }
 
 async function copySessionId() {
@@ -86,30 +92,6 @@ async function removeSession() {
     showToast(error instanceof Error ? error.message : '删除失败')
   }
 }
-
-function onWindowClick() {
-  if (menu.value) closeMenu()
-}
-
-function onWindowKeydown(event: KeyboardEvent) {
-  if (event.key === 'Escape') closeMenu()
-}
-
-function onWindowScroll() {
-  if (menu.value) closeMenu()
-}
-
-onMounted(() => {
-  window.addEventListener('click', onWindowClick)
-  window.addEventListener('keydown', onWindowKeydown)
-  window.addEventListener('scroll', onWindowScroll, true)
-})
-
-onBeforeUnmount(() => {
-  window.removeEventListener('click', onWindowClick)
-  window.removeEventListener('keydown', onWindowKeydown)
-  window.removeEventListener('scroll', onWindowScroll, true)
-})
 </script>
 
 <template>
@@ -152,24 +134,14 @@ onBeforeUnmount(() => {
     </div>
   </section>
 
-  <Teleport to="body">
-    <div
-      v-if="menu"
-      class="sb-menu"
-      :style="{ left: `${menu.x}px`, top: `${menu.y}px` }"
-      role="menu"
-      @click.stop
-    >
-      <button type="button" class="sb-menu__item" role="menuitem" @click="copySessionId">
-        <OsIcon name="copy" :size="14" />
-        <span>复制会话 ID</span>
-      </button>
-      <button type="button" class="sb-menu__item is-danger" role="menuitem" @click="removeSession">
-        <OsIcon name="trash" :size="14" />
-        <span>删除会话</span>
-      </button>
-    </div>
-  </Teleport>
+  <ContextMenu
+    :open="Boolean(menu)"
+    :x="menu?.x ?? 0"
+    :y="menu?.y ?? 0"
+    :items="SESSION_MENU_ITEMS"
+    @select="onMenuSelect"
+    @close="closeMenu"
+  />
 
   <Teleport to="body">
     <p v-if="toast" class="sb-toast" role="status">{{ toast }}</p>
@@ -293,47 +265,6 @@ onBeforeUnmount(() => {
   font-size: 12px;
   line-height: 1.6;
   color: var(--os-text-4);
-}
-
-.sb-menu {
-  position: fixed;
-  z-index: 60;
-  width: 168px;
-  padding: 4px;
-  border: 1px solid var(--os-border);
-  border-radius: 10px;
-  background: var(--gn-card, #fff);
-  box-shadow: 0 10px 26px rgba(60, 42, 24, 0.14);
-}
-
-.sb-menu__item {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  height: 32px;
-  padding: 0 9px;
-  border: none;
-  border-radius: 7px;
-  background: transparent;
-  color: var(--os-text-2);
-  font-family: inherit;
-  font-size: 13px;
-  text-align: left;
-  cursor: pointer;
-}
-
-.sb-menu__item:hover {
-  background: var(--os-bg-hover);
-  color: var(--os-text);
-}
-
-.sb-menu__item.is-danger {
-  color: var(--os-danger);
-}
-
-.sb-menu__item.is-danger:hover {
-  background: color-mix(in srgb, var(--os-danger) 8%, transparent);
 }
 
 .sb-toast {

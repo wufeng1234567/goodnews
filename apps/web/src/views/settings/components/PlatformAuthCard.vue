@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import { onMounted, reactive } from 'vue'
 import { usePlatformCreds } from '../composables/usePlatformCreds'
+import XAccountManager from './XAccountManager.vue'
 import type { PlatformName } from '@/api/resources'
 
 const {
   items,
   loading,
   busy,
+  resuming,
   error,
   message,
   login,
@@ -15,6 +17,7 @@ const {
   save,
   remove,
   startLogin,
+  resumeLogin,
   cancelLogin
 } = usePlatformCreds()
 
@@ -22,7 +25,7 @@ const platforms: Array<{ id: PlatformName; label: string; note: string }> = [
   {
     id: 'bilibili',
     label: 'Bilibili',
-    note: '点击登录后在本机浏览器完成扫码/密码登录，成功后自动加密保存 Cookie'
+    note: '打开本机浏览器扫码或密码登录，成功后自动加密保存 Cookie'
   },
   {
     id: 'douyin',
@@ -32,14 +35,25 @@ const platforms: Array<{ id: PlatformName; label: string; note: string }> = [
   {
     id: 'xiaohongshu',
     label: '小红书',
-    note: '仅确认账号登录成功（非游客）才保存；Web API 仍需页面签名，当前采集未启用'
+    note: '确认非游客账号登录后保存；Web API 仍需页面签名，当前采集未启用'
   }
 ]
 
-const drafts = reactive<Record<PlatformName, { cookie: string; xsecToken: string }>>({
-  bilibili: { cookie: '', xsecToken: '' },
-  douyin: { cookie: '', xsecToken: '' },
-  xiaohongshu: { cookie: '', xsecToken: '' }
+const HUMAN_REASON_LABEL: Record<string, string> = {
+  CAPTCHA: '人机验证',
+  X_USERNAME_OR_PHONE: '账号安全核验',
+  EMAIL_OTP: '邮箱验证码',
+  HARDWARE_KEY: '硬件密钥/通行密钥',
+  MANUAL_LOGIN_REQUIRED: '需要手动登录'
+}
+
+const drafts = reactive<
+  Record<PlatformName, { cookie: string; xsecToken: string; authToken: string; ct0: string }>
+>({
+  bilibili: { cookie: '', xsecToken: '', authToken: '', ct0: '' },
+  douyin: { cookie: '', xsecToken: '', authToken: '', ct0: '' },
+  xiaohongshu: { cookie: '', xsecToken: '', authToken: '', ct0: '' },
+  x: { cookie: '', xsecToken: '', authToken: '', ct0: '' }
 })
 
 function statusOf(platform: PlatformName) {
@@ -50,15 +64,36 @@ function isPending(platform: PlatformName): boolean {
   return login.value?.platform === platform && login.value.status === 'pending'
 }
 
+function isNeedsHuman(platform: PlatformName): boolean {
+  return login.value?.platform === platform && login.value.status === 'needs_human'
+}
+
+function isActiveLogin(platform: PlatformName): boolean {
+  return isPending(platform) || isNeedsHuman(platform)
+}
+
 function isStarting(platform: PlatformName): boolean {
   return loginBusy.value === platform
 }
 
 async function submit(platform: PlatformName) {
   const draft = drafts[platform]
-  await save(platform, draft.cookie, draft.xsecToken)
+  let cookie = draft.cookie.trim()
+
+  if (platform === 'x' && !cookie && (draft.authToken.trim() || draft.ct0.trim())) {
+    if (!draft.authToken.trim() || !draft.ct0.trim()) {
+      error.value = '请同时填写 auth_token 与 ct0，或直接粘贴完整 Cookie'
+      return
+    }
+    cookie = `auth_token=${draft.authToken.trim()}; ct0=${draft.ct0.trim()}`
+  }
+
+  const ok = await save(platform, cookie, draft.xsecToken)
+  if (!ok) return
   draft.cookie = ''
   draft.xsecToken = ''
+  draft.authToken = ''
+  draft.ct0 = ''
 }
 
 onMounted(load)
@@ -68,12 +103,16 @@ onMounted(load)
   <section class="platform-auth">
     <header class="platform-auth__head">
       <h2>平台登录态</h2>
-      <p>点击“浏览器登录”会在本机打开 Chrome/Edge 登录页，登录成功后自动捕获 Cookie 并加密保存在本机 SQLite，接口只返回掩码。</p>
+      <p>
+        点击“浏览器登录”在本机打开 Chrome/Edge 完成登录，Cookie 加密保存于本机 SQLite，接口仅返回掩码。
+      </p>
     </header>
 
     <p v-if="error" class="platform-auth__error">{{ error }}</p>
     <p v-if="message" class="platform-auth__ok">{{ message }}</p>
     <p v-if="loading" class="platform-auth__hint">读取中…</p>
+
+    <XAccountManager />
 
     <article v-for="platform in platforms" :key="platform.id" class="platform-card">
       <header class="platform-card__head">
@@ -94,13 +133,22 @@ onMounted(load)
         <button
           type="button"
           class="platform-card__btn"
-          :disabled="isStarting(platform.id) || isPending(platform.id)"
+          :disabled="isStarting(platform.id) || isActiveLogin(platform.id)"
           @click="startLogin(platform.id)"
         >
           {{ isStarting(platform.id) ? '启动浏览器…' : '浏览器登录' }}
         </button>
         <button
-          v-if="isPending(platform.id)"
+          v-if="isNeedsHuman(platform.id)"
+          type="button"
+          class="platform-card__btn platform-card__btn--warn"
+          :disabled="resuming"
+          @click="resumeLogin"
+        >
+          {{ resuming ? '校验中…' : '我已完成验证' }}
+        </button>
+        <button
+          v-if="isActiveLogin(platform.id)"
           type="button"
           class="platform-card__btn platform-card__btn--ghost"
           @click="cancelLogin"
@@ -111,7 +159,7 @@ onMounted(load)
           v-if="statusOf(platform.id)?.hasCookie"
           type="button"
           class="platform-card__btn platform-card__btn--ghost"
-          :disabled="busy === platform.id || isPending(platform.id)"
+          :disabled="busy === platform.id || isActiveLogin(platform.id)"
           @click="remove(platform.id)"
         >
           清除
@@ -123,11 +171,43 @@ onMounted(load)
         {{ login?.message }}
       </p>
 
+      <div v-if="isNeedsHuman(platform.id)" class="platform-card__human" role="status">
+        <strong>
+          {{
+            (login?.humanReason && HUMAN_REASON_LABEL[login.humanReason]) || '需要人工接管'
+          }}
+        </strong>
+        <span>{{ login?.message }}</span>
+      </div>
+
       <details class="platform-card__details">
         <summary>手动粘贴 Cookie</summary>
         <div class="platform-card__form">
+          <template v-if="platform.id === 'x'">
+            <div class="platform-card__x-grid">
+              <label>
+                <span>auth_token</span>
+                <input
+                  v-model="drafts.x.authToken"
+                  type="password"
+                  autocomplete="off"
+                  placeholder="粘贴 auth_token 值"
+                />
+              </label>
+              <label>
+                <span>ct0</span>
+                <input
+                  v-model="drafts.x.ct0"
+                  type="password"
+                  autocomplete="off"
+                  placeholder="粘贴 ct0 值"
+                />
+              </label>
+            </div>
+          </template>
+
           <label>
-            <span>Cookie</span>
+            <span>{{ platform.id === 'x' ? '或粘贴完整 Cookie 头' : 'Cookie' }}</span>
             <textarea
               v-model="drafts[platform.id].cookie"
               rows="2"
@@ -259,6 +339,24 @@ onMounted(load)
   font-size: 12.5px;
 }
 
+.platform-card__human {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin: 10px 0 0;
+  padding: 9px 11px;
+  border: 1px solid color-mix(in srgb, var(--os-warn) 40%, transparent);
+  border-radius: var(--os-radius-sm);
+  background: var(--dsw-static-amber-100);
+  color: var(--os-text);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.platform-card__human strong {
+  color: var(--os-warn);
+}
+
 .platform-card__dot {
   flex: none;
   width: 7px;
@@ -298,6 +396,12 @@ onMounted(load)
   flex-direction: column;
   gap: 10px;
   margin-top: 10px;
+}
+
+.platform-card__x-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
 }
 
 .platform-card__form label {
@@ -342,6 +446,10 @@ onMounted(load)
   font-weight: 500;
 }
 
+.platform-card__btn--warn {
+  background: var(--os-warn);
+}
+
 .platform-card__btn:disabled {
   opacity: 0.6;
 }
@@ -350,5 +458,11 @@ onMounted(load)
   background: transparent;
   border: 1px solid var(--os-border);
   color: var(--os-text-2);
+}
+
+@media (max-width: 640px) {
+  .platform-card__x-grid {
+    grid-template-columns: 1fr;
+  }
 }
 </style>

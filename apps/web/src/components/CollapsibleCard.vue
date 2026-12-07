@@ -8,7 +8,7 @@ const props = withDefaults(
     subtitle?: string
     defaultOpen?: boolean
   }>(),
-  { defaultOpen: true }
+  { subtitle: '', defaultOpen: true }
 )
 
 const open = ref(props.defaultOpen)
