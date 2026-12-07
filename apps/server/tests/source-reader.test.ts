@@ -705,8 +705,9 @@ describe('Phase 104: high-signal community parsers & universal source reader', (
       'https://support.google.com/googleplay/answer/6319938?p=refund_time'
     ])
     expect(detail?.metrics).toMatchObject({ likes: 194, retweets: 28, comments: 59, views: 19950 })
-    expect(detail?.comments).toHaveLength(30)
-    // 作者追评置顶，高信号报错截图与翻车实测排在 666 噪声前面
+    // 30 条纯 6666 水评自动折叠计数，仅保留高信号作者追评、带图报错与翻车实测
+    expect(detail?.collapsedLowSignalCount).toBe(30)
+    expect(detail?.comments).toHaveLength(3)
     expect(detail?.comments[0]).toMatchObject({
       author: 'demo_author',
       tag: 'author_reply'
@@ -1144,8 +1145,9 @@ describe('Phase 104: high-signal community parsers & universal source reader', (
     expect(texts[0]).toContain('support.google.com/googleplay/answer/6319938')
     expect(texts[1]).toContain('好像确实扣了差价')
     expect(texts[2]).toContain('实测实扣 199')
-    // “关闭翻译”等水回复应沉到高信号社区实测之后
-    expect(texts.indexOf('@user1 关闭翻译')).toBeGreaterThan(texts.indexOf(texts[2]!))
+    // “关闭翻译”等纯水回复应被折叠，不占用高信号评论位
+    expect(detail?.collapsedLowSignalCount).toBe(2)
+    expect(texts).not.toContain('@user1 关闭翻译')
 
     // 纯图推文不应被 conversationPayload.thread[0] 的无关父推覆盖
     const imageOnly = parseFxEmbedTweetDetail(

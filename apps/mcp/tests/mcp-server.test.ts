@@ -31,7 +31,7 @@ async function connectTestPair(clientMock: GoodNewsClient) {
 }
 
 describe('@goodnews/mcp server protocol integration (Phase 92)', () => {
-  it('lists all 12 intel tools and 5 methodology prompts', async () => {
+  it('lists all 15 intel tools and 5 methodology prompts', async () => {
     const mockClient: GoodNewsClient = {
       requestJson: vi.fn(async () => ({})),
       streamCapture: vi.fn(async () => ({ batches: [], usedAccounts: [], warnings: [], totalItems: 0 }))
@@ -40,6 +40,7 @@ describe('@goodnews/mcp server protocol integration (Phase 92)', () => {
 
     const tools = await client.listTools()
     expect(tools.tools.map((t) => t.name).sort()).toEqual([
+      'goodnews_author_history',
       'goodnews_diagnostics',
       'goodnews_hot_feeds',
       'goodnews_inspect_topic',
@@ -50,6 +51,8 @@ describe('@goodnews/mcp server protocol integration (Phase 92)', () => {
       'goodnews_read_source',
       'goodnews_read_x_tweet',
       'goodnews_search',
+      'goodnews_trace',
+      'goodnews_trace_history',
       'goodnews_x_posts',
       'goodnews_x_refresh'
     ])
@@ -716,5 +719,149 @@ describe('@goodnews/mcp server protocol integration (Phase 92)', () => {
     expect(readFileSync(parsed.localImages[1]!.localPath).equals(fakeJpg)).toBe(true)
     expect(parsed.imageDownloadWarnings).toHaveLength(1)
     expect(parsed.imageDownloadWarnings[0]).toContain('HTTP 404')
+  })
+
+  it('dispatches goodnews_author_history, goodnews_trace, and goodnews_trace_history with exact citations', async () => {
+    const mockClient: GoodNewsClient = {
+      requestJson: vi.fn(async <T>(method: string, reqPath: string): Promise<T> => {
+        if (method === 'POST' && reqPath === '/intel/author-history') {
+          return {
+            ok: true,
+            platform: 'x',
+            author: 'demo_op',
+            authorName: 'Demo OP',
+            profileUrl: 'https://x.com/demo_op',
+            totalScanned: 10,
+            totalMatched: 1,
+            timeRange: '90d',
+            query: '退款',
+            items: [
+              {
+                id: '100',
+                platform: 'x',
+                author: 'demo_op',
+                postType: 'original',
+                title: '0 刀教程',
+                summary: '先付 199 等退款',
+                url: 'https://x.com/demo_op/status/100',
+                publishedAt: '2026-12-06T12:00:00.000Z',
+                metrics: { likes: 50 }
+              }
+            ]
+          } as T
+        }
+        if (method === 'POST' && reqPath === '/intel/trace') {
+          return {
+            ok: true,
+            sessionId: 'trace_abc123',
+            rootUrl: 'https://x.com/demo_op/status/100',
+            focusQuery: '退款',
+            budget: { maxDepth: 1, maxBranches: 4, visitedCount: 2 },
+            summary: {
+              headline: '发现 1 处反驳线索',
+              riskLevel: 'caution',
+              totalNodesVisited: 2,
+              keptHighSignalNodes: 2,
+              collapsedLowSignalComments: 5,
+              contradictIds: ['n1'],
+              supportIds: [],
+              contextIds: [],
+              keyFindings: [
+                {
+                  stance: 'contradicts',
+                  nodeId: 'n1',
+                  relation: 'comment_branch',
+                  author: 'tester',
+                  summary: '实测只退 193',
+                  url: 'https://x.com/tester/status/101',
+                  publishedAt: '2026-12-06T12:30:00.000Z'
+                }
+              ]
+            },
+            nodes: [
+              {
+                id: 'n0',
+                parentId: null,
+                depth: 0,
+                relation: 'root',
+                stance: 'context',
+                signalScore: 100,
+                ok: true,
+                kind: 'x',
+                platform: 'X',
+                source: 'X · @demo_op',
+                url: 'https://x.com/demo_op/status/100',
+                author: 'demo_op',
+                title: '0 刀教程',
+                publishedAt: '2026-12-06T12:00:00.000Z',
+                excerpt: '先付 199 等退款'
+              }
+            ],
+            edges: [],
+            priorWarnings: []
+          } as T
+        }
+        if (method === 'GET' && reqPath.startsWith('/intel/trace-edges')) {
+          return {
+            items: [
+              {
+                id: 'edge_1',
+                sessionId: 'trace_abc123',
+                rootUrl: 'https://x.com/demo_op/status/100',
+                parentUrl: 'https://x.com/demo_op/status/100',
+                childUrl: 'https://x.com/tester/status/101',
+                relation: 'comment_branch',
+                stance: 'contradicts',
+                author: 'demo_op',
+                childTitle: '翻车账单',
+                note: '命中反驳线索',
+                publishedAt: '2026-12-06T12:30:00.000Z',
+                createdAt: '2026-12-07T08:00:00.000Z',
+                updatedAt: '2026-12-07T08:00:00.000Z'
+              }
+            ]
+          } as T
+        }
+        return {} as T
+      }),
+      streamCapture: vi.fn(async () => ({ batches: [], usedAccounts: [], warnings: [], totalItems: 0 }))
+    }
+
+    const { client } = await connectTestPair(mockClient)
+
+    const histRes = await client.callTool({
+      name: 'goodnews_author_history',
+      arguments: { platform: 'x', author: '@demo_op', q: '退款' }
+    })
+    expect(histRes.isError).toBeFalsy()
+    const histParsed = JSON.parse((histRes.content[0] as { type: 'text'; text: string }).text) as {
+      items: Array<{ publishedDate: string; sourceCitation: string }>
+    }
+    expect(histParsed.items[0]?.publishedDate).toBe('2026-12-06')
+    expect(histParsed.items[0]?.sourceCitation).toContain('2026-12-06 20:00')
+
+    const traceRes = await client.callTool({
+      name: 'goodnews_trace',
+      arguments: { url: 'https://x.com/demo_op/status/100', focusQuery: '退款' }
+    })
+    expect(traceRes.isError).toBeFalsy()
+    const traceParsed = JSON.parse((traceRes.content[0] as { type: 'text'; text: string }).text) as {
+      summary: { riskLevel: string }
+      nodes: Array<{ sourceCitation: string }>
+    }
+    expect(traceParsed.summary.riskLevel).toBe('caution')
+    expect(traceParsed.nodes[0]?.sourceCitation).toContain('2026-12-06 20:00')
+
+    const edgesRes = await client.callTool({
+      name: 'goodnews_trace_history',
+      arguments: { author: 'demo_op' }
+    })
+    expect(edgesRes.isError).toBeFalsy()
+    const edgesParsed = JSON.parse((edgesRes.content[0] as { type: 'text'; text: string }).text) as {
+      contradictCount: number
+      items: Array<{ stance: string; publishedDate: string }>
+    }
+    expect(edgesParsed.contradictCount).toBe(1)
+    expect(edgesParsed.items[0]?.publishedDate).toBe('2026-12-06')
   })
 })
