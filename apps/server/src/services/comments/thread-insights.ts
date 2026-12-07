@@ -15,6 +15,7 @@ export type EnrichedThreadComment = {
   likeCount: number
   replyCount: number
   isReply: boolean
+  isFollowUp?: boolean
   stance: CommentInsightStance
   dimensions: string[]
   score: number
@@ -29,9 +30,12 @@ export type ThreadInsightsAnalysis = {
 
 const DEBATE_KIND_LABELS: Record<CommentThreadDebateKind, string> = {
   debunk: '楼中楼拔草反转',
+  append_reversal: '首评好评→追评翻车',
   answered_qa: '买前追问+实测解答',
   echo_pain: '痛点盖楼共鸣'
 }
+
+const APPEND_REVERSAL_CUE_RE = /^\[(?:\d+天后|买家|用户)?追评\]|追评/
 
 function truncateText(text: string, maxLen: number): string {
   const clean = text.replace(/\s+/g, ' ').trim()
@@ -151,7 +155,16 @@ function buildThreadDebates(enriched: EnrichedThreadComment[]): CommentThreadDeb
     let picked: EnrichedThreadComment[] = []
     let takeaway = ''
 
-    if (
+    const appendComplaints = complaintReplies.filter(
+      (r) => Boolean(r.isFollowUp) || APPEND_REVERSAL_CUE_RE.test(r.text)
+    )
+    if ((root.stance === 'praise' || root.stance === 'neutral') && appendComplaints.length > 0) {
+      kind = 'append_reversal'
+      const otherComplaints = complaintReplies.filter((r) => !appendComplaints.includes(r))
+      picked = [...appendComplaints, ...otherComplaints].slice(0, 3)
+      const lead = picked[0]!
+      takeaway = `买家首评正向（赞 ${root.likeCount}），但追评长测暴露「${truncateText(lead.text, 36)}」翻车问题（赞 ${lead.likeCount}），建议重点核查耐用度与批次品控`
+    } else if (
       (root.stance === 'praise' || root.stance === 'neutral') &&
       complaintReplies.length > 0 &&
       (complaintReplies[0]!.likeCount > 0 || maxReplyLike < 20)

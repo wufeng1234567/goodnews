@@ -2,6 +2,8 @@ import { join } from 'node:path'
 import type {
   BilibiliCreatorFeedResult,
   CommentSortMode,
+  EcommerceCollectMode,
+  ReviewFilter,
   XhsCollectMode
 } from '@goodnews/contracts'
 import type { CollectResult } from '../../collectors/types.js'
@@ -12,6 +14,8 @@ import {
   detectPlatform,
   fetchBilibiliComments,
   fetchContent,
+  fetchJdProductReviews,
+  fetchTaobaoProductReviews,
   normalizeSourceUrl
 } from '../../collectors/index.js'
 import {
@@ -30,6 +34,8 @@ export type FetchPreviewInput = {
   includeReplies: boolean
   cursor?: string
   xhsMode?: XhsCollectMode
+  ecomMode?: EcommerceCollectMode
+  reviewFilter?: ReviewFilter
   sortMode?: CommentSortMode
   maxParentPages?: number
   maxReplyRoots?: number
@@ -86,6 +92,9 @@ export class CommentService {
       const content = await fetchContent(url, signal, cookie)
       const aid = (content as { aid?: number }).aid
       if (!aid) throw collectorError('EMPTY_RESULT', '未获取到视频 aid')
+      const rawStat = content.raw?.stat as { reply?: unknown } | undefined
+      const expectedTotalCount =
+        typeof rawStat?.reply === 'number' && Number.isFinite(rawStat.reply) ? rawStat.reply : undefined
 
       const fetched = await fetchBilibiliComments({
         aid,
@@ -93,6 +102,7 @@ export class CommentService {
         includeReplies: input.includeReplies,
         signal,
         ...(cookie ? { cookie } : {}),
+        ...(expectedTotalCount !== undefined ? { expectedTotalCount } : {}),
         ...(input.sortMode ? { sortMode: input.sortMode } : {}),
         ...(input.maxParentPages !== undefined ? { maxParentPages: input.maxParentPages } : {}),
         ...(input.maxReplyRoots !== undefined ? { maxReplyRoots: input.maxReplyRoots } : {}),
@@ -136,6 +146,9 @@ export class CommentService {
         includeReplies: input.includeReplies,
         signal,
         ...(cookie ? { cookie } : {}),
+        ...(this.dataDir
+          ? { profileDir: join(this.dataDir, 'browser-profiles', 'douyin'), enableBrowserFallback: true }
+          : {}),
         ...(input.cursor ? { cursor: input.cursor } : {}),
         ...(input.sortMode ? { sortMode: input.sortMode } : {}),
         ...(input.maxParentPages !== undefined ? { maxParentPages: input.maxParentPages } : {}),
@@ -178,6 +191,54 @@ export class CommentService {
         fetchStats: fetched.fetchStats,
         localContentId: stored.id,
         nextCursor: fetched.nextCursor
+      }
+    }
+
+    if (platform === 'taobao' || platform === 'jd') {
+      const ecomMode: EcommerceCollectMode = input.ecomMode ?? 'safe_probe'
+      const cookie = this.credentials?.resolveCookie(platform) ?? undefined
+      const profileDir =
+        ecomMode === 'guarded_comments' && this.dataDir
+          ? join(this.dataDir, 'browser-profiles', platform)
+          : undefined
+      const fetched =
+        platform === 'taobao'
+          ? await fetchTaobaoProductReviews({
+              url,
+              maxComments: effectiveMaxComments,
+              includeReplies: input.includeReplies,
+              mode: ecomMode,
+              ...(input.sortMode ? { sortMode: input.sortMode } : {}),
+              ...(input.reviewFilter ? { reviewFilter: input.reviewFilter } : {}),
+              ...(input.maxParentPages !== undefined ? { maxParentPages: input.maxParentPages } : {}),
+              ...(cookie ? { cookie } : {}),
+              ...(profileDir ? { profileDir } : {}),
+              signal,
+              ...(onProgress ? { onProgress: (count: number) => onProgress(count, null) } : {})
+            })
+          : await fetchJdProductReviews({
+              url,
+              maxComments: effectiveMaxComments,
+              includeReplies: input.includeReplies,
+              mode: ecomMode,
+              ...(input.sortMode ? { sortMode: input.sortMode } : {}),
+              ...(input.reviewFilter ? { reviewFilter: input.reviewFilter } : {}),
+              ...(input.maxParentPages !== undefined ? { maxParentPages: input.maxParentPages } : {}),
+              ...(cookie ? { cookie } : {}),
+              ...(profileDir ? { profileDir } : {}),
+              signal,
+              ...(onProgress ? { onProgress: (count: number) => onProgress(count, null) } : {})
+            })
+
+      const stored = this.repo.upsertContent(fetched.content)
+      if (fetched.comments.length > 0) {
+        this.repo.insertComments(stored.id, fetched.comments)
+      }
+      return {
+        ...fetched,
+        totalFetched: countTree(fetched.comments),
+        localContentId: stored.id,
+        nextCursor: null
       }
     }
 

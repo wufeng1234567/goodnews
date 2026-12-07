@@ -12,16 +12,14 @@ import type { CollectedComment } from '../../collectors/types.js'
 import type { ContentRepository } from '../../infra/db/repositories/content-repository.js'
 import type { CommentService } from './service.js'
 import { analyzeThreadInsights, appendThreadInsightsMarkdown } from './thread-insights.js'
+import {
+  DEFAULT_PLACEHOLDER_RE,
+  normalizeDedupKey,
+  tryParseStructuredReviewsPayload,
+  type ParsedReviewItem
+} from './structured-paste.js'
 
-export type ParsedReviewItem = {
-  id: string
-  parentId?: string | null
-  text: string
-  author: string | null
-  likeCount: number
-  replyCount: number
-  isReply: boolean
-}
+export type { ParsedReviewItem }
 
 export type CommentInsightsDeps = {
   comments: CommentService
@@ -61,10 +59,9 @@ const ACTION_LINE_RE = new RegExp(`^${ACTION_TOKEN}(?:[\\s|·/]+${ACTION_TOKEN})
 const LIKE_COUNT_RE = /(?:有用|点赞|赞)\s*[(（]?\s*(\d+)\s*[)）]?/
 const REPLY_COUNT_RE = /(?:回复|评论)\s*[(（]?\s*(\d+)\s*[)）]?/
 
-const DEFAULT_PLACEHOLDER_RE =
-  /^(?:(?:此|该)?用户(?:没有|未)填写(?:任何)?(?:评价|评论)|系统默认(?:好评|评价)|默认好评|暂无(?:评价|评论))(?:[，,、；;\s]*(?:系统默认(?:好评|评价)|默认好评|(?:此|该)?用户(?:没有|未)填写(?:评价|评论)))*[。！!.\s]*$/
-
 const FOLLOWUP_PREFIX_RE = /^(?:(?:\d+\s*天后|当天|用户|买家)?(?:追评|追加评论|追加评价))\s*[:：]?\s*/
+const EXPLICIT_FOLLOWUP_PREFIX_RE =
+  /^(?:(?:\d+\s*天后|当天|买家)追评|(?:\d+\s*天后|当天|用户|买家)?(?:追加评论|追加评价))\s*[:：]?\s*/
 const REPLY_PREFIX_RE = /^(?:[└↳]\s*)?(?:回复\s*@?[^\s:：]{1,24}\s*[:：]\s*)|^[└↳]\s*/
 const LIST_BULLET_RE = /^(?:\d{1,3}[.、]\s+|[-*•]\s+)/
 
@@ -142,16 +139,15 @@ function normalizePlatform(
     : fallback
 }
 
-function normalizeDedupKey(text: string): string {
-  return text.toLowerCase().replace(/[\s，,。！!？?、；;：:~～"'“”‘’()（）[\]【】]+/g, '')
-}
-
 function truncateQuote(text: string, maxLen = 120): string {
   const clean = text.replace(/\s+/g, ' ').trim()
   return clean.length > maxLen ? `${clean.slice(0, maxLen - 1)}…` : clean
 }
 
 export function parsePastedReviewsText(rawText: string): ParsedReviewItem[] {
+  const structured = tryParseStructuredReviewsPayload(rawText)
+  if (structured && structured.length > 0) return structured
+
   const lines = rawText.replace(/\r\n?/g, '\n').split('\n')
   const items: ParsedReviewItem[] = []
   const seenKeys = new Set<string>()
@@ -164,23 +160,18 @@ export function parsePastedReviewsText(rawText: string): ParsedReviewItem[] {
       pendingAuthor = null
       continue
     }
-
     if (ACTION_LINE_RE.test(line)) {
       const last = items[items.length - 1]
       if (last) {
-        const likes = Number(line.match(LIKE_COUNT_RE)?.[1] ?? 0)
-        const replies = Number(line.match(REPLY_COUNT_RE)?.[1] ?? 0)
-        if (likes > last.likeCount) last.likeCount = likes
-        if (replies > last.replyCount) last.replyCount = replies
+        last.likeCount = Math.max(last.likeCount, Number(line.match(LIKE_COUNT_RE)?.[1] ?? 0))
+        last.replyCount = Math.max(last.replyCount, Number(line.match(REPLY_COUNT_RE)?.[1] ?? 0))
       }
       continue
     }
-
     if (MASKED_AUTHOR_RE.test(line)) {
       pendingAuthor = line
       continue
     }
-
     if (
       METADATA_LINE_RE.test(line) ||
       PURE_DATE_LINE_RE.test(line) ||
@@ -190,16 +181,21 @@ export function parsePastedReviewsText(rawText: string): ParsedReviewItem[] {
     }
 
     let isReply = false
+    let isFollowUp = false
     let cleaned = line.replace(LIST_BULLET_RE, '').trim()
     if (FOLLOWUP_PREFIX_RE.test(cleaned)) {
-      cleaned = cleaned.replace(FOLLOWUP_PREFIX_RE, '').trim()
+      const explicitFollowUp = EXPLICIT_FOLLOWUP_PREFIX_RE.test(cleaned)
+      const body = cleaned.replace(FOLLOWUP_PREFIX_RE, '').trim()
+      if (!body || DEFAULT_PLACEHOLDER_RE.test(body)) continue
+      cleaned = explicitFollowUp ? `[追评] ${body}` : body
+      isFollowUp = true
+      if (lastRootId !== null && !pendingAuthor) isReply = true
     } else if (REPLY_PREFIX_RE.test(cleaned)) {
       cleaned = cleaned.replace(REPLY_PREFIX_RE, '').trim()
       isReply = true
     }
 
     if (!cleaned || DEFAULT_PLACEHOLDER_RE.test(cleaned)) continue
-
     const dedupKey = normalizeDedupKey(cleaned)
     if (!dedupKey || seenKeys.has(dedupKey)) continue
     seenKeys.add(dedupKey)
@@ -213,11 +209,11 @@ export function parsePastedReviewsText(rawText: string): ParsedReviewItem[] {
       author: pendingAuthor,
       likeCount: 0,
       replyCount: 0,
-      isReply
+      isReply,
+      ...(isFollowUp ? { isFollowUp: true } : {})
     })
     pendingAuthor = null
   }
-
   return items
 }
 
@@ -257,91 +253,58 @@ function computeSignalScore(item: ParsedReviewItem, dimensions: string[]): numbe
 
 function toSnippet(item: EnrichedComment): CommentInsightSnippet {
   return {
-    id: item.id,
-    text: item.text,
-    author: item.author,
-    likeCount: item.likeCount,
-    replyCount: item.replyCount,
-    stance: item.stance,
-    dimensions: item.dimensions,
+    id: item.id, text: item.text, author: item.author, likeCount: item.likeCount,
+    replyCount: item.replyCount, stance: item.stance, dimensions: item.dimensions,
     ...(item.isReply ? { isReply: true } : {}),
     ...(item.parentId ? { parentId: item.parentId } : {})
   }
 }
 
-function buildDimensionSummaries(
-  enriched: EnrichedComment[],
-  defs: readonly DimensionDef[]
-): CommentInsightDimensionSummary[] {
+function buildDimensionSummaries(enriched: EnrichedComment[], defs: readonly DimensionDef[]): CommentInsightDimensionSummary[] {
   const summaries: CommentInsightDimensionSummary[] = []
   for (const [key, label] of defs) {
     const matched = enriched.filter((c) => c.dimensions.includes(key))
     if (matched.length === 0) continue
-
     const sorted = [...matched].sort((a, b) => b.score - a.score)
     const sampleQuotes: string[] = []
     const seen = new Set<string>()
     const addQuote = (c: EnrichedComment | undefined) => {
       if (!c || sampleQuotes.length >= 3) return
       const q = truncateQuote(c.text, 110)
-      if (!seen.has(q)) {
-        seen.add(q)
-        sampleQuotes.push(q)
-      }
+      if (!seen.has(q)) { seen.add(q); sampleQuotes.push(q) }
     }
-
     addQuote(sorted.find((c) => c.stance === 'complaint'))
     addQuote(sorted.find((c) => c.stance === 'praise'))
     addQuote(sorted.find((c) => c.stance === 'question'))
     for (const c of sorted) addQuote(c)
-
     summaries.push({
-      key,
-      label,
-      totalHits: matched.length,
+      key, label, totalHits: matched.length, sampleQuotes,
       praiseCount: matched.filter((c) => c.stance === 'praise').length,
       complaintCount: matched.filter((c) => c.stance === 'complaint').length,
-      questionCount: matched.filter((c) => c.stance === 'question').length,
-      sampleQuotes
+      questionCount: matched.filter((c) => c.stance === 'question').length
     })
   }
   return summaries.sort((a, b) => b.totalHits - a.totalHits || b.complaintCount - a.complaintCount)
 }
 
-function buildFaqItems(
-  enriched: EnrichedComment[],
-  category: 'daily_care' | 'general'
-): CommentInsightFaqItem[] {
+function buildFaqItems(enriched: EnrichedComment[], category: 'daily_care' | 'general'): CommentInsightFaqItem[] {
   const questionPool = enriched
     .filter((c) => c.stance === 'question' || STRONG_QUESTION_RE.test(c.text))
     .sort((a, b) => b.score - a.score)
   if (questionPool.length === 0) return []
-
   const buckets = category === 'daily_care' ? DAILY_CARE_FAQ_BUCKETS : GENERAL_FAQ_BUCKETS
   const grouped = new Map<string, CommentInsightFaqItem & { topScore: number }>()
-
   for (const item of questionPool) {
     const matched = buckets.find(([, re]) => re.test(item.text))
-    const question = matched
-      ? matched[0]
-      : truncateQuote(item.text.replace(/[。！!]+$/, ''), 44).replace(/[？?]?$/, '？')
+    const question = matched ? matched[0] : truncateQuote(item.text.replace(/[。！!]+$/, ''), 44).replace(/[？?]?$/, '？')
     const existing = grouped.get(question)
     if (existing) {
       existing.frequency += 1
-      if (item.score > existing.topScore) {
-        existing.topScore = item.score
-        existing.sampleComment = truncateQuote(item.text, 120)
-      }
+      if (item.score > existing.topScore) { existing.topScore = item.score; existing.sampleComment = truncateQuote(item.text, 120) }
     } else {
-      grouped.set(question, {
-        question,
-        frequency: 1,
-        sampleComment: truncateQuote(item.text, 120),
-        topScore: item.score
-      })
+      grouped.set(question, { question, frequency: 1, sampleComment: truncateQuote(item.text, 120), topScore: item.score })
     }
   }
-
   return [...grouped.values()]
     .sort((a, b) => b.frequency - a.frequency || b.topScore - a.topScore)
     .slice(0, 6)
@@ -517,26 +480,17 @@ function buildMarkdownBrief(result: Omit<CommentInsightsResult, 'markdownBrief'>
   ].join('\n')
 }
 
-function flattenCollectedComments(
-  comments: CollectedComment[],
-  includeReplies: boolean
-): ParsedReviewItem[] {
+function flattenCollectedComments(comments: CollectedComment[], includeReplies: boolean): ParsedReviewItem[] {
   const flat: ParsedReviewItem[] = []
   const seen = new Set<string>()
   const visit = (item: CollectedComment, inheritedParentId: string | null) => {
     const parentId = item.parentPlatformCommentId ?? inheritedParentId
     const isReply = Boolean(parentId)
-    if (!includeReplies && isReply) return
-    if (seen.has(item.platformCommentId)) return
+    if ((!includeReplies && isReply) || seen.has(item.platformCommentId)) return
     seen.add(item.platformCommentId)
     flat.push({
-      id: item.platformCommentId,
-      parentId,
-      text: item.text,
-      author: null,
-      likeCount: item.likeCount,
-      replyCount: item.replyCount,
-      isReply
+      id: item.platformCommentId, parentId, text: item.text, author: null,
+      likeCount: item.likeCount, replyCount: item.replyCount, isReply
     })
     if (includeReplies) for (const reply of item.replies) visit(reply, item.platformCommentId)
   }
@@ -575,31 +529,22 @@ export async function analyzeCommentInsights(
       .listComments(stored.id, input.maxComments ?? 2000)
       .filter((c) => includeReplies || !c.parentPlatformCommentId)
       .map((c) => ({
-        id: c.platformCommentId || c.id,
-        parentId: c.parentPlatformCommentId ?? null,
-        text: c.text,
-        author: null,
-        likeCount: c.likeCount,
-        replyCount: c.replyCount,
+        id: c.platformCommentId || c.id, parentId: c.parentPlatformCommentId ?? null,
+        text: c.text, author: null, likeCount: c.likeCount, replyCount: c.replyCount,
         isReply: Boolean(c.parentPlatformCommentId)
       }))
     if (rawItems.length === 0) warnings.push('该内容暂无本地评论记录')
   } else if (input.url) {
     mode = 'url_collect'
-    const fetched = await deps.comments.fetchPreview(
-      {
-        url: input.url,
-        maxComments: input.maxComments ?? 200,
-        includeReplies,
-        ...(input.sortMode ? { sortMode: input.sortMode } : {}),
-        ...(input.maxParentPages !== undefined ? { maxParentPages: input.maxParentPages } : {}),
-        ...(input.maxReplyRoots !== undefined ? { maxReplyRoots: input.maxReplyRoots } : {}),
-        ...(input.maxReplyPagesPerRoot !== undefined
-          ? { maxReplyPagesPerRoot: input.maxReplyPagesPerRoot }
-          : {})
-      },
-      deps.signal
-    )
+    const fetched = await deps.comments.fetchPreview({
+      url: input.url, maxComments: input.maxComments ?? 200, includeReplies,
+      ...(input.sortMode ? { sortMode: input.sortMode } : {}),
+      ...(input.ecomMode ? { ecomMode: input.ecomMode } : {}),
+      ...(input.reviewFilter ? { reviewFilter: input.reviewFilter } : {}),
+      ...(input.maxParentPages !== undefined ? { maxParentPages: input.maxParentPages } : {}),
+      ...(input.maxReplyRoots !== undefined ? { maxReplyRoots: input.maxReplyRoots } : {}),
+      ...(input.maxReplyPagesPerRoot !== undefined ? { maxReplyPagesPerRoot: input.maxReplyPagesPerRoot } : {})
+    }, deps.signal)
     platform = normalizePlatform(fetched.content.platform, input.sourcePlatform ?? 'other')
     title = fetched.content.title || input.productName || input.url
     url = fetched.content.url || input.url

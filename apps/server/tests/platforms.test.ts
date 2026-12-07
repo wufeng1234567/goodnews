@@ -101,8 +101,8 @@ function buildMockXCookie(): string {
 }
 
 describe('platform credential storage', () => {
-  it('saves encrypted cookies for all four platforms and masks them', async () => {
-    const platforms = ['bilibili', 'douyin', 'xiaohongshu', 'x'] as const
+  it('saves encrypted cookies for all six platforms and masks them', async () => {
+    const platforms = ['bilibili', 'douyin', 'xiaohongshu', 'taobao', 'jd', 'x'] as const
     const xCookie = buildMockXCookie()
 
     for (const platform of platforms) {
@@ -126,7 +126,7 @@ describe('platform credential storage', () => {
 
     const list = await app.inject({ method: 'GET', url: '/api/v1/platforms' })
     expect(list.statusCode).toBe(200)
-    expect(list.json().items).toHaveLength(4)
+    expect(list.json().items).toHaveLength(6)
 
     const xhs = await app.inject({ method: 'GET', url: '/api/v1/platforms/xiaohongshu/auth' })
     expect(xhs.json().hasXsecToken).toBe(true)

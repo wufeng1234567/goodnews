@@ -48,6 +48,8 @@ const LOGIN_URLS: Record<PlatformName, string> = {
   bilibili: 'https://passport.bilibili.com/login',
   douyin: 'https://www.douyin.com/',
   xiaohongshu: 'https://www.xiaohongshu.com/login',
+  taobao: 'https://login.taobao.com/member/login.jhtml?style=mini&newMini2=true',
+  jd: 'https://passport.jd.com/new/login.aspx',
   x: 'https://x.com/i/flow/login'
 }
 
@@ -55,7 +57,14 @@ const COOKIE_URLS: Record<PlatformName, string> = {
   bilibili: 'https://www.bilibili.com',
   douyin: 'https://www.douyin.com',
   xiaohongshu: 'https://www.xiaohongshu.com',
+  taobao: 'https://www.taobao.com',
+  jd: 'https://www.jd.com',
   x: 'https://x.com'
+}
+
+const MULTI_COOKIE_URLS: Partial<Record<PlatformName, string[]>> = {
+  taobao: ['https://www.taobao.com', 'https://www.tmall.com', 'https://h5api.m.tmall.com'],
+  jd: ['https://www.jd.com', 'https://item.jd.com', 'https://club.jd.com']
 }
 
 const XHS_HOME = 'https://www.xiaohongshu.com/explore'
@@ -348,8 +357,15 @@ export class PlatformLoginService {
     const context = task.context
     if (!context) return { confirmed: false }
 
-    const cookies = await context.cookies(COOKIE_URLS[task.platform])
-    const map = new Map(cookies.map((cookie) => [cookie.name, cookie.value]))
+    const multiUrls = MULTI_COOKIE_URLS[task.platform]
+    const rawCookies = multiUrls
+      ? await context.cookies(multiUrls)
+      : await context.cookies(COOKIE_URLS[task.platform])
+    const map = new Map<string, string>()
+    for (const cookie of rawCookies) {
+      if (cookie.name && cookie.value) map.set(cookie.name, cookie.value)
+    }
+    const cookies = [...map.entries()].map(([name, value]) => ({ name, value }))
 
     if (task.platform === 'bilibili') {
       const sess = map.get('SESSDATA')
@@ -364,6 +380,32 @@ export class PlatformLoginService {
       const session = map.get('sessionid') ?? map.get('sessionid_ss')
       // 游客只有 ttwid/msToken，没有 sessionid
       if (session && session.length > 10) {
+        return { confirmed: true, cookie: cookieHeader(cookies) }
+      }
+      return { confirmed: false }
+    }
+
+    if (task.platform === 'taobao') {
+      const hasUser = [map.get('unb'), map.get('lgc'), map.get('_nk_'), map.get('tracknick')].some(
+        (v) => Boolean(v && v.trim().length > 0)
+      )
+      const hasSession = [map.get('cookie2'), map.get('_tb_token_'), map.get('sgcookie')].some(
+        (v) => Boolean(v && v.trim().length >= 6)
+      )
+      if (hasUser && hasSession) {
+        return { confirmed: true, cookie: cookieHeader(cookies) }
+      }
+      return { confirmed: false }
+    }
+
+    if (task.platform === 'jd') {
+      const ptKey = map.get('pt_key')?.trim() ?? ''
+      const ptPin = map.get('pt_pin')?.trim() ?? ''
+      const thor = map.get('thor')?.trim() ?? ''
+      const hasJdUser = [map.get('pin'), map.get('unick'), map.get('pt_pin')].some((v) =>
+        Boolean(v && v.trim().length > 0)
+      )
+      if ((ptKey.length >= 10 && ptPin.length > 0) || (thor.length > 0 && hasJdUser)) {
         return { confirmed: true, cookie: cookieHeader(cookies) }
       }
       return { confirmed: false }

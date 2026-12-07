@@ -1,7 +1,7 @@
 import type { Db } from '../../infra/db/connection.js'
 import { maskSecret, type SecretBox } from './crypto.js'
 
-export const PLATFORM_NAMES = ['bilibili', 'douyin', 'xiaohongshu', 'x'] as const
+export const PLATFORM_NAMES = ['bilibili', 'douyin', 'xiaohongshu', 'taobao', 'jd', 'x'] as const
 export type PlatformName = (typeof PLATFORM_NAMES)[number]
 
 export type PlatformAutoAuthSecret = {

@@ -4,6 +4,8 @@ import {
   commentInsightsInputSchema,
   commentSortModeSchema,
   discoverSocialVideosInputSchema,
+  ecommerceCollectModeSchema,
+  reviewFilterSchema,
   xhsCollectModeSchema
 } from '@goodnews/contracts'
 import type { CommentService } from '../../services/comments/service.js'
@@ -17,6 +19,8 @@ const fetchSchema = z.object({
   maxComments: z.number().int().min(0).max(50_000).default(30),
   includeReplies: z.boolean().default(true),
   xhsMode: xhsCollectModeSchema.optional(),
+  ecomMode: ecommerceCollectModeSchema.optional(),
+  reviewFilter: reviewFilterSchema.optional(),
   sortMode: commentSortModeSchema.optional(),
   maxParentPages: z.coerce.number().int().min(1).max(25).optional(),
   maxReplyRoots: z.coerce.number().int().min(0).max(30).optional(),
@@ -44,6 +48,8 @@ export async function commentRoutes(app: FastifyInstance, deps: CommentRouteDeps
       maxComments: input.maxComments === 0 ? 2_000 : input.maxComments,
       includeReplies: input.includeReplies,
       ...(input.xhsMode ? { xhsMode: input.xhsMode } : {}),
+      ...(input.ecomMode ? { ecomMode: input.ecomMode } : {}),
+      ...(input.reviewFilter ? { reviewFilter: input.reviewFilter } : {}),
       ...(input.sortMode ? { sortMode: input.sortMode } : {}),
       ...(input.maxParentPages !== undefined ? { maxParentPages: input.maxParentPages } : {}),
       ...(input.maxReplyRoots !== undefined ? { maxReplyRoots: input.maxReplyRoots } : {}),
@@ -82,6 +88,8 @@ export async function commentRoutes(app: FastifyInstance, deps: CommentRouteDeps
       maxComments,
       includeReplies: input.includeReplies,
       ...(input.xhsMode ? { xhsMode: input.xhsMode } : {}),
+      ...(input.ecomMode ? { ecomMode: input.ecomMode } : {}),
+      ...(input.reviewFilter ? { reviewFilter: input.reviewFilter } : {}),
       ...(input.sortMode ? { sortMode: input.sortMode } : {}),
       ...(input.maxParentPages !== undefined ? { maxParentPages: input.maxParentPages } : {}),
       ...(input.maxReplyRoots !== undefined ? { maxReplyRoots: input.maxReplyRoots } : {}),

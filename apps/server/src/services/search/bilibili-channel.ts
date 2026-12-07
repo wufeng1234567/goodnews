@@ -1,4 +1,5 @@
 import type {
+  CollectCandidateAdvisory,
   KeywordSearchChannelStat,
   KeywordSearchItem,
   KeywordSearchTimeRange
@@ -107,15 +108,45 @@ export async function runBilibiliSearchChannel(
   }
 }
 
-function detectSocialPlatformFromUrl(url: string): 'bilibili' | 'douyin' | 'xiaohongshu' | null {
+export function detectSocialPlatformFromUrl(
+  url: string
+): 'bilibili' | 'douyin' | 'xiaohongshu' | 'taobao' | 'jd' | null {
   if (/bilibili\.com\/video\//i.test(url)) return 'bilibili'
   if (/douyin\.com\//i.test(url)) return 'douyin'
   if (/xiaohongshu\.com\//i.test(url)) return 'xiaohongshu'
+  if (/(?:^|\/\/|\.)(?:taobao\.com|tmall\.com|tmall\.hk|tb\.cn)(?:\/|\?|$)/i.test(url)) return 'taobao'
+  if (/(?:^|\/\/|\.)(?:jd\.com|jd\.hk|3\.cn|jingxi\.com)(?:\/|\?|$)/i.test(url)) return 'jd'
   return null
 }
 
+function buildEcommerceAdvisory(
+  platform: 'taobao' | 'jd',
+  item: KeywordSearchItem
+): CollectCandidateAdvisory {
+  const count = item.metrics.comments
+  const rich = typeof count === 'number' && count >= 30
+  const label = platform === 'taobao' ? '淘宝/天猫商品评价' : '京东商品评价'
+  return {
+    score: rich ? 68 : 52,
+    tier: rich ? 'recommended' : 'worth_trying',
+    contentKind: 'general',
+    contentKindLabel: label,
+    poolLabel: count === undefined ? '电商评价池' : count >= 300 ? '千评深水池' : rich ? '高价值评价池' : '轻量评价池',
+    commercialSuspect: false,
+    reason: `${label}（默认安全探测，支持小号低频取评或粘贴/抓包 JSON 分析）`,
+    suggestedBudget: {
+      sortMode: 'hot',
+      maxParentPages: 2,
+      includeReplies: true,
+      maxReplyRoots: 0,
+      maxReplyPagesPerRoot: 1,
+      estimatedRequests: 2
+    }
+  }
+}
+
 /**
- * 为 web / zh_guides 中命中社媒视频/笔记的条目补全轻量采集价值评估（collectAdvisory）。
+ * 为 web / zh_guides 中命中社媒视频/笔记或电商商品的条目补全轻量采集价值评估（collectAdvisory）。
  */
 export function attachCollectAdvisoryToSearchItems(
   items: KeywordSearchItem[]
@@ -125,6 +156,9 @@ export function attachCollectAdvisoryToSearchItems(
     if (item.channel !== 'web' && item.channel !== 'zh_guides') return item
     const platform = detectSocialPlatformFromUrl(item.url)
     if (!platform) return item
+    if (platform === 'taobao' || platform === 'jd') {
+      return { ...item, collectAdvisory: buildEcommerceAdvisory(platform, item) }
+    }
 
     const advisory = evaluateCollectCandidate({
       platform,
