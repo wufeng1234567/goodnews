@@ -1,5 +1,20 @@
 import { z } from 'zod'
 
+export const socialCollectPlatformSchema = z.enum([
+  'bilibili',
+  'douyin',
+  'xiaohongshu',
+  'taobao',
+  'jd'
+])
+export type SocialCollectPlatform = z.infer<typeof socialCollectPlatformSchema>
+
+export const ecommerceCollectModeSchema = z.enum(['safe_probe', 'guarded_comments'])
+export type EcommerceCollectMode = z.infer<typeof ecommerceCollectModeSchema>
+
+export const reviewFilterSchema = z.enum(['all_hot', 'negative', 'append', 'with_media'])
+export type ReviewFilter = z.infer<typeof reviewFilterSchema>
+
 export const commentSortModeSchema = z.enum(['hot', 'latest'])
 export type CommentSortMode = z.infer<typeof commentSortModeSchema>
 
@@ -53,7 +68,7 @@ export type CollectCandidateAdvisory = {
 }
 
 export type SocialVideoCandidate = {
-  platform: 'bilibili' | 'douyin' | 'xiaohongshu'
+  platform: SocialCollectPlatform
   contentId: string
   bvid?: string
   aid?: number
@@ -101,7 +116,7 @@ export type DiscoverSocialVideosResult = {
   error?: string
 }
 
-export type CommentThreadDebateKind = 'debunk' | 'answered_qa' | 'echo_pain'
+export type CommentThreadDebateKind = 'debunk' | 'append_reversal' | 'answered_qa' | 'echo_pain'
 
 export type CommentThreadDebateItem = {
   kind: CommentThreadDebateKind

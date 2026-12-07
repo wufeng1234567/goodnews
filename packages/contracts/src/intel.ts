@@ -1,9 +1,23 @@
 import { z } from 'zod'
 import {
   commentSortModeSchema,
+  ecommerceCollectModeSchema,
+  reviewFilterSchema,
+  socialCollectPlatformSchema,
   type CommentHotVoiceSummary,
-  type CommentThreadDebateItem
+  type CommentThreadDebateItem,
+  type EcommerceCollectMode,
+  type ReviewFilter,
+  type SocialCollectPlatform
 } from './social-collect.js'
+export {
+  ecommerceCollectModeSchema,
+  reviewFilterSchema,
+  socialCollectPlatformSchema,
+  type EcommerceCollectMode,
+  type ReviewFilter,
+  type SocialCollectPlatform
+}
 
 export const intelFeedbackStatusSchema = z.enum(['open', 'applied', 'dismissed'])
 export type IntelFeedbackStatus = z.infer<typeof intelFeedbackStatusSchema>
@@ -528,6 +542,8 @@ export const commentInsightsInputSchema = z
     maxComments: z.coerce.number().int().min(10).max(2000).optional(),
     includeReplies: z.boolean().optional(),
     sortMode: commentSortModeSchema.optional(),
+    ecomMode: ecommerceCollectModeSchema.optional(),
+    reviewFilter: reviewFilterSchema.optional(),
     maxParentPages: z.coerce.number().int().min(1).max(25).optional(),
     maxReplyRoots: z.coerce.number().int().min(0).max(30).optional(),
     maxReplyPagesPerRoot: z.coerce.number().int().min(1).max(5).optional()
