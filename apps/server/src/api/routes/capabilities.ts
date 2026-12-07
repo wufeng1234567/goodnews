@@ -19,7 +19,13 @@ export async function capabilitiesRoutes(
       platforms: platformCapabilityList().map((item) => ({
         id: item.id,
         available: item.available,
-        reason: item.reason
+        reason: item.reason,
+        authMode: item.authMode,
+        riskLevel: item.riskLevel,
+        supportedTargets: item.supportedTargets,
+        safeDefault: item.safeDefault,
+        antiBanNotes: item.antiBanNotes,
+        cooldownUntil: item.cooldownUntil
       })),
       models: [
         { id: 'text', available: hasApiKey, reason: hasApiKey ? 'ok' : 'not_configured' },

@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify'
 import { z } from 'zod'
-import { commentInsightsInputSchema } from '@goodnews/contracts'
+import { commentInsightsInputSchema, xhsCollectModeSchema } from '@goodnews/contracts'
 import type { CommentService } from '../../services/comments/service.js'
 import type { JobRunner } from '../../services/comments/job-runner.js'
 import type { ContentRepository } from '../../infra/db/repositories/content-repository.js'
@@ -9,7 +9,14 @@ import { analyzeCommentInsights } from '../../services/comments/insights.js'
 const fetchSchema = z.object({
   url: z.string().min(5).max(2_000),
   maxComments: z.number().int().min(0).max(50_000).default(30),
-  includeReplies: z.boolean().default(true)
+  includeReplies: z.boolean().default(true),
+  xhsMode: xhsCollectModeSchema.optional()
+})
+
+const creatorSchema = z.object({
+  url: z.string().trim().min(5).max(500),
+  limit: z.coerce.number().int().min(1).max(30).optional(),
+  keyword: z.string().trim().max(100).optional()
 })
 
 export type CommentRouteDeps = {
@@ -24,7 +31,17 @@ export async function commentRoutes(app: FastifyInstance, deps: CommentRouteDeps
     return deps.comments.fetchPreview({
       url: input.url,
       maxComments: input.maxComments === 0 ? 2_000 : input.maxComments,
-      includeReplies: input.includeReplies
+      includeReplies: input.includeReplies,
+      ...(input.xhsMode ? { xhsMode: input.xhsMode } : {})
+    })
+  })
+
+  app.post('/comments/creator', async (request) => {
+    const input = creatorSchema.parse(request.body ?? {})
+    return deps.comments.fetchCreatorFeed({
+      url: input.url,
+      ...(input.limit !== undefined ? { limit: input.limit } : {}),
+      ...(input.keyword ? { keyword: input.keyword } : {})
     })
   })
 
@@ -34,7 +51,8 @@ export async function commentRoutes(app: FastifyInstance, deps: CommentRouteDeps
     const id = deps.jobs.create({
       url: input.url,
       maxComments,
-      includeReplies: input.includeReplies
+      includeReplies: input.includeReplies,
+      ...(input.xhsMode ? { xhsMode: input.xhsMode } : {})
     })
     return reply.code(202).send({ id, status: 'queued' })
   })

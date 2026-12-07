@@ -7,10 +7,17 @@ const UA =
 const PLATFORM_HOSTS: Array<{ platform: Platform; roots: string[] }> = [
   { platform: 'bilibili', roots: ['bilibili.com', 'b23.tv'] },
   { platform: 'douyin', roots: ['douyin.com', 'iesdouyin.com'] },
-  { platform: 'xiaohongshu', roots: ['xiaohongshu.com', 'xhslink.com'] }
+  { platform: 'xiaohongshu', roots: ['xiaohongshu.com', 'xhslink.com', 'xhslink.cn', 'rednote.com'] }
 ]
 
-const SHORT_HOSTS = ['b23.tv', 'xhslink.com', 'v.douyin.com', 'www.iesdouyin.com', 'iesdouyin.com']
+const SHORT_HOSTS = [
+  'b23.tv',
+  'xhslink.com',
+  'xhslink.cn',
+  'v.douyin.com',
+  'www.iesdouyin.com',
+  'iesdouyin.com'
+]
 
 const URL_PATTERN = /https?:\/\/[^\s"'<>，。；、）】》]+/i
 const TRAILING = /[.,;:!?)\]】》。，；：！？]+$/

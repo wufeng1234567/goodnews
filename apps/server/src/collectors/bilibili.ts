@@ -1,9 +1,15 @@
+import type { BilibiliCreatorFeedResult, BilibiliCreatorVideoItem } from '@goodnews/contracts'
 import { fetch } from 'undici'
 import type { CollectedComment, CollectedContent } from './types.js'
 import { asArray, asNumber, asRecord, asString, collectorError, unixToIso } from './base.js'
+import {
+  encodeWbiParams,
+  ensureBilibiliGuestBuvid,
+  getBilibiliWbiKeys
+} from './bilibili-wbi.js'
 
 const UA =
-  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36'
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
 const API = 'https://api.bilibili.com'
 
 export type BilibiliTarget = { bvid?: string; aid?: number }
@@ -26,15 +32,46 @@ export function parseBilibiliUrl(input: string): BilibiliTarget | null {
   return null
 }
 
+/** 识别 B 站 UP 主主页链接（`https://space.bilibili.com/123456`）。 */
+export function parseBilibiliSpaceUrl(input: string): { mid: string } | null {
+  try {
+    const u = new URL(input.trim())
+    const host = u.hostname.toLowerCase()
+    if (host !== 'space.bilibili.com') return null
+    const match = u.pathname.match(/^\/(\d+)(?:\/|$)/)
+    return match?.[1] ? { mid: match[1] } : null
+  } catch {
+    return null
+  }
+}
+
+async function jitterDelay(minMs: number, maxMs: number, signal: AbortSignal): Promise<void> {
+  if (process.env.NODE_ENV === 'test' || signal.aborted) return
+  const wait = minMs + Math.floor(Math.random() * Math.max(1, maxMs - minMs))
+  await new Promise<void>((resolve) => {
+    const timer = setTimeout(resolve, wait)
+    signal.addEventListener(
+      'abort',
+      () => {
+        clearTimeout(timer)
+        resolve()
+      },
+      { once: true }
+    )
+  })
+}
+
 async function getJson(
   url: string,
   signal: AbortSignal,
-  cookie?: string
+  cookie?: string,
+  referer = 'https://www.bilibili.com/'
 ): Promise<Record<string, unknown>> {
   const headers: Record<string, string> = {
     'user-agent': UA,
-    referer: 'https://www.bilibili.com/',
-    accept: 'application/json'
+    referer,
+    accept: 'application/json, text/plain, */*',
+    'accept-language': 'zh-CN,zh;q=0.9'
   }
   if (cookie) headers.cookie = cookie
 
@@ -43,7 +80,7 @@ async function getJson(
   if (response.status === 412) {
     throw collectorError(
       'PLATFORM_BLOCKED',
-      'Bilibili 风控拦截（HTTP 412），请稍后重试或导入 Cookie'
+      'Bilibili 风控拦截（HTTP 412），已立即停机保护，请稍后重试'
     )
   }
   if (!response.ok) {
@@ -52,13 +89,16 @@ async function getJson(
 
   const payload = asRecord(await response.json())
   const code = asNumber(payload.code, -1)
-  if (code === -412) {
-    throw collectorError('PLATFORM_BLOCKED', 'Bilibili 风控拦截（-412），请稍后重试或导入 Cookie')
+  if (code === -412 || code === -352) {
+    throw collectorError(
+      'PLATFORM_BLOCKED',
+      `Bilibili 风控拦截（${code}），已停止请求避免触发频繁风控`
+    )
   }
   if (code !== 0) {
     throw collectorError(
       'EMPTY_RESULT',
-      `Bilibili 接口错误：${asString(payload.message, '未知错误')}`
+      `Bilibili 接口错误 (${code})：${asString(payload.message, '未知错误')}`
     )
   }
   return asRecord(payload.data)
@@ -69,8 +109,9 @@ export async function fetchBilibiliVideo(
   signal: AbortSignal,
   cookie?: string
 ): Promise<CollectedContent & { aid: number }> {
+  const effectiveCookie = await ensureBilibiliGuestBuvid(signal, cookie)
   const query = target.bvid ? `bvid=${encodeURIComponent(target.bvid)}` : `aid=${target.aid ?? 0}`
-  const data = await getJson(`${API}/x/web-interface/view?${query}`, signal, cookie)
+  const data = await getJson(`${API}/x/web-interface/view?${query}`, signal, effectiveCookie)
 
   const aid = asNumber(data.aid)
   const bvid = asString(data.bvid)
@@ -117,9 +158,13 @@ export function parseCommentPage(payload: unknown): ParsedCommentPage {
     }
   })
 
+  const paginationReply = asRecord(cursor.pagination_reply)
+  const nextOffset = asString(paginationReply.next_offset).trim()
   const nextValue = cursor.next
   const next =
-    nextValue === undefined || nextValue === null || nextValue === 0 ? null : String(nextValue)
+    nextValue !== undefined && nextValue !== null && nextValue !== 0
+      ? String(nextValue)
+      : nextOffset || null
 
   return {
     comments,
@@ -154,6 +199,13 @@ export type FetchCommentsOptions = {
   onProgress?: (fetched: number) => void
 }
 
+function isBlockedError(err: unknown): boolean {
+  return (
+    Boolean(err && typeof err === 'object' && 'code' in err && err.code === 'PLATFORM_BLOCKED') ||
+    (err instanceof Error && /-(?:412|352)|412/.test(err.message))
+  )
+}
+
 export async function fetchBilibiliComments(options: FetchCommentsOptions): Promise<{
   comments: CollectedComment[]
   totalFetched: number
@@ -161,13 +213,58 @@ export async function fetchBilibiliComments(options: FetchCommentsOptions): Prom
 }> {
   const warnings: string[] = []
   const collected: CollectedComment[] = []
+  const effectiveCookie = await ensureBilibiliGuestBuvid(options.signal, options.cookie)
+  const wbiKeys = await getBilibiliWbiKeys(options.signal, effectiveCookie)
+  let useWbi = Boolean(wbiKeys)
   let cursor: string | null = null
+  let rateLimited = false
 
   while (collected.length < options.maxComments) {
-    const next = cursor === null ? '' : `&next=${encodeURIComponent(cursor)}`
-    const url = `${API}/x/v2/reply/main?type=1&oid=${options.aid}&mode=2&ps=20${next}`
-    const page = parseCommentPage(await getJson(url, options.signal, options.cookie))
+    let rawPage: Record<string, unknown>
+    try {
+      if (useWbi && wbiKeys) {
+        const params: Record<string, string | number> = {
+          type: 1,
+          oid: options.aid,
+          mode: 2,
+          ps: 20
+        }
+        if (cursor !== null) {
+          if (/^\d+$/.test(cursor)) params.next = cursor
+          else params.pagination_str = JSON.stringify({ offset: cursor })
+        }
+        const signed = encodeWbiParams(params, wbiKeys.imgKey, wbiKeys.subKey)
+        try {
+          rawPage = await getJson(`${API}/x/v2/reply/wbi/main?${signed}`, options.signal, effectiveCookie)
+        } catch (wbiErr) {
+          if (isBlockedError(wbiErr)) throw wbiErr
+          // 首个 WBI 接口非风控错误时回退经典接口
+          useWbi = false
+          const next = cursor === null ? '' : `&next=${encodeURIComponent(cursor)}`
+          rawPage = await getJson(
+            `${API}/x/v2/reply/main?type=1&oid=${options.aid}&mode=2&ps=20${next}`,
+            options.signal,
+            effectiveCookie
+          )
+        }
+      } else {
+        const next = cursor === null ? '' : `&next=${encodeURIComponent(cursor)}`
+        rawPage = await getJson(
+          `${API}/x/v2/reply/main?type=1&oid=${options.aid}&mode=2&ps=20${next}`,
+          options.signal,
+          effectiveCookie
+        )
+      }
+    } catch (err) {
+      if (isBlockedError(err) && collected.length > 0) {
+        rateLimited = true
+        warnings.push('bilibili_rate_limited')
+        break
+      }
+      throw err
+    }
 
+    const page = parseCommentPage(rawPage)
     for (const comment of page.comments) {
       if (collected.length >= options.maxComments) break
       collected.push(comment)
@@ -178,22 +275,136 @@ export async function fetchBilibiliComments(options: FetchCommentsOptions): Prom
     if (page.isEnd || page.comments.length === 0) break
     cursor = page.next
     if (cursor === null) break
+    await jitterDelay(350, 650, options.signal)
   }
 
-  if (options.includeReplies) {
+  if (options.includeReplies && !rateLimited) {
     for (const comment of collected) {
+      if (options.signal.aborted) break
       if (comment.replyCount <= 0) continue
+      await jitterDelay(350, 650, options.signal)
       try {
         const url = `${API}/x/v2/reply/reply?type=1&oid=${options.aid}&root=${comment.platformCommentId}&ps=20&pn=1`
         comment.replies = parseReplyPage(
-          await getJson(url, options.signal, options.cookie),
+          await getJson(url, options.signal, effectiveCookie),
           comment.platformCommentId
         )
-      } catch {
+      } catch (err) {
+        if (isBlockedError(err)) {
+          if (!warnings.includes('bilibili_rate_limited')) warnings.push('bilibili_rate_limited')
+          break
+        }
         warnings.push(`楼中楼获取失败：${comment.platformCommentId}`)
       }
     }
   }
 
   return { comments: collected, totalFetched: collected.length, warnings }
+}
+
+/**
+ * 免登录获取指定 B 站 UP 主近期投稿视频列表（依赖 WBI 签名与匿名 `buvid3` 访客指纹）。
+ */
+export async function fetchBilibiliCreatorVideos(
+  mid: string,
+  options: { limit?: number; keyword?: string; signal: AbortSignal; cookie?: string }
+): Promise<BilibiliCreatorFeedResult> {
+  const cleanMid = mid.trim()
+  const profileUrl = `https://space.bilibili.com/${cleanMid}`
+  const limit = Math.min(30, Math.max(1, options.limit ?? 15))
+  const fetchStrategy: 'wbi_guest' | 'wbi_cookie' = options.cookie ? 'wbi_cookie' : 'wbi_guest'
+  const effectiveCookie = await ensureBilibiliGuestBuvid(options.signal, options.cookie)
+  const wbiKeys = await getBilibiliWbiKeys(options.signal, effectiveCookie)
+
+  if (!wbiKeys) {
+    return {
+      ok: false,
+      mid: cleanMid,
+      author: null,
+      profileUrl,
+      total: 0,
+      items: [],
+      fetchStrategy,
+      warnings: ['bilibili_wbi_keys_unavailable'],
+      error: '暂时无法获取 B 站 WBI 匿名签名密钥，请稍后重试'
+    }
+  }
+
+  const params: Record<string, string | number> = {
+    mid: cleanMid,
+    ps: limit,
+    tid: 0,
+    pn: 1,
+    order: 'pubdate',
+    platform: 'web',
+    web_location: 1550101
+  }
+  if (options.keyword?.trim()) {
+    params.keyword = options.keyword.trim()
+  }
+
+  const signedQuery = encodeWbiParams(params, wbiKeys.imgKey, wbiKeys.subKey)
+  const referer = `${profileUrl}/video`
+
+  try {
+    const data = await getJson(
+      `${API}/x/space/wbi/arc/search?${signedQuery}`,
+      options.signal,
+      effectiveCookie,
+      referer
+    )
+    const list = asRecord(data.list)
+    const page = asRecord(data.page)
+    const vlist = asArray(list.vlist)
+
+    const items: BilibiliCreatorVideoItem[] = []
+    let author: string | null = null
+
+    for (const raw of vlist) {
+      const rec = asRecord(raw)
+      const bvid = asString(rec.bvid).trim()
+      if (!bvid) continue
+      const rawAuthor = asString(rec.author).trim()
+      if (!author && rawAuthor) author = rawAuthor
+      const rawPic = asString(rec.pic).trim()
+      const pic = rawPic.startsWith('//') ? `https:${rawPic}` : rawPic || null
+
+      items.push({
+        bvid,
+        ...(asNumber(rec.aid) > 0 ? { aid: asNumber(rec.aid) } : {}),
+        title: asString(rec.title, '未命名视频').replace(/<[^>]+>/g, ''),
+        description: asString(rec.description).trim(),
+        url: `https://www.bilibili.com/video/${bvid}`,
+        pic,
+        publishedAt: unixToIso(rec.created),
+        duration: asString(rec.length).trim() || null,
+        playCount: asNumber(rec.play),
+        commentCount: asNumber(rec.comment)
+      })
+    }
+
+    return {
+      ok: true,
+      mid: cleanMid,
+      author,
+      profileUrl,
+      total: asNumber(page.count, items.length),
+      items,
+      fetchStrategy,
+      warnings: []
+    }
+  } catch (err) {
+    const message = err instanceof Error ? err.message : '获取 UP 主投稿失败'
+    return {
+      ok: false,
+      mid: cleanMid,
+      author: null,
+      profileUrl,
+      total: 0,
+      items: [],
+      fetchStrategy,
+      warnings: isBlockedError(err) ? ['bilibili_rate_limited'] : [],
+      error: message
+    }
+  }
 }

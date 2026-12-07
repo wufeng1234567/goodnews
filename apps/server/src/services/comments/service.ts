@@ -1,7 +1,9 @@
 import { join } from 'node:path'
+import type { BilibiliCreatorFeedResult, XhsCollectMode } from '@goodnews/contracts'
 import type { CollectResult } from '../../collectors/types.js'
 import type { CollectedComment, CollectedContent } from '../../collectors/types.js'
 import { collectorError } from '../../collectors/base.js'
+import { fetchBilibiliCreatorVideos, parseBilibiliSpaceUrl } from '../../collectors/bilibili.js'
 import {
   detectPlatform,
   fetchBilibiliComments,
@@ -11,7 +13,7 @@ import {
 import {
   extractAwemeId,
   fetchDouyinComments,
-  fetchDouyinShareTitle,
+  fetchDouyinShareMeta,
   resolveDouyinUrl
 } from '../../collectors/douyin.js'
 import { fetchXiaohongshuNote } from '../../collectors/xiaohongshu.js'
@@ -23,6 +25,7 @@ export type FetchPreviewInput = {
   maxComments: number
   includeReplies: boolean
   cursor?: string
+  xhsMode?: XhsCollectMode
 }
 
 export type FetchPreviewResult = CollectResult & {
@@ -111,15 +114,20 @@ export class CommentService {
           : {})
       })
 
-      const share = await fetchDouyinShareTitle(awemeId, signal, cookie).catch(() => null)
+      const share = await fetchDouyinShareMeta(awemeId, signal, cookie).catch(() => null)
       const content: CollectedContent = {
         platform: 'douyin',
         contentId: awemeId,
         url: `https://www.douyin.com/video/${awemeId}`,
         title: share?.title ?? `抖音视频 ${awemeId}`,
         author: share?.author ?? null,
-        publishedAt: null,
-        raw: {}
+        publishedAt: share?.publishedAt ?? null,
+        raw: share
+          ? {
+              ...(share.stats ? { stats: share.stats } : {}),
+              ...(share.coverUrl ? { coverUrl: share.coverUrl } : {})
+            }
+          : {}
       }
 
       const stored = this.repo.upsertContent(content)
@@ -135,21 +143,29 @@ export class CommentService {
       }
     }
 
-    const cookie = this.credentials?.resolveCookie('xiaohongshu') ?? undefined
+    // 小红书默认走完全免登录 HTML 提取，严禁未授权读用户 Cookie
+    const xhsMode: XhsCollectMode = input.xhsMode ?? 'safe_note_only'
+    const cookie =
+      xhsMode === 'guarded_comments'
+        ? (this.credentials?.resolveCookie('xiaohongshu') ?? undefined)
+        : undefined
     const fetched = await fetchXiaohongshuNote({
       url,
+      mode: xhsMode,
       maxComments: input.maxComments,
       includeReplies: input.includeReplies,
       signal,
       ...(cookie ? { cookie } : {}),
-      ...(this.dataDir
+      ...(xhsMode === 'guarded_comments' && this.dataDir
         ? { profileDir: join(this.dataDir, 'browser-profiles', 'xiaohongshu') }
         : {}),
       ...(onProgress ? { onProgress: (count: number) => onProgress(count, null) } : {})
     })
 
     const stored = this.repo.upsertContent(fetched.content)
-    this.repo.insertComments(stored.id, fetched.comments)
+    if (fetched.comments.length > 0) {
+      this.repo.insertComments(stored.id, fetched.comments)
+    }
 
     return {
       content: fetched.content,
@@ -159,5 +175,30 @@ export class CommentService {
       localContentId: stored.id,
       nextCursor: null
     }
+  }
+
+  /** 定向采集 B 站 UP 主近期投稿视频列表（默认使用免登录 WBI + buvid3 访客模式）。 */
+  async fetchCreatorFeed(
+    input: { url: string; limit?: number; keyword?: string },
+    externalSignal?: AbortSignal
+  ): Promise<BilibiliCreatorFeedResult> {
+    const timeoutSignal = AbortSignal.timeout(30_000)
+    const signal = externalSignal ? AbortSignal.any([externalSignal, timeoutSignal]) : timeoutSignal
+    const normalized = await normalizeSourceUrl(input.url, signal)
+    const space = parseBilibiliSpaceUrl(normalized)
+    if (!space) {
+      throw collectorError(
+        'INVALID_ARGUMENT',
+        '当前仅支持 B 站 UP 主主页链接（例如 https://space.bilibili.com/123456）'
+      )
+    }
+
+    const cookie = this.credentials?.resolveCookie('bilibili') ?? undefined
+    return fetchBilibiliCreatorVideos(space.mid, {
+      ...(input.limit !== undefined ? { limit: input.limit } : {}),
+      ...(input.keyword ? { keyword: input.keyword } : {}),
+      signal,
+      ...(cookie ? { cookie } : {})
+    })
   }
 }

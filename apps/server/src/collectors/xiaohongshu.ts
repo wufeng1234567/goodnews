@@ -1,9 +1,16 @@
 import { existsSync } from 'node:fs'
+import type { XhsCollectMode } from '@goodnews/contracts'
 import type { BrowserContext, Page, Response, chromium as PlaywrightChromium } from 'playwright-core'
 import type { CollectedComment, CollectedContent } from './types.js'
 import { asArray, asRecord, asString, collectorError } from './base.js'
+import {
+  extractXhsNoteIdFromAnyUrl,
+  fetchXiaohongshuPublicNote,
+  getXiaohongshuRiskState,
+  isXiaohongshuRiskPayload,
+  recordXiaohongshuRiskCooldown
+} from './xiaohongshu-public.js'
 
-const NOTE_PATTERNS = [/\/explore\/([0-9a-zA-Z]+)/, /\/discovery\/item\/([0-9a-zA-Z]+)/]
 const FEED_ENDPOINT = '/api/sns/web/v1/feed'
 const COMMENT_ENDPOINTS = ['/api/sns/web/v2/comment/page', '/api/sns/web/v1/comment/page']
 const SUB_COMMENT_ENDPOINTS = [
@@ -15,16 +22,19 @@ const LOGIN_MARKERS = ['/login', 'website-login', 'passport', 'captcha', 'verify
 const DEFAULT_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
 
+const GUARDED_MAX_COMMENTS = 60
+const GUARDED_MAX_SCROLL_LOOPS = 6
+const GUARDED_MAX_REPLY_CLICKS = 6
+
 export function isXiaohongshuUrl(input: string): boolean {
-  return /https?:\/\/(?:www\.)?xiaohongshu\.com\//i.test(input) || /xhslink\.com/i.test(input)
+  return (
+    /https?:\/\/(?:www\.)?(?:xiaohongshu|rednote)\.com\//i.test(input) ||
+    /xhslink\.(?:com|cn)/i.test(input)
+  )
 }
 
 export function parseXiaohongshuNoteId(input: string): string | null {
-  for (const pattern of NOTE_PATTERNS) {
-    const match = input.match(pattern)
-    if (match?.[1]) return match[1]
-  }
-  return null
+  return extractXhsNoteIdFromAnyUrl(input)
 }
 
 export function parseXiaohongshuXsecToken(input: string): string | null {
@@ -51,6 +61,10 @@ function toIso(value: unknown, unit: 'ms' | 's'): string | null {
   const ms = unit === 'ms' ? numeric : numeric * 1000
   if (ms < 1_000_000_000_000) return null
   return new Date(ms).toISOString()
+}
+
+function randomInt(min: number, max: number): number {
+  return min + Math.floor(Math.random() * Math.max(1, max - min + 1))
 }
 
 function findNoteCard(payloads: unknown[]): Record<string, unknown> | null {
@@ -171,10 +185,7 @@ export function parseXiaohongshuComments(
 
 export type XiaohongshuSubPage = { rootId: string; payload: unknown }
 
-/**
- * 展开后的子评论走 /api/sns/web/v2/comment/sub/page，root_comment_id 在请求 URL 上。
- * 这里按 root id 归并，并记录是否还有更多分页。
- */
+/** 按 root_comment_id 归并楼中楼分页结果，并记录是否仍有未展开分页。 */
 export function parseXiaohongshuSubComments(pages: XiaohongshuSubPage[]): {
   replies: Map<string, CollectedComment[]>
   hasMore: Set<string>
@@ -237,9 +248,11 @@ export type XiaohongshuFetchOptions = {
   maxComments: number
   includeReplies: boolean
   signal: AbortSignal
+  mode?: XhsCollectMode
   cookie?: string
   profileDir?: string
   onProgress?: (fetched: number) => void
+  fetchPublicNoteFn?: typeof fetchXiaohongshuPublicNote
 }
 
 export type XiaohongshuFetchResult = {
@@ -267,6 +280,16 @@ function toPlaywrightCookies(header: string) {
     .filter((cookie): cookie is NonNullable<typeof cookie> => Boolean(cookie?.name && cookie.value))
 }
 
+async function applyAntiDetectStealth(context: BrowserContext): Promise<void> {
+  await context.addInitScript(() => {
+    try {
+      Object.defineProperty(navigator, 'webdriver', { get: () => undefined })
+    } catch {
+      // 忽略只读环境
+    }
+  })
+}
+
 async function openContext(
   chromium: typeof PlaywrightChromium,
   options: XiaohongshuFetchOptions
@@ -275,16 +298,19 @@ async function openContext(
   const launchOptions = {
     headless: process.env.XHS_HEADLESS !== '0',
     viewport: { width: 1280, height: 900 },
-    userAgent: DEFAULT_UA
+    userAgent: DEFAULT_UA,
+    args: ['--disable-blink-features=AutomationControlled']
   }
 
   if (options.profileDir && existsSync(options.profileDir)) {
     for (const channel of channels) {
       try {
-        return await chromium.launchPersistentContext(options.profileDir, {
+        const context = await chromium.launchPersistentContext(options.profileDir, {
           ...launchOptions,
           channel
         })
+        await applyAntiDetectStealth(context)
+        return context
       } catch {
         // 尝试下一个内核
       }
@@ -294,15 +320,16 @@ async function openContext(
   if (!options.cookie) {
     throw collectorError(
       'AUTH_REQUIRED',
-      '未找到小红书登录态，请先在设置页完成小红书登录后再采集'
+      '受限评论模式未找到小红书小号登录态，建议直接切回默认免登录正文模式或使用「评价文本导入」'
     )
   }
 
   for (const channel of channels) {
     try {
       const browser = await chromium.launch({ ...launchOptions, channel })
-      const context = await browser.newContext()
+      const context = await browser.newContext({ userAgent: DEFAULT_UA })
       await context.addCookies(toPlaywrightCookies(options.cookie))
+      await applyAntiDetectStealth(context)
       return context
     } catch {
       // 尝试下一个内核
@@ -319,11 +346,6 @@ function countComments(comments: CollectedComment[]): number {
   return comments.reduce((sum, comment) => sum + 1 + comment.replies.length, 0)
 }
 
-/**
- * 页面初始只渲染部分楼中楼，点击“展开 N 条回复”才会请求子评论分页接口；
- * 加载完首批后按钮会变成“展开更多回复”，需要继续点击才能翻到后续分页。
- * 这里只负责点击交互，数据仍然只从接口响应读取。
- */
 async function clickNextReplyExpander(page: Page): Promise<boolean> {
   const numbered = page.getByText(/展开\s*\d+\s*条回复/)
   const more = page.getByText(/展开更多回复|查看更多回复/)
@@ -350,47 +372,31 @@ async function clickNextReplyExpander(page: Page): Promise<boolean> {
 
   const response = await responsePromise
   if (!response) {
-    // 匹配到的可能是内部文本节点，再尝试点击父级
     await target
       .locator('xpath=..')
       .click({ timeout: 2_000 })
       .catch(() => undefined)
-    await page.waitForTimeout(800)
-  } else {
-    await page.waitForTimeout(200)
   }
-
+  await page.waitForTimeout(randomInt(1_800, 3_200))
   return true
 }
 
-/**
- * 页面初始只渲染部分楼中楼，点击“展开 N 条回复”才会请求子评论分页接口；
- * 加载完首批后按钮会变成“展开更多回复”，需要继续点击才能翻到后续分页。
- * 评论区分页由页面自身的签名请求完成，这里只负责点击交互，数据仍然只从接口响应读取。
- */
-async function expandAllReplyButtons(
+/** 受限保护下最多点击 6 次展开楼中楼（间隔 1.8~3.2s），严控接口频次防止触发 300013。 */
+async function expandGuardedReplyButtons(
   page: Page,
   signal: AbortSignal,
-  budgetMs: number
+  isRiskTriggered: () => boolean
 ): Promise<number> {
-  const started = Date.now()
   let clicked = 0
-
-  while (!signal.aborted && Date.now() - started < budgetMs && clicked < 80) {
+  while (!signal.aborted && !isRiskTriggered() && clicked < GUARDED_MAX_REPLY_CLICKS) {
     if (page.url().includes('website-login/error')) break
     const ok = await clickNextReplyExpander(page)
     if (!ok) break
     clicked += 1
   }
-
   return clicked
 }
 
-/**
- * 小红书笔记详情现在由 SSR 注入到 __INITIAL_STATE__.note.noteDetailMap，
- * 不再每次都走 /api/sns/web/v1/feed。这里只读取页面内存中的 JSON 状态，
- * 不做任何 DOM 文本提取。
- */
 async function readNoteFromState(
   page: Page,
   noteId: string | null
@@ -417,7 +423,6 @@ async function readNoteFromState(
       const map = scope.__INITIAL_STATE__?.note?.noteDetailMap
       if (!map) return null
 
-      // noteDetailMap 里可能同时存在空 key 或推荐笔记，优先按当前笔记 id 取
       const preferred = targetId ? map[targetId] : undefined
       const entries = preferred ? [preferred, ...Object.values(map)] : Object.values(map)
 
@@ -441,16 +446,58 @@ async function readNoteFromState(
     .catch(() => null)
 }
 
+function formatCooldownTip(cooldownUntil: string): string {
+  const d = new Date(cooldownUntil)
+  if (Number.isNaN(d.getTime())) return cooldownUntil
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
+
 export async function fetchXiaohongshuNote(
   options: XiaohongshuFetchOptions
 ): Promise<XiaohongshuFetchResult> {
   if (options.signal.aborted) throw collectorError('CANCELLED', '任务已取消')
+
+  const mode: XhsCollectMode = options.mode ?? 'safe_note_only'
+  const fetchPublicFn = options.fetchPublicNoteFn ?? fetchXiaohongshuPublicNote
+
+  // 默认模式：完全免登录提取公开 HTML __INITIAL_STATE__，绝不启动 Playwright、绝不接触用户账号 Cookie
+  if (mode === 'safe_note_only') {
+    const publicNote = await fetchPublicFn(options.url, options.signal)
+    const totalFetched = countComments(publicNote.initialComments)
+    options.onProgress?.(totalFetched)
+    return {
+      content: publicNote.content,
+      comments: publicNote.initialComments,
+      totalFetched,
+      warnings: ['xiaohongshu_zero_login_note_only']
+    }
+  }
+
+  // 受限评论模式：先检查是否处于 6 小时风控熔断冷却期
+  const existingRisk = getXiaohongshuRiskState()
+  if (existingRisk.cooling && existingRisk.cooldownUntil) {
+    throw collectorError(
+      'PLATFORM_BLOCKED',
+      `小红书已触发风控冷却保护（预计解封：${formatCooldownTip(existingRisk.cooldownUntil)}），已禁止继续自动化采集以保护账号；请改用「评价文本导入」`
+    )
+  }
+
+  // 先尝试零登录提取正文作为基础底座，减少对登录态 /feed 接口依赖
+  const publicFallback = await fetchPublicFn(options.url, options.signal).catch(() => null)
+
+  const safeMax = Math.min(
+    options.maxComments > 0 ? options.maxComments : GUARDED_MAX_COMMENTS,
+    GUARDED_MAX_COMMENTS
+  )
 
   const { chromium } = await import('playwright-core')
   const context = await openContext(chromium, options)
   const feedPayloads: unknown[] = []
   const commentPayloads: unknown[] = []
   const subPages: XiaohongshuSubPage[] = []
+  let riskTriggered = false
+  let riskReason = ''
 
   const collect = (response: Response) => {
     const url = response.url()
@@ -462,6 +509,13 @@ export async function fetchXiaohongshuNote(
     void response
       .json()
       .then((payload: unknown) => {
+        const risk = isXiaohongshuRiskPayload(payload)
+        if (risk.blocked) {
+          riskTriggered = true
+          riskReason = risk.message || '小红书触发 300013 风控拦截'
+          recordXiaohongshuRiskCooldown(riskReason)
+          return
+        }
         if (isFeed) {
           feedPayloads.push(payload)
           return
@@ -492,111 +546,114 @@ export async function fetchXiaohongshuNote(
 
     await page.goto(options.url, { waitUntil: 'domcontentloaded', timeout: 45_000 })
 
-    for (let attempt = 0; attempt < 20 && feedPayloads.length === 0; attempt += 1) {
+    for (let attempt = 0; attempt < 16 && feedPayloads.length === 0 && !riskTriggered; attempt += 1) {
       if (options.signal.aborted) throw collectorError('CANCELLED', '任务已取消')
-      await page.waitForTimeout(500)
+      await page.waitForTimeout(400)
     }
 
     const currentUrl = page.url().toLowerCase()
     if (LOGIN_MARKERS.some((marker) => currentUrl.includes(marker))) {
+      if (currentUrl.includes('captcha') || currentUrl.includes('verify') || currentUrl.includes('error')) {
+        recordXiaohongshuRiskCooldown('页面跳转安全校验/验证码')
+        throw collectorError(
+          'PLATFORM_BLOCKED',
+          '小红书弹出安全验证，已立即熔断停机并冷却 6 小时保护账号；请勿强行重试'
+        )
+      }
       throw collectorError(
         'AUTH_REQUIRED',
-        '小红书登录态已失效或未登录，请先在设置页重新登录后再采集'
+        '小红书登录态已失效或未登录，建议切回免登录正文模式或使用「评价文本导入」'
       )
     }
 
-    // 先在评论区顶部展开一次：此时首屏评论还在虚拟列表里，能点到“展开 N 条回复”
-    if (options.includeReplies) {
-      await page.mouse.wheel(0, 600)
-      await page.waitForTimeout(1_000)
-      await expandAllReplyButtons(page, options.signal, 15_000)
-    }
-
-    const maxLoops =
-      options.maxComments <= 100 ? 14 : Math.min(500, 14 + Math.floor(options.maxComments / 5))
     let loops = 0
     let lastCount = -1
     let idleRounds = 0
 
     while (
       !options.signal.aborted &&
-      loops < maxLoops &&
+      !riskTriggered &&
+      loops < GUARDED_MAX_SCROLL_LOOPS &&
       !page.url().includes('website-login/error')
     ) {
       const parsed = parseXiaohongshuComments(
         commentPayloads,
-        options.maxComments,
+        safeMax,
         options.includeReplies
       )
       options.onProgress?.(parsed.totalFetched)
-      if (parsed.totalFetched >= options.maxComments) break
+      if (parsed.totalFetched >= safeMax) break
 
       if (parsed.totalFetched === lastCount) idleRounds += 1
       else {
         idleRounds = 0
         lastCount = parsed.totalFetched
       }
-      if (idleRounds >= 8) break
+      if (idleRounds >= 3) break
 
-      // 等接口响应就继续，避免固定 sleep 白等；风控未触发时每轮通常 300–600ms
       const pageResponse = page
         .waitForResponse(
           (response) => response.url().includes('/api/sns/web/v2/comment/page'),
-          { timeout: 1_500 }
+          { timeout: 2_500 }
         )
         .catch(() => null)
-      await page.mouse.wheel(0, 700 + Math.floor(Math.random() * 400))
+      await page.mouse.wheel(0, randomInt(550, 900))
       await pageResponse
-      await page.waitForTimeout(120)
+      await page.waitForTimeout(randomInt(2_200, 4_000))
 
       loops += 1
     }
 
     if (options.signal.aborted) throw collectorError('CANCELLED', '任务已取消')
-    await page.waitForTimeout(1_200)
 
-    // 页面初始只渲染部分楼中楼，逐条点击“展开 N 条回复 / 展开更多回复”触发子评论接口
-    if (options.includeReplies) {
-      const budgetMs = options.maxComments >= 5_000 ? 120_000 : 30_000
-      await expandAllReplyButtons(page, options.signal, budgetMs)
-      await page.waitForTimeout(1_000)
+    if (options.includeReplies && !riskTriggered) {
+      await expandGuardedReplyButtons(page, options.signal, () => riskTriggered)
+      await page.waitForTimeout(1_200)
     }
 
     const stateNote = await readNoteFromState(page, parseXiaohongshuNoteId(options.url))
     if (stateNote) feedPayloads.push({ data: { note: stateNote } })
 
-    const content = parseXiaohongshuContent(feedPayloads, options.url)
+    const content = parseXiaohongshuContent(feedPayloads, options.url) ?? publicFallback?.content ?? null
     const parsed = parseXiaohongshuComments(
       commentPayloads,
-      options.maxComments,
+      safeMax,
       options.includeReplies
     )
 
     if (options.includeReplies && subPages.length > 0) {
       const subParsed = parseXiaohongshuSubComments(subPages)
-      const merged = mergeSubComments(parsed.comments, subParsed.replies, options.maxComments)
+      const merged = mergeSubComments(parsed.comments, subParsed.replies, safeMax)
       parsed.totalFetched = countComments(parsed.comments)
       if (merged.truncated) parsed.truncated = true
       options.onProgress?.(parsed.totalFetched)
     }
 
+    if (riskTriggered && parsed.totalFetched === 0) {
+      throw collectorError(
+        'PLATFORM_BLOCKED',
+        `小红书触发风控保护（${riskReason || '300013'}），已立即停机并进入 6 小时冷却`
+      )
+    }
+
     const repliesIncomplete =
       options.includeReplies &&
       parsed.comments.some((comment) => comment.replyCount > comment.replies.length)
-    const subCommentsBlocked = page.url().includes('website-login/error')
+    const subCommentsBlocked = riskTriggered || page.url().includes('website-login/error')
 
     if (!content && parsed.totalFetched === 0) {
       throw collectorError(
         'EMPTY_RESULT',
-        '没有从页面 API 捕获到小红书笔记数据，可能被风控拦截或链接缺少 xsec_token，请重新复制完整分享链接'
+        '没有从页面捕获到小红书笔记数据，可能被风控拦截或链接缺少 xsec_token'
       )
     }
 
     const warnings: string[] = []
     if (!content) warnings.push('xiaohongshu_detail_unavailable')
+    if (riskTriggered) warnings.push('xiaohongshu_risk_cooldown')
     if (subCommentsBlocked) warnings.push('xiaohongshu_sub_comments_blocked')
     if (parsed.repliesIncomplete || repliesIncomplete) warnings.push('xiaohongshu_replies_partial')
-    if (parsed.truncated) warnings.push('xiaohongshu_truncated')
+    if (parsed.truncated || options.maxComments > GUARDED_MAX_COMMENTS) warnings.push('xiaohongshu_truncated')
     if (parsed.totalFetched === 0) warnings.push('xiaohongshu_comments_empty')
 
     return {

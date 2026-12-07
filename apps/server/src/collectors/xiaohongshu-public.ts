@@ -1,0 +1,328 @@
+import { fetch } from 'undici'
+import { asArray, asRecord, asString, collectorError } from './base.js'
+import type { CollectedComment, CollectedContent } from './types.js'
+
+const DESKTOP_UA =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
+
+export const XHS_RISK_COOLDOWN_MS = 6 * 60 * 60 * 1000
+
+const RISK_TEXT_RE = /访问频次异常|安全验证|滑块|账号异常|请勿频繁操作|环境异常/i
+const RISK_CODES = new Set([300013, -100, 300011])
+const LOGIN_REDIRECT_MARKERS = ['/login', 'website-login', 'passport', 'captcha', 'verify']
+
+type RiskCooldownState = {
+  cooldownUntilMs: number
+  lastReason: string | null
+}
+
+const riskState: RiskCooldownState = {
+  cooldownUntilMs: 0,
+  lastReason: null
+}
+
+export function getXiaohongshuRiskState(): {
+  cooling: boolean
+  cooldownUntil: string | null
+  lastReason: string | null
+} {
+  if (riskState.cooldownUntilMs <= Date.now()) {
+    riskState.cooldownUntilMs = 0
+    return { cooling: false, cooldownUntil: null, lastReason: riskState.lastReason }
+  }
+  return {
+    cooling: true,
+    cooldownUntil: new Date(riskState.cooldownUntilMs).toISOString(),
+    lastReason: riskState.lastReason
+  }
+}
+
+export function recordXiaohongshuRiskCooldown(reason: string): {
+  cooldownUntil: string
+  lastReason: string
+} {
+  riskState.cooldownUntilMs = Date.now() + XHS_RISK_COOLDOWN_MS
+  riskState.lastReason = reason
+  return {
+    cooldownUntil: new Date(riskState.cooldownUntilMs).toISOString(),
+    lastReason: reason
+  }
+}
+
+export function resetXiaohongshuRiskStateForTest(): void {
+  riskState.cooldownUntilMs = 0
+  riskState.lastReason = null
+}
+
+/** 识别小红书响应中的 300013 / -100 / 频次异常 / 安全验证风控信号，触发即停机熔断。 */
+export function isXiaohongshuRiskPayload(payload: unknown): {
+  blocked: boolean
+  code?: number
+  message?: string
+} {
+  const rec = asRecord(payload)
+  const rawCode = rec.code
+  const numericCode =
+    typeof rawCode === 'number'
+      ? rawCode
+      : typeof rawCode === 'string' && /^-?\d+$/.test(rawCode.trim())
+        ? Number(rawCode.trim())
+        : undefined
+  const message = asString(rec.msg) || asString(rec.message) || ''
+
+  if (numericCode !== undefined && RISK_CODES.has(numericCode)) {
+    return { blocked: true, code: numericCode, message: message || `风控错误码 ${numericCode}` }
+  }
+  if (RISK_TEXT_RE.test(message)) {
+    return {
+      blocked: true,
+      ...(numericCode !== undefined ? { code: numericCode } : {}),
+      message
+    }
+  }
+  if (rec.success === false && RISK_TEXT_RE.test(JSON.stringify(rec))) {
+    return {
+      blocked: true,
+      ...(numericCode !== undefined ? { code: numericCode } : {}),
+      message: message || '小红书触发访问风控'
+    }
+  }
+  return { blocked: false }
+}
+
+function parseXhsCount(value: unknown): number {
+  if (typeof value === 'number' && Number.isFinite(value)) return value
+  const text = String(value ?? '').trim()
+  if (!text) return 0
+  const wan = text.match(/^([\d.]+)\s*(?:万|w)/i)
+  if (wan?.[1]) return Math.round(Number(wan[1]) * 10_000) || 0
+  const numeric = Number(text.replace(/[,+\s]/g, ''))
+  return Number.isFinite(numeric) ? numeric : 0
+}
+
+function toIsoTime(value: unknown): string | null {
+  const numeric = typeof value === 'number' ? value : Number(value)
+  if (!Number.isFinite(numeric) || numeric <= 0) return null
+  const ms = numeric < 1_000_000_000_000 ? numeric * 1000 : numeric
+  return new Date(ms).toISOString()
+}
+
+export function extractXhsNoteIdFromAnyUrl(input: string): string | null {
+  const patterns = [
+    /\/explore\/([0-9a-zA-Z]+)/,
+    /\/discovery\/item\/([0-9a-zA-Z]+)/,
+    /\/user\/profile\/[0-9a-zA-Z]+\/([0-9a-zA-Z]+)/
+  ]
+  for (const p of patterns) {
+    const m = input.match(p)
+    if (m?.[1]) return m[1]
+  }
+  return null
+}
+
+function unwrapVueRef(value: Record<string, unknown>): Record<string, unknown> {
+  if (value.__v_isRef) {
+    const inner = asRecord(value._rawValue ?? value._value)
+    if (Object.keys(inner).length > 0) return inner
+  }
+  return value
+}
+
+function parseSsrComments(rawComments: unknown): CollectedComment[] {
+  const out: CollectedComment[] = []
+  for (const item of asArray(rawComments)) {
+    const rec = asRecord(item)
+    const id = asString(rec.id) || asString(rec.commentId)
+    const content = asString(rec.content)
+    if (!id || !content) continue
+    const replies: CollectedComment[] = []
+    for (const sub of asArray(rec.subComments ?? rec.sub_comments)) {
+      const subRec = asRecord(sub)
+      const subId = asString(subRec.id) || asString(subRec.commentId)
+      const subText = asString(subRec.content)
+      if (!subId || !subText) continue
+      replies.push({
+        platformCommentId: subId,
+        parentPlatformCommentId: id,
+        text: subText,
+        likeCount: parseXhsCount(subRec.likeCount ?? subRec.like_count),
+        replyCount: 0,
+        publishedAt: toIsoTime(subRec.createTime ?? subRec.create_time),
+        depth: 1,
+        replies: []
+      })
+    }
+    out.push({
+      platformCommentId: id,
+      parentPlatformCommentId: null,
+      text: content,
+      likeCount: parseXhsCount(rec.likeCount ?? rec.like_count),
+      replyCount: parseXhsCount(rec.subCommentCount ?? rec.sub_comment_count) || replies.length,
+      publishedAt: toIsoTime(rec.createTime ?? rec.create_time),
+      depth: 0,
+      replies
+    })
+  }
+  return out
+}
+
+export type XiaohongshuPublicNoteData = {
+  content: CollectedContent
+  images: string[]
+  tags: string[]
+  metrics: {
+    likes?: number
+    collects?: number
+    comments?: number
+    shares?: number
+  }
+  initialComments: CollectedComment[]
+}
+
+/**
+ * 免登录解析小红书页面内嵌 `window.__INITIAL_STATE__`，提取标题、正文、图文、标签、互动数据与首屏评论。
+ */
+export function parseXiaohongshuInitialStateHtml(
+  html: string,
+  sourceUrl: string
+): XiaohongshuPublicNoteData | null {
+  const match = html.match(/window\.__INITIAL_STATE__\s*=\s*([\s\S]*?)<\/script>/i)
+  if (!match?.[1]) return null
+
+  const rawJson = match[1]
+    .trim()
+    .replace(/;+\s*$/, '')
+    .replace(/([:,[])\s*undefined(?=\s*[,}\]])/g, '$1null')
+
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(rawJson)
+  } catch {
+    return null
+  }
+
+  const root = asRecord(parsed)
+  const noteModule = asRecord(root.note)
+  const detailMap = asRecord(noteModule.noteDetailMap)
+  const targetId = extractXhsNoteIdFromAnyUrl(sourceUrl)
+  const preferred = targetId ? asRecord(detailMap[targetId]) : {}
+  const candidateEntries =
+    Object.keys(preferred).length > 0
+      ? [preferred, ...Object.values(detailMap)]
+      : Object.values(detailMap)
+
+  for (const rawEntry of candidateEntries) {
+    const entry = asRecord(rawEntry)
+    const note = unwrapVueRef(asRecord(entry.note))
+    const noteId = asString(note.noteId) || asString(note.note_id) || targetId || ''
+    const titleRaw = asString(note.title) || asString(note.displayTitle) || asString(note.display_title)
+    const desc = asString(note.desc).trim()
+    if (!noteId && !titleRaw && !desc) continue
+
+    const user = asRecord(note.user)
+    const author = asString(user.nickname) || asString(user.name) || null
+    const firstLine = desc.split(/\r?\n/).map((line) => line.trim()).find(Boolean) ?? ''
+    const title = (titleRaw || firstLine || `小红书笔记 ${noteId || 'unknown'}`).slice(0, 300)
+
+    const images = asArray(note.imageList)
+      .map((img) => {
+        const rec = asRecord(img)
+        return asString(rec.urlDefault) || asString(rec.urlPre) || asString(rec.url)
+      })
+      .filter(Boolean)
+
+    const tags = asArray(note.tagList)
+      .map((t) => asString(asRecord(t).name).trim())
+      .filter(Boolean)
+
+    const interact = asRecord(note.interactInfo)
+    const metrics = {
+      ...(interact.likedCount !== undefined ? { likes: parseXhsCount(interact.likedCount) } : {}),
+      ...(interact.collectedCount !== undefined
+        ? { collects: parseXhsCount(interact.collectedCount) }
+        : {}),
+      ...(interact.commentCount !== undefined
+        ? { comments: parseXhsCount(interact.commentCount) }
+        : {}),
+      ...(interact.shareCount !== undefined ? { shares: parseXhsCount(interact.shareCount) } : {})
+    }
+
+    const initialComments = parseSsrComments(asRecord(entry.comments).list)
+
+    return {
+      content: {
+        platform: 'xiaohongshu',
+        contentId: noteId || 'unknown',
+        url: sourceUrl,
+        title,
+        author,
+        publishedAt: toIsoTime(note.time ?? note.create_time ?? note.lastUpdateTime),
+        raw: {
+          noteId,
+          title: titleRaw || title,
+          desc,
+          images,
+          tags,
+          metrics
+        }
+      },
+      images,
+      tags,
+      metrics,
+      initialComments
+    }
+  }
+
+  return null
+}
+
+/**
+ * 零登录获取小红书单篇笔记公开 HTML 并解析正文与互动数据（严禁携带任何用户账号 Cookie，0% 封号风险）。
+ */
+export async function fetchXiaohongshuPublicNote(
+  url: string,
+  signal: AbortSignal
+): Promise<XiaohongshuPublicNoteData> {
+  const response = await fetch(url, {
+    redirect: 'follow',
+    headers: {
+      'user-agent': DESKTOP_UA,
+      referer: 'https://www.xiaohongshu.com/',
+      accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+      'accept-language': 'zh-CN,zh;q=0.9'
+    },
+    signal
+  })
+
+  const finalUrl = (response.url || url).toLowerCase()
+  if (LOGIN_REDIRECT_MARKERS.some((marker) => finalUrl.includes(marker))) {
+    throw collectorError(
+      'AUTH_REQUIRED',
+      '该小红书链接跳转到了登录/校验页（可能缺少有效 xsec_token），免登录模式已自动停止以保护账号安全'
+    )
+  }
+
+  if (!response.ok) {
+    throw collectorError(
+      'NETWORK_TIMEOUT',
+      `小红书页面请求返回 HTTP ${response.status}，已跳过避免继续请求`
+    )
+  }
+
+  const html = await response.text()
+  const parsed = parseXiaohongshuInitialStateHtml(html, response.url || url)
+  if (!parsed) {
+    if (RISK_TEXT_RE.test(html)) {
+      throw collectorError(
+        'PLATFORM_BLOCKED',
+        '小红书公开页返回安全/频次提示，已立即停止；评论分析请使用「评价文本导入」'
+      )
+    }
+    throw collectorError(
+      'EMPTY_RESULT',
+      '未能从公开页面提取到小红书笔记数据（链接可能缺少 xsec_token 或已下架），建议改用「评价文本导入」'
+    )
+  }
+
+  return parsed
+}
