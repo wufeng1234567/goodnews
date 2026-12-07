@@ -1,0 +1,21 @@
+# 调研记录（Phase 80）
+
+- 调研时间：2026-12-05
+- 检查文件：
+  - `apps/server/src/services/llm/client.ts`
+  - `apps/server/src/services/model-config/service.ts`
+  - `apps/server/src/api/routes/capabilities.ts`
+  - `apps/server/src/services/diagnosis/deepseek-search.ts`
+  - `apps/server/src/services/diagnosis/search-providers/index.ts`
+  - `apps/server/src/services/diagnosis/search.ts`
+  - `apps/server/src/services/diagnosis/pipeline/review.ts`
+  - `apps/server/src/agent/tools.ts`
+  - `apps/server/src/agent/runtime.ts`
+  - `apps/server/src/services/search/tool.ts`
+  - `apps/server/src/services/hot/global-tool.ts`
+  - `apps/server/src/services/x-bloggers/tool.ts`
+- 检查运行态接口：
+  - `GET http://127.0.0.1:18610/api/v1/models`
+  - `GET http://127.0.0.1:18610/api/v1/capabilities`
+  - `GET http://127.0.0.1:3425/v1/models`
+- 本阶段为纯方案调研与流程梳理，未修改代码。
