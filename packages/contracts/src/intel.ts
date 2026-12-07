@@ -125,6 +125,8 @@ export type ReadSourceResult = {
   comments: ReadSourceComment[]
   links: IntelLink[]
   linkedSources?: ReadLinkedSourceSummary[]
+  fetchStrategy?: string
+  fallbackReason?: string
   error?: string
 }
 

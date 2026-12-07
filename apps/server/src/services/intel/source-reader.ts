@@ -15,7 +15,9 @@ import {
   fetchJsonOrNull,
   readGitHubIssue,
   readGitHubPullRequest,
-  readGitHubRepo
+  readGitHubRepo,
+  readGitHubTrendingPage,
+  type GitHubTrendingSince
 } from './source-reader-github.js'
 import { attachLinkedSources } from './source-reader-links.js'
 import {
@@ -47,6 +49,7 @@ const TELEGRAM_RESERVED_PATHS = new Set(
 export type SourceRoute =
   | { kind: 'x'; handle: string | null; tweetId: string }
   | { kind: 'hackernews'; itemId: string }
+  | { kind: 'github_trending'; language?: string; since: GitHubTrendingSince }
   | { kind: 'github_repo'; owner: string; repo: string }
   | { kind: 'github_issue'; owner: string; repo: string; issueNumber: string }
   | { kind: 'github_pr'; owner: string; repo: string; prNumber: string }
@@ -98,6 +101,20 @@ export function detectSourceRoute(rawUrl: string): SourceRoute {
   }
 
   if (host === 'github.com') {
+    const trendingMatch = pathname.match(/^\/trending(?:\/([^/]+))?$/i)
+    if (trendingMatch) {
+      const rawSince = (parsed.searchParams.get('since') ?? '').trim().toLowerCase()
+      const since: GitHubTrendingSince =
+        rawSince === 'weekly' || rawSince === 'monthly' ? rawSince : 'daily'
+      const rawLang = trendingMatch[1] ? decodeURIComponent(trendingMatch[1]).trim() : ''
+      if (rawLang.toLowerCase() !== 'developers') {
+        return {
+          kind: 'github_trending',
+          ...(rawLang ? { language: rawLang } : {}),
+          since
+        }
+      }
+    }
     const subMatch = pathname.match(/^\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/(issues|pull)\/(\d+)$/)
     if (subMatch?.[1] && subMatch[2] && subMatch[3] && subMatch[4] && !GITHUB_RESERVED_OWNERS.has(subMatch[1].toLowerCase())) {
       const owner = subMatch[1]
@@ -163,7 +180,8 @@ export function detectSourceRoute(rawUrl: string): SourceRoute {
 async function readGenericWebpage(
   url: string,
   host: string,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  fallbackMeta?: { fetchStrategy?: string; fallbackReason?: string }
 ): Promise<ReadSourceResult> {
   const webpage = await readWebpageContent(url, signal)
   const inferredDate =
@@ -182,7 +200,9 @@ async function readGenericWebpage(
     metrics: {},
     content: webpage.content || null,
     comments: [],
-    links: webpage.links
+    links: webpage.links,
+    ...(fallbackMeta?.fetchStrategy ? { fetchStrategy: fallbackMeta.fetchStrategy } : {}),
+    ...(fallbackMeta?.fallbackReason ? { fallbackReason: fallbackMeta.fallbackReason } : {})
   }
 }
 
@@ -247,19 +267,64 @@ async function readPrimarySourceUrl(
       return parsed?.ok ? parsed : await readGenericWebpage(url, 'news.ycombinator.com', signal)
     }
 
+    if (route.kind === 'github_trending') {
+      const parsedTrending = await readGitHubTrendingPage(url, {
+        language: route.language,
+        since: route.since,
+        signal
+      })
+      return (
+        parsedTrending ??
+        (await readGenericWebpage(url, 'github.com', signal, {
+          fetchStrategy: 'web_fallback',
+          fallbackReason: 'github_trending_parse_empty'
+        }))
+      )
+    }
+
     if (route.kind === 'github_repo') {
-      const result = await readGitHubRepo(route.owner, route.repo, url, signal)
-      return result ?? (await readGenericWebpage(url, 'github.com', signal))
+      const { result, fallbackReason } = await readGitHubRepo(route.owner, route.repo, url, signal)
+      return (
+        result ??
+        (await readGenericWebpage(url, 'github.com', signal, {
+          fetchStrategy: 'web_fallback',
+          ...(fallbackReason ? { fallbackReason } : {})
+        }))
+      )
     }
 
     if (route.kind === 'github_issue') {
-      const result = await readGitHubIssue(route.owner, route.repo, route.issueNumber, url, signal)
-      return result ?? (await readGenericWebpage(url, 'github.com', signal))
+      const { result, fallbackReason } = await readGitHubIssue(
+        route.owner,
+        route.repo,
+        route.issueNumber,
+        url,
+        signal
+      )
+      return (
+        result ??
+        (await readGenericWebpage(url, 'github.com', signal, {
+          fetchStrategy: 'web_fallback',
+          ...(fallbackReason ? { fallbackReason } : {})
+        }))
+      )
     }
 
     if (route.kind === 'github_pr') {
-      const result = await readGitHubPullRequest(route.owner, route.repo, route.prNumber, url, signal)
-      return result ?? (await readGenericWebpage(url, 'github.com', signal))
+      const { result, fallbackReason } = await readGitHubPullRequest(
+        route.owner,
+        route.repo,
+        route.prNumber,
+        url,
+        signal
+      )
+      return (
+        result ??
+        (await readGenericWebpage(url, 'github.com', signal, {
+          fetchStrategy: 'web_fallback',
+          ...(fallbackReason ? { fallbackReason } : {})
+        }))
+      )
     }
 
     if (route.kind === 'v2ex') {
@@ -370,7 +435,10 @@ async function readPrimarySourceUrl(
       })
     }
     const kind: ReadSourceKind =
-      route.kind === 'github_repo' || route.kind === 'github_issue' || route.kind === 'github_pr'
+      route.kind === 'github_repo' ||
+      route.kind === 'github_issue' ||
+      route.kind === 'github_pr' ||
+      route.kind === 'github_trending'
         ? 'github'
         : route.kind
     return makeFailedSourceResult({
