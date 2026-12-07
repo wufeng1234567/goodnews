@@ -17,6 +17,11 @@ import {
   parseGoogleNewsRssTitle
 } from '../src/services/search/channels.js'
 import { inferV2exNodesForQuery } from '../src/services/search/community-sources.js'
+import {
+  buildGithubScopedQueries,
+  parseGithubTrendingQueryIntent
+} from '../src/services/search/dev-channels.js'
+import { queryLocalBloggerPool, stripXHotBoilerplate } from '../src/services/search/x-local-pool.js'
 import { buildCompactCommunityQuery } from '../src/services/search/web-channels.js'
 import {
   buildHeuristicPlan,
@@ -949,5 +954,144 @@ describe('keyword cross-search (Phase 73)', () => {
       'Grok 套餐 优惠'
     )
     expect(inferV2exNodesForQuery('Grok 套餐 优惠')).toEqual(['programmer', 'deals'])
+
+    // 精确 owner/repo 附带排障关键词时必须保留核心词，不再丢词只扫全仓最新 Issue
+    const magpiePlan = buildRulePlan(
+      'yetone/magpie codex workbuddy 100001 OR tooLongUnsaid OR "prompt is too long"',
+      'all'
+    )
+    expect(magpiePlan.githubQuery).toContain('yetone/magpie')
+    expect(magpiePlan.githubQuery).toContain('100001')
+    expect(magpiePlan.githubQuery).toContain('tooLongUnsaid')
+
+    const codexLoginPlan = buildRulePlan('openai/codex login auth OAuth 403 error', 'overseas')
+    expect(codexLoginPlan.githubQuery).toContain('openai/codex')
+    expect(codexLoginPlan.githubQuery).toContain('403')
+
+    const approvalPlan = buildRulePlan(
+      'codex desktop full access approval_policy computer use 权限 批准',
+      'all'
+    )
+    expect(approvalPlan.githubQuery).toContain('approval_policy')
+
+    const scopedMagpie = buildGithubScopedQueries(
+      'yetone/magpie codex 切换 OR switch OR failover OR account',
+      '90d',
+      10
+    )
+    expect(scopedMagpie.ownerRepo).toBe('yetone/magpie')
+    expect(scopedMagpie.hasExtraKeywords).toBe(true)
+    expect(scopedMagpie.issueQuery).not.toContain('切换')
+    expect(scopedMagpie.issueQuery).not.toContain(' OR ')
+    expect(scopedMagpie.relaxedIssueQuery).toBe('repo:yetone/magpie codex')
+
+    // 长尾排障检索（codex add-phone 手机号）过滤掉仅泛提 codex 的 V2EX 帖
+    const codexPhoneKws = splitSearchKeywords('codex add-phone 手机号')
+    const genericCodexV2: KeywordSearchItem = {
+      id: 'v2-generic',
+      channel: 'zh_guides',
+      sourceName: 'V2EX · OpenAI',
+      region: 'domestic',
+      title: '下个月不会续订 Codex 了，写代码不如其他模型',
+      zhBrief: null,
+      summary: '分享一下最近用 Codex 写项目的主观感受',
+      url: 'https://www.v2ex.com/t/1262003',
+      author: 'u1',
+      publishedAt: '2026-12-06T00:00:00.000Z',
+      metrics: { comments: 58 },
+      isAdOrReseller: false,
+      tags: []
+    }
+    const exactCodexPhone: KeywordSearchItem = {
+      id: 'gh-phone',
+      channel: 'github',
+      sourceName: 'GitHub · openai/codex Issue',
+      region: 'overseas',
+      title: 'Windows Codex login redirects to add-phone and rejects phone',
+      zhBrief: null,
+      summary: 'After signing in redirected to auth.openai.com/add-phone',
+      url: 'https://github.com/openai/codex/issues/45647',
+      author: 'kmj0810',
+      publishedAt: '2026-12-06T00:00:00.000Z',
+      metrics: { comments: 1 },
+      isAdOrReseller: false,
+      tags: []
+    }
+    const filteredCodex = dedupeAndSort([genericCodexV2, exactCodexPhone], codexPhoneKws)
+    expect(filteredCodex.map((i) => i.id)).toEqual(['gh-phone'])
+  })
+
+  it('routes GitHub trending search intent cleanly and filters X trend boilerplate false positives', () => {
+    const planZh = buildRulePlan('github 热门项目 trending', 'all')
+    expect(planZh.githubQuery).toBe('github trending')
+
+    const planLang = buildRulePlan('github python 本周热门项目', 'all')
+    expect(planLang.githubQuery).toBe('github trending python weekly')
+
+    expect(parseGithubTrendingQueryIntent('github trending')).toEqual({
+      language: null,
+      since: 'daily'
+    })
+    expect(parseGithubTrendingQueryIntent('github trending rust weekly')).toEqual({
+      language: 'rust',
+      since: 'weekly'
+    })
+    expect(parseGithubTrendingQueryIntent('yetone/magpie trending')).toBeNull()
+    expect(parseGithubTrendingQueryIntent('github codex trending')).toBeNull()
+
+    expect(stripXHotBoilerplate('Only on X · Trending · 418K posts')).toBe('')
+    expect(stripXHotBoilerplate('Technology · Trending in US · 12.5K posts')).toBe('Technology')
+
+    const dir = mkdtempSync(join(tmpdir(), 'goodnews-x-trend-filter-'))
+    try {
+      const db = openDatabase(join(dir, 'test.db'))
+      runMigrations(db)
+      const nowIso = new Date().toISOString()
+      db.prepare(
+        `INSERT INTO global_hot_items (
+           id, source_id, platform, source_name, category, title, title_key, summary,
+           url, url_hash, content_hash, published_at, fetched_at, metrics_json, score,
+           score_breakdown_json, matched_tags_json, triage_status, triage_method
+         ) VALUES (?, ?, 'x', 'X Explore Trending', 'other', ?, ?, ?, ?, ?, ?, ?, ?, '{}', 60, '{}', '[]', 'kept', 'rule_only')`
+      ).run(
+        'x-trend-noise',
+        'src-x-trending',
+        '#WilliamEstConcertD1',
+        'williamestconcertd1',
+        'Only on X · Trending · 418K posts',
+        'https://x.com/search?q=%23WilliamEstConcertD1&src=trend_click',
+        'hash-noise',
+        'chash-noise',
+        nowIso,
+        nowIso
+      )
+      db.prepare(
+        `INSERT INTO global_hot_items (
+           id, source_id, platform, source_name, category, title, title_key, summary,
+           url, url_hash, content_hash, published_at, fetched_at, metrics_json, score,
+           score_breakdown_json, matched_tags_json, triage_status, triage_method
+         ) VALUES (?, ?, 'x', 'X AI 大模型高赞', 'ai', ?, ?, ?, ?, ?, ?, ?, ?, '{}', 80, '{}', '[]', 'kept', 'rule_only')`
+      ).run(
+        'x-github-real',
+        'src-x-ai',
+        'Top GitHub Trending AI repos this week: Strata and OpenUI',
+        'topgithubtrendingairepos',
+        'Strata and OpenUI jumped to top of GitHub Trending today',
+        'https://x.com/ai_builder/status/2129999999999999999',
+        'hash-real',
+        'chash-real',
+        nowIso,
+        nowIso
+      )
+
+      const kws = splitSearchKeywords('github 热门项目 trending')
+      const hits = queryLocalBloggerPool(db, '7d', kws)
+      expect(hits.map((h) => h.url)).toEqual([
+        'https://x.com/ai_builder/status/2129999999999999999'
+      ])
+      db.close()
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 })

@@ -83,7 +83,7 @@ describe('parseFeed (fast-xml-parser)', () => {
 })
 
 describe('global-feeds', () => {
-  it('contains all 17 expected seed sources with proper X filters and Telegram seed', () => {
+  it('contains all 18 expected seed sources with proper X filters, Telegram, and GitHub Trending seeds', () => {
     const ids = GLOBAL_SEED_SOURCES.map((s) => s.id)
     expect(ids).toEqual([
       'src-x-news',
@@ -102,15 +102,19 @@ describe('global-feeds', () => {
       'src-openai-blog',
       'src-v2ex-hot',
       'src-nodeseek-rss',
-      'src-tg-durov'
+      'src-tg-durov',
+      'src-github-trending'
     ])
     const xAi = GLOBAL_SEED_SOURCES.find((s) => s.id === 'src-x-ai')
     const xPol = GLOBAL_SEED_SOURCES.find((s) => s.id === 'src-x-politics')
     const tgSeed = GLOBAL_SEED_SOURCES.find((s) => s.id === 'src-tg-durov')
+    const ghSeed = GLOBAL_SEED_SOURCES.find((s) => s.id === 'src-github-trending')
     expect(xAi?.url).toContain('-filter%3Areplies')
     expect(xPol?.url).toContain('-filter%3Areplies')
     expect(tgSeed?.platform).toBe('telegram')
     expect(tgSeed?.enabled).toBe(true)
+    expect(ghSeed?.platform).toBe('github')
+    expect(ghSeed?.url).toBe('https://github.com/trending?since=daily')
     expect(GLOBAL_SEED_SOURCES.filter((s) => s.requiresXAuth)).toHaveLength(4)
   })
 

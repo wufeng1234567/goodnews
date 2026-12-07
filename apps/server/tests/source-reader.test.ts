@@ -35,7 +35,12 @@ import {
   parseV2exTopicDetailPayload,
   selectFollowableLinks
 } from '../src/services/intel/source-reader.js'
-import { extractCompactReadmeExcerpt } from '../src/services/intel/source-reader-github.js'
+import {
+  extractCompactReadmeExcerpt,
+  mergeHeadAndTailComments,
+  parseGitHubIssueHtmlFallback,
+  parseGitHubTrendingHtml
+} from '../src/services/intel/source-reader-github.js'
 import { parseFxEmbedTweetDetail } from '../src/services/x-public/fxembed.js'
 import {
   parseTelegramChannelHtml,
@@ -572,10 +577,12 @@ describe('Phase 104: high-signal community parsers & universal source reader', (
     expect(excerpt).not.toContain('<div')
 
     const exact = buildGithubScopedQueries('LiWithDream/agy-studio', 'all', 10)
-    expect(exact).toEqual({
+    expect(exact).toMatchObject({
       repoQuery: 'repo:LiWithDream/agy-studio',
       issueQuery: 'repo:LiWithDream/agy-studio',
-      isExactRepo: true
+      isExactRepo: true,
+      ownerRepo: 'LiWithDream/agy-studio',
+      hasExtraKeywords: false
     })
 
     const exactWithExtra = buildGithubScopedQueries('LiWithDream/agy-studio Windows', 'all', 10)
@@ -1237,5 +1244,160 @@ describe('Phase 104: high-signal community parsers & universal source reader', (
       ')]}\'\n\n[["wrb.fr","Fbv4je","[\\"garturlres\\",\\"http://127.0.0.1:18610/api/v1/health\\",1]",null,null,null,"generic"]]'
     )
     expect(decodedSsrf).toBeNull()
+  })
+
+  it('splices head+tail comments on >30-comment GitHub issues and parses clean HTML fallback without nav chrome', () => {
+    // 1. 高楼层 Issue (>30 评论)：保留首 15 楼 + 末 15 楼，不丢失末尾维护者结论
+    const mkComment = (n: number) => ({
+      author: `user_${n}`,
+      text: `Comment #${n}`,
+      publishedAt: '2026-12-06T00:00:00.000Z',
+      url: `https://github.com/zhishile/codex-auth-helper/issues/6#issuecomment-${n}`
+    })
+    const head30 = Array.from({ length: 30 }, (_, i) => mkComment(i + 1))
+    const tail21 = Array.from({ length: 21 }, (_, i) => mkComment(i + 31))
+    const merged = mergeHeadAndTailComments(head30, tail21, 30)
+    expect(merged).toHaveLength(30)
+    expect(merged[0]?.text).toBe('Comment #1')
+    expect(merged[14]?.text).toBe('Comment #15')
+    expect(merged[15]?.text).toBe('Comment #37')
+    expect(merged[29]?.text).toBe('Comment #51')
+
+    // 2. GitHub React embeddedData HTML 降级解析（结构化作者、评论与 fallbackReason）
+    const embeddedPayload = JSON.stringify({
+      payload: {
+        preloadedQueries: [
+          {
+            result: {
+              data: {
+                repository: {
+                  issue: {
+                    number: 3337,
+                    state: 'OPEN',
+                    title: 'WorkBuddy 100001 prompt is too long does not failover',
+                    body: 'Detailed reproduction log on Magpie routing.',
+                    author: { login: 'reporter1' },
+                    updatedAt: '2026-12-06T12:00:00Z',
+                    comments: {
+                      nodes: [
+                        {
+                          author: { login: 'maintainer_gg' },
+                          body: 'Root cause: fail=other is not retried across accounts.',
+                          createdAt: '2026-12-06T13:00:00Z',
+                          url: 'https://github.com/yetone/magpie/issues/3337#issuecomment-1'
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        ]
+      }
+    })
+    const embeddedHtml = `<html><body><header>Repository navigation Issues 5k+</header><script type="application/json" data-target="react-app.embeddedData">${embeddedPayload}</script></body></html>`
+    const parsedEmbedded = parseGitHubIssueHtmlFallback(embeddedHtml, {
+      owner: 'yetone',
+      repo: 'magpie',
+      issueNumber: '3337',
+      url: 'https://github.com/yetone/magpie/issues/3337',
+      fallbackReason: 'api_403_ratelimit'
+    })
+    expect(parsedEmbedded).toMatchObject({
+      ok: true,
+      kind: 'github',
+      author: 'reporter1',
+      fetchStrategy: 'github_html_fallback',
+      fallbackReason: 'api_403_ratelimit'
+    })
+    expect(parsedEmbedded?.content).not.toContain('Repository navigation')
+    expect(parsedEmbedded?.comments[0]?.text).toContain('fail=other')
+
+    // 3. 经典 GitHub HTML 降级：剔除导航栏/侧边栏并保留 >3500 字符正文（不再 3500 硬截断）
+    const longBody = 'A'.repeat(4200) + ' MAINTAINER_FINAL_CONCLUSION'
+    const classicHtml = `<html><body>
+      <header>yetone / magpie Repository navigation Code Issues 5k+ Copy link</header>
+      <aside class="Layout-sidebar">Assignees Labels Metadata</aside>
+      <h1 class="js-issue-title">Long issue fallback test</h1>
+      <div class="timeline-comment"><a class="author">op_dev</a><relative-time datetime="2026-12-06T10:00:00Z"></relative-time><div class="comment-body">${longBody}</div></div>
+    </body></html>`
+    const parsedClassic = parseGitHubIssueHtmlFallback(classicHtml, {
+      owner: 'yetone',
+      repo: 'magpie',
+      issueNumber: '3337',
+      url: 'https://github.com/yetone/magpie/issues/3337',
+      fallbackReason: 'api_timeout_12s'
+    })
+    expect(parsedClassic?.ok).toBe(true)
+    expect(parsedClassic?.author).toBe('op_dev')
+    expect(parsedClassic?.content).toContain('MAINTAINER_FINAL_CONCLUSION')
+    expect(parsedClassic?.content).not.toContain('Repository navigation')
+    expect(parsedClassic?.content).not.toContain('Assignees Labels')
+    expect(parsedClassic?.fetchStrategy).toBe('github_html_fallback')
+    expect(parsedClassic?.fallbackReason).toBe('api_timeout_12s')
+  })
+
+  it('parses full github.com/trending HTML list, routes trending URLs, and seeds src-github-trending', () => {
+    expect(GLOBAL_SEED_SOURCES.some((s) => s.id === 'src-github-trending')).toBe(true)
+
+    expect(detectSourceRoute('https://github.com/trending')).toEqual({
+      kind: 'github_trending',
+      since: 'daily'
+    })
+    expect(detectSourceRoute('https://github.com/trending/python?since=weekly')).toEqual({
+      kind: 'github_trending',
+      language: 'python',
+      since: 'weekly'
+    })
+    expect(detectSourceRoute('https://github.com/trending/developers')).toEqual({
+      kind: 'webpage',
+      host: 'github.com'
+    })
+
+    const sampleHtml = `
+      <main>
+        <article class="Box-row">
+          <h2 class="h3 lh-condensed"><a href="/Niko1221/Strata">Niko1221 / Strata</a></h2>
+          <p class="col-9 color-fg-muted">Big AI models on any consumer hardware</p>
+          <div class="f6">
+            <span itemprop="programmingLanguage">C++</span>
+            <a href="/Niko1221/Strata/stargazers">55,033</a>
+            <a href="/Niko1221/Strata/forks">6,352</a>
+            <span class="float-sm-right">1,170 stars today</span>
+          </div>
+        </article>
+        <article class="Box-row">
+          <h2 class="h3 lh-condensed"><a href="/andrewyng/openworker">andrewyng / openworker</a></h2>
+          <div class="f6">
+            <span itemprop="programmingLanguage">Python</span>
+            <a href="/andrewyng/openworker/stargazers">21,660</a>
+            <a href="/andrewyng/openworker/forks">3,189</a>
+            <span class="float-sm-right">427 stars today</span>
+          </div>
+        </article>
+      </main>`
+
+    const repos = parseGitHubTrendingHtml(sampleHtml, 'daily')
+    expect(repos).toHaveLength(2)
+    expect(repos[0]).toMatchObject({
+      rank: 1,
+      fullName: 'Niko1221/Strata',
+      owner: 'Niko1221',
+      repo: 'Strata',
+      language: 'C++',
+      stars: 55033,
+      forks: 6352,
+      periodStars: 1170,
+      periodLabel: 'today'
+    })
+    expect(repos[1]).toMatchObject({
+      rank: 2,
+      fullName: 'andrewyng/openworker',
+      description: '',
+      language: 'Python',
+      stars: 21660,
+      periodStars: 427
+    })
   })
 })
