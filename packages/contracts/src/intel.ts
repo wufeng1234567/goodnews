@@ -1,4 +1,9 @@
 import { z } from 'zod'
+import {
+  commentSortModeSchema,
+  type CommentHotVoiceSummary,
+  type CommentThreadDebateItem
+} from './social-collect.js'
 
 export const intelFeedbackStatusSchema = z.enum(['open', 'applied', 'dismissed'])
 export type IntelFeedbackStatus = z.infer<typeof intelFeedbackStatusSchema>
@@ -483,6 +488,8 @@ export type CommentInsightSnippet = {
   stance: CommentInsightStance
   dimensions: string[]
   isReply?: boolean
+  parentId?: string | null
+  parentQuote?: string | null
 }
 
 export type CommentInsightDimensionSummary = {
@@ -519,7 +526,11 @@ export const commentInsightsInputSchema = z
     productName: z.string().trim().max(120).optional(),
     category: z.enum(['auto', 'daily_care', 'general']).optional(),
     maxComments: z.coerce.number().int().min(10).max(2000).optional(),
-    includeReplies: z.boolean().optional()
+    includeReplies: z.boolean().optional(),
+    sortMode: commentSortModeSchema.optional(),
+    maxParentPages: z.coerce.number().int().min(1).max(25).optional(),
+    maxReplyRoots: z.coerce.number().int().min(0).max(30).optional(),
+    maxReplyPagesPerRoot: z.coerce.number().int().min(1).max(5).optional()
   })
   .refine((v) => Boolean(v.contentId || v.url || v.rawText), {
     message: '请至少提供 contentId、url 或 rawText 之一'
@@ -557,6 +568,10 @@ export type CommentInsightsResult = {
   warnings: string[]
   markdownBrief: string
   generatedAt: string
+  hotVoice?: CommentHotVoiceSummary
+  topParentHot?: CommentInsightSnippet[]
+  topReplyHot?: CommentInsightSnippet[]
+  threadDebates?: CommentThreadDebateItem[]
 }
 
 export const xhsCollectModeSchema = z.enum(['safe_note_only', 'guarded_comments'])

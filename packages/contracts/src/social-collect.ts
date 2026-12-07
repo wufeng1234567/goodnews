@@ -1,0 +1,133 @@
+import { z } from 'zod'
+
+export const commentSortModeSchema = z.enum(['hot', 'latest'])
+export type CommentSortMode = z.infer<typeof commentSortModeSchema>
+
+export const commentFetchBudgetSchema = z.object({
+  sortMode: commentSortModeSchema.optional(),
+  maxParentPages: z.coerce.number().int().min(1).max(25).optional(),
+  maxReplyRoots: z.coerce.number().int().min(0).max(30).optional(),
+  maxReplyPagesPerRoot: z.coerce.number().int().min(1).max(5).optional(),
+  maxTotalRequests: z.coerce.number().int().min(1).max(80).optional()
+})
+export type CommentFetchBudget = z.infer<typeof commentFetchBudgetSchema>
+
+export type CommentFetchStats = {
+  sortMode: CommentSortMode
+  parentPagesFetched: number
+  maxParentPages: number
+  replyRootsExpanded: number
+  maxReplyRoots: number
+  replyRequestsFetched: number
+  totalRequestsUsed: number
+  requestBudget: number
+  parentCommentsCount: number
+  replyCommentsCount: number
+}
+
+export type CollectContentKind =
+  | 'multi_review'
+  | 'pitfall_debunk'
+  | 'single_seed'
+  | 'official_or_promo'
+  | 'general'
+
+export type CollectWorthinessTier = 'recommended' | 'worth_trying' | 'low_value'
+
+export type CollectCandidateAdvisory = {
+  score: number
+  tier: CollectWorthinessTier
+  contentKind: CollectContentKind
+  contentKindLabel: string
+  poolLabel: string
+  commercialSuspect: boolean
+  reason: string
+  suggestedBudget: {
+    sortMode: CommentSortMode
+    maxParentPages: number
+    includeReplies: boolean
+    maxReplyRoots: number
+    maxReplyPagesPerRoot: number
+    estimatedRequests: number
+  }
+}
+
+export type SocialVideoCandidate = {
+  platform: 'bilibili' | 'douyin' | 'xiaohongshu'
+  contentId: string
+  bvid?: string
+  aid?: number
+  url: string
+  title: string
+  description: string
+  author: string | null
+  authorMid?: string | null
+  pic: string | null
+  duration: string | null
+  publishedAt: string | null
+  playCount: number
+  commentCount: number
+  danmakuCount: number
+  favoriteCount: number
+  discussionRatePct: number
+  advisory: CollectCandidateAdvisory
+}
+
+export const discoverSocialVideosOrderSchema = z.enum([
+  'smart',
+  'comments',
+  'pubdate',
+  'click',
+  'totalrank'
+])
+export type DiscoverSocialVideosOrder = z.infer<typeof discoverSocialVideosOrderSchema>
+
+export const discoverSocialVideosInputSchema = z.object({
+  query: z.string().trim().min(1).max(120),
+  order: discoverSocialVideosOrderSchema.optional(),
+  limit: z.coerce.number().int().min(1).max(25).optional()
+})
+export type DiscoverSocialVideosInput = z.infer<typeof discoverSocialVideosInputSchema>
+
+export type DiscoverSocialVideosResult = {
+  ok: boolean
+  query: string
+  order: DiscoverSocialVideosOrder
+  totalMatched: number
+  recommendedCount: number
+  items: SocialVideoCandidate[]
+  fetchStrategy: 'wbi_guest' | 'wbi_cookie'
+  warnings: string[]
+  error?: string
+}
+
+export type CommentThreadDebateKind = 'debunk' | 'answered_qa' | 'echo_pain'
+
+export type CommentThreadDebateItem = {
+  kind: CommentThreadDebateKind
+  kindLabel: string
+  rootId: string
+  rootText: string
+  rootLikeCount: number
+  rootReplyCount: number
+  rootStance: 'praise' | 'complaint' | 'question' | 'neutral'
+  topReplies: Array<{
+    id: string
+    text: string
+    likeCount: number
+    stance: 'praise' | 'complaint' | 'question' | 'neutral'
+  }>
+  takeaway: string
+}
+
+export type CommentHotVoiceSummary = {
+  totalLikes: number
+  likeWeightedPraisePct: number
+  likeWeightedComplaintPct: number
+  countPraisePct: number
+  countComplaintPct: number
+  sentimentInverted: boolean
+  inversionNote: string | null
+  parentEffectiveCount: number
+  replyEffectiveCount: number
+}

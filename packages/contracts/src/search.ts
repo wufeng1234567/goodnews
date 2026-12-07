@@ -1,3 +1,5 @@
+import type { CollectCandidateAdvisory } from './social-collect.js'
+
 export type KeywordSearchScope = 'all' | 'overseas' | 'domestic'
 
 export type KeywordSearchTimeRange = '24h' | '7d' | '30d' | '90d' | 'all'
@@ -6,6 +8,7 @@ export type KeywordSearchChannel =
   | 'x'
   | 'reddit'
   | 'web'
+  | 'bilibili'
   | 'domestic_news'
   | 'zh_guides'
   | 'github'
@@ -38,6 +41,9 @@ export type KeywordSearchMetrics = {
   stars?: number
   points?: number
   comments?: number
+  views?: number
+  favorites?: number
+  danmaku?: number
 }
 
 export type KeywordSearchItemReputation = {
@@ -64,6 +70,7 @@ export type KeywordSearchItem = {
   tags: string[]
   reputation?: KeywordSearchItemReputation
   qualityHints?: string[]
+  collectAdvisory?: CollectCandidateAdvisory
 }
 
 export type KeywordSearchMethodSource = {
