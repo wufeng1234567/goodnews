@@ -1,0 +1,720 @@
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { Client } from '@modelcontextprotocol/sdk/client/index.js'
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { GoodNewsHttpClient, isAutoStartableLoopbackUrl, type GoodNewsClient } from '../src/client.js'
+import { compactBloggerPosts, formatLocalTime, formatRelativeAge } from '../src/formatters.js'
+import { validateSafeImageDir } from '../src/media-download.js'
+import { createGoodNewsMcpServer } from '../src/server.js'
+
+const cleanups: Array<() => Promise<void>> = []
+
+afterEach(async () => {
+  while (cleanups.length > 0) {
+    const fn = cleanups.pop()!
+    await fn()
+  }
+})
+
+async function connectTestPair(clientMock: GoodNewsClient) {
+  const server = createGoodNewsMcpServer(clientMock)
+  const client = new Client({ name: 'test-host', version: '0.1.0' })
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
+  await Promise.all([server.connect(serverTransport), client.connect(clientTransport)])
+  cleanups.push(async () => {
+    await client.close().catch(() => undefined)
+    await server.close().catch(() => undefined)
+  })
+  return { client, server }
+}
+
+describe('@goodnews/mcp server protocol integration (Phase 92)', () => {
+  it('lists all 12 intel tools and 5 methodology prompts', async () => {
+    const mockClient: GoodNewsClient = {
+      requestJson: vi.fn(async () => ({})),
+      streamCapture: vi.fn(async () => ({ batches: [], usedAccounts: [], warnings: [], totalItems: 0 }))
+    }
+    const { client } = await connectTestPair(mockClient)
+
+    const tools = await client.listTools()
+    expect(tools.tools.map((t) => t.name).sort()).toEqual([
+      'goodnews_diagnostics',
+      'goodnews_hot_feeds',
+      'goodnews_inspect_topic',
+      'goodnews_list_feedback',
+      'goodnews_log_feedback',
+      'goodnews_manage_sources',
+      'goodnews_memory_search',
+      'goodnews_read_source',
+      'goodnews_read_x_tweet',
+      'goodnews_search',
+      'goodnews_x_posts',
+      'goodnews_x_refresh'
+    ])
+
+    const prompts = await client.listPrompts()
+    expect(prompts.prompts.map((p) => p.name).sort()).toEqual([
+      'analyze_deals_and_risks',
+      'daily_intel_briefing',
+      'fact_check_claim',
+      'product_reputation_audit',
+      'self_iterate_goodnews'
+    ])
+
+    const dealPrompt = await client.getPrompt({
+      name: 'analyze_deals_and_risks',
+      arguments: { topic: 'Gemini Student Plan' }
+    })
+    expect(dealPrompt.messages[0]?.content.type).toBe('text')
+    if (dealPrompt.messages[0]?.content.type === 'text') {
+      expect(dealPrompt.messages[0].content.text).toContain('goodnews_read_x_tweet')
+      expect(dealPrompt.messages[0].content.text).toContain('goodnews_log_feedback')
+    }
+  })
+
+  it('dispatches search with useLlm=false, filters ads by default, and executes self-iteration tools', async () => {
+    const calls: Array<{ method: string; path: string; body?: unknown }> = []
+    const mockClient: GoodNewsClient = {
+      requestJson: vi.fn(async <T>(method: string, path: string, body?: unknown): Promise<T> => {
+        calls.push({ method, path, body })
+        if (path === '/search') {
+          return {
+            id: 'sr-1',
+            query: 'Gemini student free',
+            scope: 'overseas',
+            timeRange: '24h',
+            channels: ['x', 'web'],
+            xSort: 'top',
+            intent: 'deals',
+            plan: {
+              intent: 'deals',
+              keywords: ['Gemini', 'student'],
+              xZhQuery: 'Gemini',
+              xEnQuery: 'Gemini',
+              domesticNewsQuery: null,
+              zhGuideQuery: null,
+              githubQuery: null,
+              hnQuery: null
+            },
+            summary: '',
+            methods: [],
+            items: [
+              {
+                id: 'x-1',
+                channel: 'x',
+                sourceName: 'X · 关注博主库',
+                region: 'overseas',
+                title: 'Free 0-dollar Pro guide',
+                zhBrief: null,
+                summary: 'Official student eligibility steps',
+                url: 'https://x.com/dotey/status/1001',
+                author: 'dotey',
+                publishedAt: '2026-12-05T10:00:00Z',
+                metrics: { likes: 120 },
+                isAdOrReseller: false,
+                tags: ['Gemini']
+              },
+              {
+                id: 'x-2',
+                channel: 'x',
+                sourceName: 'X · 网页补搜',
+                region: 'overseas',
+                title: 'Paid reseller ad',
+                zhBrief: null,
+                summary: 'Paid service DM to buy',
+                url: 'https://x.com/ad/status/1002',
+                author: 'adbot',
+                publishedAt: '2026-12-05T09:00:00Z',
+                metrics: {},
+                isAdOrReseller: true,
+                tags: []
+              }
+            ],
+            channelStats: [{ channel: 'x', label: 'X 推文', status: 'ok', count: 2, message: null }],
+            warnings: [],
+            xPoolLastRefreshedAt: '2026-12-05T00:00:00Z',
+            createdAt: '2026-12-05T10:00:00Z'
+          } as T
+        }
+        if (path === '/intel/read-x-tweet') {
+          return {
+            ok: true,
+            url: 'https://x.com/dotey/status/1001',
+            author: 'dotey',
+            title: '@dotey: Full tweet',
+            publishedAt: '2026-12-05T10:00:00Z',
+            metrics: { likes: 120, retweets: 15 },
+            content: 'Full text and top comments',
+            links: []
+          } as T
+        }
+        if (path === '/intel/read-source') {
+          return {
+            ok: true,
+            kind: 'hackernews',
+            platform: 'Hacker News',
+            source: 'Hacker News',
+            url: 'https://news.ycombinator.com/item?id=42000000',
+            author: 'pg',
+            title: 'Show HN: Fast local reader',
+            publishedAt: '2026-12-05T12:00:00Z',
+            metrics: { points: 320, comments: 42 },
+            content: 'First-hand post body',
+            comments: Array.from({ length: 26 }, (_, idx) => ({
+              author: `dev${idx + 1}`,
+              text: idx === 24 ? 'Floor 25 exact workaround' : `Comment ${idx + 1}`,
+              publishedAt: '2026-12-05T13:15:00Z'
+            })),
+            links: [{ text: 'Original', url: 'https://example.org/post' }]
+          } as T
+        }
+        if (path === '/intel/read-sources') {
+          return {
+            items: [
+              {
+                ok: true,
+                kind: 'github',
+                platform: 'GitHub',
+                source: 'GitHub · openai/codex PR #13',
+                url: 'https://github.com/openai/codex/pull/13',
+                author: 'maintainer',
+                title: 'Fix OAuth region 403 redirect',
+                publishedAt: '2026-12-06T04:00:00Z',
+                metrics: { comments: 3 },
+                content: 'Merged PR description',
+                comments: [
+                  {
+                    author: 'reviewer',
+                    text: 'Verified fix on Windows',
+                    publishedAt: '2026-12-06T04:30:00Z',
+                    tag: 'pr_comment'
+                  }
+                ],
+                links: []
+              },
+              {
+                ok: true,
+                kind: 'v2ex',
+                platform: 'V2EX',
+                source: 'V2EX · Google',
+                url: 'https://www.v2ex.com/t/1199887',
+                author: 'geek_cn',
+                title: 'Antigravity 403 扫码解决记录',
+                publishedAt: '2026-12-06T05:00:00Z',
+                metrics: { comments: 12 },
+                content: 'V2EX thread body',
+                comments: [],
+                links: []
+              }
+            ]
+          } as T
+        }
+        if (path.startsWith('/intel/memory?')) {
+          return {
+            items: [
+              {
+                id: 'mem-1',
+                url: 'https://github.com/openai/codex/pull/13',
+                platform: 'GitHub',
+                source: 'GitHub · openai/codex PR #13',
+                author: 'maintainer',
+                title: 'Fix OAuth region 403 redirect',
+                summary: 'Merged PR fixing 403',
+                contentSnippet: 'Clear cached region token and re-login',
+                publishedAt: '2026-12-06T04:00:00Z',
+                updatedAt: '2026-12-06T06:00:00Z',
+                hitCount: 2
+              }
+            ]
+          } as T
+        }
+        if (path === '/intel/diagnostics') {
+          return {
+            generatedAt: '2026-12-05T10:00:00Z',
+            xBloggers: {
+              total: 16,
+              enabled: 16,
+              fetched: 16,
+              staleOver24h: 0,
+              failedCount: 0,
+              failedHandles: [],
+              totalStoredPosts: 228
+            },
+            xSearchConfig: {
+              mode: 'zero_login',
+              indexProvider: 'none',
+              hasIndexApiKey: false,
+              allowLocalCookieFallback: false
+            },
+            xAccountsSummary: { total: 0, ready: 0, suspended: 0, expired: 0, cooldown: 0 },
+            recentSearches: [],
+            feedbackSummary: { openCount: 1, appliedCount: 0, recentOpen: [] },
+            counts: { bookmarks: 2, globalHot: 12, sources: 5 }
+          } as T
+        }
+        if (path === '/intel/feedback' && method === 'POST') {
+          return {
+            id: 'fb-1',
+            ...(body as object),
+            status: 'open',
+            createdAt: '2026-12-05T10:00:00Z',
+            updatedAt: '2026-12-05T10:00:00Z'
+          } as T
+        }
+        if (path.startsWith('/intel/feedback/') && method === 'PATCH') {
+          return { id: 'fb-1', status: 'applied', appliedActions: ['done'] } as T
+        }
+        return { items: [] } as T
+      }),
+      streamCapture: vi.fn(async () => ({
+        batches: [{ label: '@OpenAI', status: 'ok', count: 16 }],
+        usedAccounts: ['FxEmbed(免登录)'],
+        warnings: [],
+        totalItems: 16
+      }))
+    }
+    const { client } = await connectTestPair(mockClient)
+
+    const searchRes = await client.callTool({
+      name: 'goodnews_search',
+      arguments: { query: 'Gemini student free', scope: 'overseas', timeRange: '24h' }
+    })
+    expect(searchRes.isError).toBeFalsy()
+    expect(calls[0]).toMatchObject({
+      method: 'POST',
+      path: '/search',
+      body: { query: 'Gemini student free', scope: 'overseas', timeRange: '24h', useLlm: false }
+    })
+    const parsedSearch = JSON.parse(
+      (searchRes.content[0] as { type: 'text'; text: string }).text
+    ) as {
+      totalReturned: number
+      hiddenAdsCount: number
+      xPoolRefreshedTime?: string
+      xPoolStaleHint?: string
+      items: Array<{ author: string }>
+    }
+    expect(parsedSearch.totalReturned).toBe(1)
+    expect(parsedSearch.hiddenAdsCount).toBe(1)
+    expect(parsedSearch.xPoolRefreshedTime).toBe('2026-12-05 08:00')
+    expect(parsedSearch.xPoolStaleHint).toContain('goodnews_x_refresh')
+    expect(parsedSearch.items[0]?.author).toBe('@dotey')
+
+    const readRes = await client.callTool({
+      name: 'goodnews_read_x_tweet',
+      arguments: { url: 'https://x.com/dotey/status/1001' }
+    })
+    expect(readRes.isError).toBeFalsy()
+    expect(JSON.parse((readRes.content[0] as { type: 'text'; text: string }).text).ok).toBe(true)
+
+    const readSourceRes = await client.callTool({
+      name: 'goodnews_read_source',
+      arguments: { url: 'https://news.ycombinator.com/item?id=42000000' }
+    })
+    expect(readSourceRes.isError).toBeFalsy()
+    const parsedSource = JSON.parse(
+      (readSourceRes.content[0] as { type: 'text'; text: string }).text
+    ) as {
+      ok: boolean
+      kind: string
+      publishedDate: string
+      sourceCitation: string
+      comments: Array<{ publishedDate: string }>
+    }
+    expect(parsedSource.ok).toBe(true)
+    expect(parsedSource.kind).toBe('hackernews')
+    expect(parsedSource.publishedDate).toBe('2026-12-05')
+    expect(parsedSource.sourceCitation).toContain('GoodNews · Hacker News')
+    expect(parsedSource.comments).toHaveLength(26)
+    expect(parsedSource.comments[0]?.publishedDate).toBe('2026-12-05')
+
+    const batchReadRes = await client.callTool({
+      name: 'goodnews_read_source',
+      arguments: {
+        urls: [
+          'https://github.com/openai/codex/pull/13',
+          'https://www.v2ex.com/t/1199887'
+        ]
+      }
+    })
+    expect(batchReadRes.isError).toBeFalsy()
+    const parsedBatch = JSON.parse(
+      (batchReadRes.content[0] as { type: 'text'; text: string }).text
+    ) as {
+      totalRequested: number
+      okCount: number
+      items: Array<{ publishedDate: string; sourceCitation: string; comments: Array<{ tag?: string }> }>
+    }
+    expect(parsedBatch.totalRequested).toBe(2)
+    expect(parsedBatch.okCount).toBe(2)
+    expect(parsedBatch.items[0]?.publishedDate).toBe('2026-12-06')
+    expect(parsedBatch.items[0]?.sourceCitation).toContain('GitHub · openai/codex PR #13')
+    expect(parsedBatch.items[0]?.comments[0]?.tag).toBe('pr_comment')
+
+    const missingUrlRes = await client.callTool({
+      name: 'goodnews_read_source',
+      arguments: {}
+    })
+    expect(missingUrlRes.isError).toBe(true)
+
+    const memRes = await client.callTool({
+      name: 'goodnews_memory_search',
+      arguments: { q: 'OAuth 403', platform: 'GitHub', limit: 5 }
+    })
+    expect(memRes.isError).toBeFalsy()
+    const parsedMem = JSON.parse(
+      (memRes.content[0] as { type: 'text'; text: string }).text
+    ) as {
+      totalReturned: number
+      items: Array<{ publishedDate: string; sourceCitation: string; hitCount: number }>
+    }
+    expect(parsedMem.totalReturned).toBe(1)
+    expect(parsedMem.items[0]?.publishedDate).toBe('2026-12-06')
+    expect(parsedMem.items[0]?.sourceCitation).toContain('GitHub · openai/codex PR #13')
+    expect(parsedMem.items[0]?.hitCount).toBe(2)
+
+    const diagRes = await client.callTool({ name: 'goodnews_diagnostics', arguments: {} })
+    expect(diagRes.isError).toBeFalsy()
+    expect(
+      JSON.parse((diagRes.content[0] as { type: 'text'; text: string }).text).xBloggers
+        .totalStoredPosts
+    ).toBe(228)
+
+    const logRes = await client.callTool({
+      name: 'goodnews_log_feedback',
+      arguments: {
+        query: 'Gemini student free',
+        hostAgent: 'deepseek-harness',
+        qualityScore: 4,
+        gaps: ['None major'],
+        suggestions: ['Keep refreshing']
+      }
+    })
+    expect(logRes.isError).toBeFalsy()
+
+    const patchRes = await client.callTool({
+      name: 'goodnews_list_feedback',
+      arguments: { action: 'update', id: 'fb-1', status: 'applied', appliedActions: ['done'] }
+    })
+    expect(patchRes.isError).toBeFalsy()
+    expect(JSON.parse((patchRes.content[0] as { type: 'text'; text: string }).text).status).toBe(
+      'applied'
+    )
+  })
+
+  it('returns MCP isError=true without crashing when GoodNews backend fails', async () => {
+    const failingClient: GoodNewsClient = {
+      requestJson: vi.fn(async () => {
+        throw new Error('后端未启动')
+      }),
+      streamCapture: vi.fn(async () => {
+        throw new Error('stream error')
+      })
+    }
+    const { client } = await connectTestPair(failingClient)
+
+    const res = await client.callTool({
+      name: 'goodnews_diagnostics',
+      arguments: {}
+    })
+    expect(res.isError).toBe(true)
+    expect((res.content[0] as { type: 'text'; text: string }).text).toContain('后端未启动')
+  })
+
+  it('interleaves x_posts by author, includes metricsUpdatedAt, and avoids mid-URL clipping', () => {
+    const basePost = {
+      id: 'p',
+      mode: 'tracked' as const,
+      bloggerHandle: 'alpha',
+      bloggerName: 'Alpha',
+      postType: 'original' as const,
+      title: 'Title',
+      zhBrief: null,
+      publishedAt: '2026-12-05T00:00:00.000Z',
+      fetchedAt: '2026-12-05T12:00:00.000Z',
+      metrics: { likes: 10, retweets: 2, replies: 1 },
+      quotedText: null,
+      lang: 'en',
+      url: 'https://x.com/alpha/status/1'
+    }
+    const posts = [
+      { ...basePost, id: '1', summary: 'A1' },
+      { ...basePost, id: '2', summary: 'A2' },
+      { ...basePost, id: '3', summary: 'A3' },
+      {
+        ...basePost,
+        id: '4',
+        bloggerHandle: 'beta',
+        bloggerName: 'Beta',
+        summary: `${'x'.repeat(188)} https://t.co/abcdef123456`
+      }
+    ]
+    const out = compactBloggerPosts(posts, 4)
+    expect(out.map((o) => o.handle)).toEqual(['@alpha', '@beta', '@alpha', '@alpha'])
+    expect(out[0]).toMatchObject({
+      platform: 'X (Twitter)',
+      source: 'X · 关注博主库',
+      publishedDate: '2026-12-05',
+      publishedTime: '2026-12-05 08:00',
+      sourceCitation: '[GoodNews · X · 关注博主库 | @alpha | 2026-12-05 08:00]',
+      metricsUpdatedAt: '2026-12-05T12:00:00.000Z',
+      metricsUpdatedTime: '2026-12-05 20:00',
+      replies: 1
+    })
+    expect(out[1]?.summary).not.toContain('https://t.co/a')
+    expect(formatLocalTime('2026-12-06T01:11:51.000Z')).toBe('2026-12-06 09:11')
+    expect(formatLocalTime('2026-11-21')).toBe('2026-11-21')
+    expect(formatRelativeAge('2026-12-06T01:11:51.000Z', Date.parse('2026-12-06T03:11:51.000Z'))).toBe(
+      '2小时前'
+    )
+    expect(formatRelativeAge(null)).toBe('日期未标明')
+  })
+
+  it('recognizes loopback GOODNEWS_API_URL for auto-start and recovers transparently on ECONNREFUSED', async () => {
+    expect(isAutoStartableLoopbackUrl(undefined)).toBe(true)
+    expect(isAutoStartableLoopbackUrl('')).toBe(true)
+    expect(isAutoStartableLoopbackUrl('http://127.0.0.1:18610')).toBe(true)
+    expect(isAutoStartableLoopbackUrl('http://localhost:18610/api/v1/')).toBe(true)
+    expect(isAutoStartableLoopbackUrl('http://127.0.0.1:18600')).toBe(true)
+    expect(isAutoStartableLoopbackUrl('http://localhost:18600')).toBe(true)
+    expect(isAutoStartableLoopbackUrl('https://remote.example.com')).toBe(false)
+    expect(isAutoStartableLoopbackUrl('http://127.0.0.1:9999')).toBe(false)
+
+    const prevApiUrl = process.env.GOODNEWS_API_URL
+    const prevNodeEnv = process.env.NODE_ENV
+    const prevAutoStart = process.env.GOODNEWS_AUTO_START
+    const origFetch = globalThis.fetch
+
+    try {
+      process.env.GOODNEWS_API_URL = 'http://127.0.0.1:18610'
+      process.env.NODE_ENV = 'production'
+      delete process.env.GOODNEWS_AUTO_START
+
+      const visitedUrls: string[] = []
+      globalThis.fetch = vi.fn(async (input: string | URL | Request) => {
+        const u = String(input)
+        visitedUrls.push(u)
+        if (u.startsWith('http://127.0.0.1:18610')) {
+          throw new TypeError('fetch failed')
+        }
+        if (u === 'http://127.0.0.1:18600/api/v1/health') {
+          return new Response(JSON.stringify({ ok: true }), { status: 200 })
+        }
+        if (u === 'http://127.0.0.1:18600/api/v1/intel/memory?q=test') {
+          return new Response(JSON.stringify({ items: [] }), { status: 200 })
+        }
+        return new Response('not found', { status: 404 })
+      }) as typeof fetch
+
+      const httpClient = new GoodNewsHttpClient()
+      const res = await httpClient.requestJson<{ items: unknown[] }>('GET', '/intel/memory?q=test')
+      expect(res.items).toEqual([])
+      expect(visitedUrls).toEqual([
+        'http://127.0.0.1:18610/api/v1/intel/memory?q=test',
+        'http://127.0.0.1:18610/api/v1/health',
+        'http://127.0.0.1:18600/api/v1/health',
+        'http://127.0.0.1:18600/api/v1/intel/memory?q=test'
+      ])
+    } finally {
+      globalThis.fetch = origFetch
+      if (prevApiUrl === undefined) delete process.env.GOODNEWS_API_URL
+      else process.env.GOODNEWS_API_URL = prevApiUrl
+      if (prevNodeEnv === undefined) delete process.env.NODE_ENV
+      else process.env.NODE_ENV = prevNodeEnv
+      if (prevAutoStart === undefined) delete process.env.GOODNEWS_AUTO_START
+      else process.env.GOODNEWS_AUTO_START = prevAutoStart
+    }
+  })
+
+  it('forwards followLinks/maxFollowLinks and formats images, reply images, and linkedSources citations', async () => {
+    const capturedBodies: unknown[] = []
+    const mockClient: GoodNewsClient = {
+      requestJson: vi.fn(async <T>(_method: string, path: string, body?: unknown): Promise<T> => {
+        capturedBodies.push({ path, body })
+        return {
+          ok: true,
+          kind: 'x',
+          platform: 'X',
+          source: 'X · @demo_author',
+          url: 'https://x.com/demo_author/status/2129546633742536848',
+          author: 'demo_author',
+          title: '@demo_author: Demo guide',
+          publishedAt: '2026-12-06T12:00:57.000Z',
+          metrics: { likes: 194, views: 19950 },
+          content: 'Demo body with https://drive.google.com/file/d/abc/view',
+          images: ['https://pbs.twimg.com/media/IMG1.png?name=orig'],
+          comments: [
+            {
+              author: 'tester',
+              text: 'Error screenshot attached',
+              publishedAt: '2026-12-06T12:27:49.000Z',
+              score: 2,
+              images: ['https://pbs.twimg.com/media/ERR.jpg?name=orig']
+            }
+          ],
+          links: [{ text: 'drive.google.com', url: 'https://drive.google.com/file/d/abc/view' }],
+          linkedSources: [
+            {
+              ok: true,
+              kind: 'webpage',
+              platform: 'Web',
+              source: 'drive.google.com',
+              url: 'https://drive.google.com/file/d/abc/view',
+              author: null,
+              title: 'Ultra.zip - Google Drive',
+              publishedAt: null,
+              content: 'Public drive page'
+            }
+          ]
+        } as T
+      }),
+      streamCapture: vi.fn(async () => ({ batches: [], usedAccounts: [], warnings: [], totalItems: 0 }))
+    }
+
+    const { client } = await connectTestPair(mockClient)
+    const res = await client.callTool({
+      name: 'goodnews_read_source',
+      arguments: {
+        url: 'https://x.com/demo_author/status/2129546633742536848',
+        followLinks: true,
+        maxFollowLinks: 2
+      }
+    })
+    expect(res.isError).toBeFalsy()
+    expect(capturedBodies[0]).toEqual({
+      path: '/intel/read-source',
+      body: {
+        url: 'https://x.com/demo_author/status/2129546633742536848',
+        followLinks: true,
+        maxFollowLinks: 2
+      }
+    })
+    const parsed = JSON.parse((res.content[0] as { type: 'text'; text: string }).text) as {
+      images: string[]
+      comments: Array<{ images?: string[]; publishedDate: string }>
+      linkedSources: Array<{ title: string; sourceCitation: string }>
+    }
+    expect(parsed.images).toEqual(['https://pbs.twimg.com/media/IMG1.png?name=orig'])
+    expect(parsed.comments[0]?.images).toEqual(['https://pbs.twimg.com/media/ERR.jpg?name=orig'])
+    expect(parsed.comments[0]?.publishedDate).toBe('2026-12-06')
+    expect(parsed.linkedSources[0]?.title).toBe('Ultra.zip - Google Drive')
+    expect(parsed.linkedSources[0]?.sourceCitation).toContain('GoodNews · drive.google.com')
+  })
+
+  it('downloads cached images safely via requestBuffer into imageDir and validates UNC/device/system paths', async () => {
+    expect(() => validateSafeImageDir('relative/dir')).toThrow()
+    expect(() => validateSafeImageDir('C:\\')).toThrow()
+    expect(() => validateSafeImageDir('C:\\Windows\\System32')).toThrow()
+    expect(() => validateSafeImageDir('\\\\?\\C:\\Windows\\System32')).toThrow()
+    expect(() => validateSafeImageDir('\\\\attacker\\share\\dir')).toThrow()
+    expect(() => validateSafeImageDir('//attacker/share/dir')).toThrow()
+
+    const workDir = mkdtempSync(path.join(tmpdir(), 'goodnews-mcp-img-'))
+    const targetDir = path.join(workDir, 'artifact-images')
+    cleanups.push(async () => {
+      rmSync(workDir, { recursive: true, force: true })
+    })
+
+    const fakePng = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x01, 0x02, 0x03, 0x04])
+    const cacheFileName = `${'a'.repeat(32)}.png`
+    const remoteFileName = `${'b'.repeat(32)}.jpg`
+    const fakeJpg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01])
+
+    const mockClient: GoodNewsClient = {
+      requestJson: vi.fn(async <T>(_method: string, apiPath: string): Promise<T> => {
+        if (apiPath === '/intel/read-source') {
+          return {
+            ok: true,
+            kind: 'x',
+            platform: 'X',
+            source: 'X · @demo_author',
+            url: 'https://x.com/demo_author/status/1',
+            author: 'demo_author',
+            title: 'Demo with images',
+            publishedAt: '2026-12-06T12:00:00.000Z',
+            metrics: {},
+            content: 'Body',
+            images: ['https://pbs.twimg.com/media/A.png'],
+            comments: [
+              {
+                author: 'replier',
+                text: 'Error screenshot',
+                publishedAt: '2026-12-06T12:10:00.000Z',
+                images: ['https://pbs.twimg.com/media/B.jpg', 'https://pbs.twimg.com/media/C.png']
+              }
+            ],
+            links: []
+          } as T
+        }
+        if (apiPath === '/intel/cache-images') {
+          return {
+            items: [
+              {
+                ok: true,
+                url: 'https://pbs.twimg.com/media/A.png',
+                fileName: cacheFileName,
+                mime: 'image/png',
+                bytes: fakePng.length,
+                mediaUrl: `/api/v1/intel/media/${cacheFileName}`,
+                cached: false
+              },
+              {
+                ok: true,
+                url: 'https://pbs.twimg.com/media/B.jpg',
+                fileName: remoteFileName,
+                mime: 'image/jpeg',
+                bytes: fakeJpg.length,
+                mediaUrl: `/api/v1/intel/media/${remoteFileName}`,
+                cached: false
+              },
+              {
+                ok: false,
+                url: 'https://pbs.twimg.com/media/C.png',
+                error: 'HTTP 404'
+              }
+            ]
+          } as T
+        }
+        return {} as T
+      }),
+      requestBuffer: vi.fn(async (mediaUrl: string) =>
+        mediaUrl.endsWith('.png')
+          ? { buffer: fakePng, contentType: 'image/png' }
+          : { buffer: fakeJpg, contentType: 'image/jpeg' }
+      ),
+      streamCapture: vi.fn(async () => ({ batches: [], usedAccounts: [], warnings: [], totalItems: 0 }))
+    }
+
+    const { client } = await connectTestPair(mockClient)
+    const res = await client.callTool({
+      name: 'goodnews_read_source',
+      arguments: {
+        url: 'https://x.com/demo_author/status/1',
+        downloadImages: true,
+        imageDir: targetDir
+      }
+    })
+    expect(res.isError).toBeFalsy()
+    const parsed = JSON.parse((res.content[0] as { type: 'text'; text: string }).text) as {
+      localImages: Array<{
+        url: string
+        localPath: string
+        source: string
+        author?: string | null
+      }>
+      imageDownloadWarnings: string[]
+    }
+    expect(parsed.localImages).toHaveLength(2)
+    expect(parsed.localImages[0]?.source).toBe('post')
+    expect(parsed.localImages[1]?.source).toBe('comment')
+    expect(parsed.localImages[1]?.author).toBe('replier')
+    expect(existsSync(parsed.localImages[0]!.localPath)).toBe(true)
+    expect(existsSync(parsed.localImages[1]!.localPath)).toBe(true)
+    expect(readFileSync(parsed.localImages[0]!.localPath).equals(fakePng)).toBe(true)
+    expect(readFileSync(parsed.localImages[1]!.localPath).equals(fakeJpg)).toBe(true)
+    expect(parsed.imageDownloadWarnings).toHaveLength(1)
+    expect(parsed.imageDownloadWarnings[0]).toContain('HTTP 404')
+  })
+})

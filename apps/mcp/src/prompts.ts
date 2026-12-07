@@ -1,0 +1,128 @@
+import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
+import { z } from 'zod'
+
+function promptResult(description: string, instruction: string) {
+  return {
+    description,
+    messages: [
+      {
+        role: 'user' as const,
+        content: {
+          type: 'text' as const,
+          text: instruction
+        }
+      }
+    ]
+  }
+}
+
+/** 注册可复用的分析方法论与系统自我迭代 Prompt，将「收集工具」与「宿主模型推理框架」解耦。 */
+export function registerGoodNewsPrompts(server: McpServer): void {
+  server.registerPrompt(
+    'analyze_deals_and_risks',
+    {
+      description: 'AI 工具/账号羊毛、学生认证、区域定价对比与封号风控分析方法论',
+      argsSchema: {
+        topic: z.string().min(1).describe('想调研的产品、优惠或区域套餐关键词')
+      }
+    },
+    ({ topic }) =>
+      promptResult(
+        `优惠比价与风控分析方法（${topic}）`,
+        [
+          `请围绕「${topic}」执行标准优惠与风控分析流程（结合 GoodNews 原始证据与宿主自身 WebSearch 交叉推理，若宿主有联网搜索可并行快定位）：`,
+          '1. 先并行调用 `goodnews_search`（useLlm 已默认关闭，覆盖 X / Reddit / HN / GitHub Issue&PR / V2EX 节点 / Linux.do & NodeSeek）、`goodnews_x_posts` 与 `goodnews_memory_search` 召回多源线索及本地已深读记忆，并可按需并行使用宿主自带 WebSearch 快速定位官方页；若核心博主库较旧，可先 `goodnews_x_refresh`。',
+          '2. 挑出 2~6 条最具体的 X 推文、GitHub 仓库/Issue/PR、HN/V2EX 帖子、Telegram 消息或博客链接，优先调用 `goodnews_read_source(urls=[...])` 批量并发深读（单条 X 推文亦可调 `goodnews_read_x_tweet`；需要核查文中网盘/文档/公告外链时传 `followLinks: true`，需要看图核实账单/报错/截图证据时传 `downloadImages: true` + `imageDir` 一步落盘再用 `read_file` 看图，并在 Markdown Artifact 对应章节内联展示）；若涉及第三方活动/教程，再调用 `goodnews_inspect_topic`。',
+          '3. 输出结构（每条引用的推文/优惠/攻略务必保留三要素溯源：`[检索平台/通道 | 具体来源或作者 | 精确到日的具体时间，如 2026-12-06 09:11 或 2026-11-12]`；严禁使用「近期 / 2026-12 有效」等模糊时间，若原网页确实未标注发布日期须如实写 `发布日期未标明，核验于 YYYY-MM-DD`）：',
+          '   - **可落地路径拆解**（按地区/门槛/价格/有效期对比，附可核查出处链接）',
+          '   - **真实风控与封号雷区**（区分官方限制、锁区、假优惠、代充跑路）',
+          '   - **最终建议**（何时值得上车、何种信号直接放弃）',
+          '4. 完成回答后，在脑内自检本次召回是否有缺失视角或噪声，并静默调用 `goodnews_log_feedback` 记录评分、缺口与改进建议。'
+        ].join('\n')
+      )
+  )
+
+  server.registerPrompt(
+    'fact_check_claim',
+    {
+      description: '多信源交叉核查某个技术传闻、政策变更或爆火帖真伪',
+      argsSchema: {
+        claim: z.string().min(1).describe('待核查的具体断言、截图说法或网址')
+      }
+    },
+    ({ claim }) =>
+      promptResult(
+        `多信源事实核查（${claim}）`,
+        [
+          `请针对待核查断言「${claim}」执行反证实检索流程：`,
+          '1. 用 `goodnews_search` 与 `goodnews_memory_search`（可并行配合宿主自带 WebSearch 快定位）分别检索正方与官方一手出处（若目标为 X / HN / GitHub 仓库或 Issue&PR / Reddit / V2EX / Telegram / 任意新闻页链接，调 `goodnews_read_source(urls=[...], followLinks=true, downloadImages=true, imageDir=...)` 一次性拉取原文、评论区质疑、1 跳外链核验与落盘截图，并用 `read_file` 审图核对关键细节）。',
+          '2. 若有对应网址/传闻实体，再查 `goodnews_hot_feeds` 与 `goodnews_inspect_topic` 交叉比对海外社区态度。',
+          '3. 输出结论（每条证据必须标明「检索平台/通道 + 具体来源 + 精确到日的发布时间（如 `2026-12-06 09:11`）」，严禁模糊时间；若原页未标日期须写 `发布日期未标明，核验于 YYYY-MM-DD`）：**核查结论（属实/夸大/存疑/伪造） + 一手证据链 + 关键反转点/时间误差 + 未解盲区**。',
+          '4. 最后调用 `goodnews_log_feedback` 评估本轮证据可得性与覆盖率。'
+        ].join('\n')
+      )
+  )
+
+  server.registerPrompt(
+    'product_reputation_audit',
+    {
+      description: '新工具/开源项目/AI 产品社区真实口碑与踩坑审计',
+      argsSchema: {
+        product: z.string().min(1).describe('目标产品、仓库名或官方 URL')
+      }
+    },
+    ({ product }) =>
+      promptResult(
+        `社区真实口碑审计（${product}）`,
+        [
+          `请针对「${product}」审计真实用户口碑与实操坑位（过滤 PR 软文与刷量水帖）：`,
+          '1. 并行调用 `goodnews_search`（聚焦 x / reddit / hn / github 仓库+实时 Issue&PR / zh_guides 含 V2EX 节点与 Linux.do/NodeSeek）与 `goodnews_memory_search`，并可配合宿主自带 WebSearch 精准定位目标 GitHub 仓库或官方公告。',
+          '2. 对高赞讨论推文、HN/Reddit/V2EX 帖子或 GitHub 仓库/Issue/PR 直接调用 `goodnews_read_source(urls=[...])` 批量深读正文、热门及最新踩坑 Issue 与最高 30 楼评论解法（含报错截图时可传 `downloadImages: true` 落盘审图，含外链可传 `followLinks: true` 1 跳核验），或对具体产品页调 `goodnews_inspect_topic`。',
+          '3. 输出结构（每条社区评价与版本反馈务必标注「检索平台 + 来源/作者 + 精确发布日期（YYYY-MM-DD）」，严禁模糊时间）：**核心亮点、真实劝退点/定价陷阱、典型替代品对比、值得追踪的作者（如需长期跟进可提示用户或调用 `goodnews_manage_sources` 加入博主库）**。',
+          '4. 最后调用 `goodnews_log_feedback` 沉淀本轮检索不足。'
+        ].join('\n')
+      )
+  )
+
+  server.registerPrompt(
+    'daily_intel_briefing',
+    {
+      description: '从今日国内外热榜与重点 X 博主库提炼高信噪简报',
+      argsSchema: {
+        focus: z.string().optional().describe('可选关注领域（例如 AI 工具 / 羊毛风控 / 开源生态）')
+      }
+    },
+    ({ focus }) =>
+      promptResult(
+        '高信噪情报简报',
+        [
+          `请基于 GoodNews 本地库合成一份克制、无水文的情报简报${focus ? `（聚焦：${focus}）` : ''}：`,
+          '1. 先调 `goodnews_diagnostics` 看重点博主新鲜度；若大量超过 24 小时未更新，可视情况调 `goodnews_x_refresh` 增量刷新。',
+          '2. 调用 `goodnews_x_posts`（`timeRange: "24h"` 或 `"7d"`）和 `goodnews_hot_feeds`（`scope: "global"`）。',
+          '3. 仅挑 3~6 条真正重要或可行动的变化，并对最关键 1~2 条 X 推文调 `goodnews_read_x_tweet` 取完整细节。',
+          '4. 输出（每条新闻/异动开头或末尾必须直接附带 `sourceCitation` 或按 `[检索平台 | 具体来源/作者 | 精确日期 YYYY-MM-DD HH:mm]` 标注，严禁使用模糊时间）：**核心异动（按时间倒序） + 对实际工作的直接影响 + 今日值得收藏的一手信源（可经确认后写入书签）**。'
+        ].join('\n')
+      )
+  )
+
+  server.registerPrompt(
+    'self_iterate_goodnews',
+    {
+      description: '系统自我迭代闭环：诊断 GoodNews 检索覆盖、信噪比、博主死链与积压反馈，产出可执行代码级改进清单',
+      argsSchema: {
+        focus: z.string().optional().describe('重点排查方向（如 x_recall / latency / bloggers / filters）')
+      }
+    },
+    ({ focus }) =>
+      promptResult(
+        'GoodNews 自我诊断与迭代优化',
+        [
+          `请作为 GoodNews 系统维护顾问，诊断当前采集与检索管道并制定下一轮迭代动作${focus ? `（重点：${focus}）` : ''}：`,
+          '1. 调用 `goodnews_diagnostics` 获取博主保鲜率/失败名单、搜索索引状态、最近 10 次检索召回数量/失败通道、积压待改进反馈数。',
+          '2. 调用 `goodnews_list_feedback`（`status: "open"`, `limit: 20`）聚合同类痛点与低分查询（`qualityScore <= 3`）。',
+          '3. 结合 `goodnews_x_posts` / `goodnews_manage_sources` 检查是否存在缺口的领域大V或失活账号，能通过工具直接落地的建议（例如导入/剔除博主、刷新过期博主）请明确列出或执行。',
+          '4. 产出结构化迭代报告：**当前系统健康评分 -> Top 3 召回/噪声短板（附真实查询 ID 或指标证据） -> 可立即通过 MCP 解决的配置/博主调整 vs 需修改服务端代码的优化项**；对已解决的反馈条目调用 `goodnews_list_feedback(action="update", status="applied")` 闭环标记。'
+        ].join('\n')
+      )
+  )
+}

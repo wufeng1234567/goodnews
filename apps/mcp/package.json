@@ -1,0 +1,17 @@
+{
+  "name": "@goodnews/mcp",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "start": "node --no-warnings=ExperimentalWarning dist/index.js",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@goodnews/contracts": "workspace:*",
+    "@modelcontextprotocol/sdk": "^1.24.0",
+    "zod": "^3.24.1"
+  }
+}
