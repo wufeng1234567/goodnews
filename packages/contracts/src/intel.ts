@@ -462,3 +462,99 @@ export type SourceReputationListResult = {
     trustedCount: number
   }
 }
+
+export type CommentInsightStance = 'praise' | 'complaint' | 'question' | 'neutral'
+
+export type CommentInsightSourcePlatform =
+  | 'bilibili'
+  | 'douyin'
+  | 'xiaohongshu'
+  | 'taobao'
+  | 'jd'
+  | 'pasted'
+  | 'other'
+
+export type CommentInsightSnippet = {
+  id: string
+  text: string
+  author?: string | null
+  likeCount: number
+  replyCount: number
+  stance: CommentInsightStance
+  dimensions: string[]
+  isReply?: boolean
+}
+
+export type CommentInsightDimensionSummary = {
+  key: string
+  label: string
+  totalHits: number
+  praiseCount: number
+  complaintCount: number
+  questionCount: number
+  sampleQuotes: string[]
+}
+
+export type CommentInsightTopicIdea = {
+  angle: string
+  hookTitle: string
+  targetPain: string
+  evidenceCount: number
+}
+
+export type CommentInsightFaqItem = {
+  question: string
+  frequency: number
+  sampleComment: string
+}
+
+export const commentInsightsInputSchema = z
+  .object({
+    contentId: z.string().trim().min(1).max(120).optional(),
+    url: z.string().trim().min(5).max(2000).optional(),
+    rawText: z.string().trim().min(1).max(120_000).optional(),
+    sourcePlatform: z
+      .enum(['bilibili', 'douyin', 'xiaohongshu', 'taobao', 'jd', 'pasted', 'other'])
+      .optional(),
+    productName: z.string().trim().max(120).optional(),
+    category: z.enum(['auto', 'daily_care', 'general']).optional(),
+    maxComments: z.coerce.number().int().min(10).max(2000).optional(),
+    includeReplies: z.boolean().optional()
+  })
+  .refine((v) => Boolean(v.contentId || v.url || v.rawText), {
+    message: '请至少提供 contentId、url 或 rawText 之一'
+  })
+export type CommentInsightsInput = z.infer<typeof commentInsightsInputSchema>
+
+export type CommentInsightsResult = {
+  ok: boolean
+  source: {
+    mode: 'content_id' | 'url_collect' | 'pasted_text'
+    platform: CommentInsightSourcePlatform
+    title: string
+    url: string | null
+    author: string | null
+    contentId: string | null
+    productName: string | null
+    category: 'daily_care' | 'general'
+  }
+  stats: {
+    totalRaw: number
+    effectiveCount: number
+    collapsedWaterCount: number
+    praiseCount: number
+    complaintCount: number
+    questionCount: number
+    neutralCount: number
+  }
+  dimensions: CommentInsightDimensionSummary[]
+  topPraises: CommentInsightSnippet[]
+  topComplaints: CommentInsightSnippet[]
+  topQuestions: CommentInsightSnippet[]
+  faqItems: CommentInsightFaqItem[]
+  topicIdeas: CommentInsightTopicIdea[]
+  complianceReminders: string[]
+  warnings: string[]
+  markdownBrief: string
+  generatedAt: string
+}
