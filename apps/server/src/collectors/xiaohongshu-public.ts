@@ -1,3 +1,4 @@
+import type { CommentFetchStats, CommentSortMode } from '@goodnews/contracts'
 import { fetch } from 'undici'
 import { asArray, asRecord, asString, collectorError } from './base.js'
 import type { CollectedComment, CollectedContent } from './types.js'
@@ -90,7 +91,7 @@ export function isXiaohongshuRiskPayload(payload: unknown): {
   return { blocked: false }
 }
 
-function parseXhsCount(value: unknown): number {
+export function parseXhsCount(value: unknown): number {
   if (typeof value === 'number' && Number.isFinite(value)) return value
   const text = String(value ?? '').trim()
   if (!text) return 0
@@ -98,6 +99,45 @@ function parseXhsCount(value: unknown): number {
   if (wan?.[1]) return Math.round(Number(wan[1]) * 10_000) || 0
   const numeric = Number(text.replace(/[,+\s]/g, ''))
   return Number.isFinite(numeric) ? numeric : 0
+}
+
+export function toXhsIso(value: unknown, unit: 'ms' | 's'): string | null {
+  const numeric = typeof value === 'number' ? value : Number(value)
+  if (!Number.isFinite(numeric) || numeric <= 0) return null
+  const ms = unit === 'ms' ? numeric : numeric * 1000
+  if (ms < 1_000_000_000_000) return null
+  return new Date(ms).toISOString()
+}
+
+export function findXhsNoteCard(payloads: unknown[]): Record<string, unknown> | null {
+  for (const payload of payloads) {
+    const data = asRecord(asRecord(payload).data)
+    for (const item of asArray(data.items)) {
+      const card = asRecord(asRecord(item).note_card)
+      if (Object.keys(card).length > 0) return card
+    }
+    const note = asRecord(data.note)
+    if (Object.keys(note).length > 0) return note
+  }
+  return null
+}
+
+export function toXhsPlaywrightCookies(header: string) {
+  return header
+    .split(';')
+    .map((part) => part.trim())
+    .map((part) => {
+      const index = part.indexOf('=')
+      if (index <= 0) return null
+      return {
+        name: part.slice(0, index).trim(),
+        value: part.slice(index + 1).trim(),
+        domain: '.xiaohongshu.com',
+        path: '/',
+        secure: true
+      }
+    })
+    .filter((cookie): cookie is NonNullable<typeof cookie> => Boolean(cookie?.name && cookie.value))
 }
 
 function toIsoTime(value: unknown): string | null {
@@ -325,4 +365,54 @@ export async function fetchXiaohongshuPublicNote(
   }
 
   return parsed
+}
+
+export function countXhsComments(comments: CollectedComment[]): number {
+  return comments.reduce((sum, comment) => sum + 1 + comment.replies.length, 0)
+}
+
+export function sortXhsCommentsForMode(
+  comments: CollectedComment[],
+  sortMode: CommentSortMode
+): CollectedComment[] {
+  if (sortMode !== 'hot') return comments
+  return [...comments]
+    .map((comment) => ({
+      ...comment,
+      replies: [...comment.replies].sort((a, b) => b.likeCount - a.likeCount)
+    }))
+    .sort((a, b) => b.likeCount - a.likeCount)
+}
+
+export function buildXhsFetchStats(params: {
+  sortMode: CommentSortMode
+  parentPagesFetched: number
+  maxParentPages: number
+  replyRootsExpanded: number
+  maxReplyRoots: number
+  replyRequestsFetched: number
+  totalRequestsUsed: number
+  requestBudget: number
+  comments: CollectedComment[]
+}): CommentFetchStats {
+  const replyCommentsCount = params.comments.reduce((sum, item) => sum + item.replies.length, 0)
+  return {
+    sortMode: params.sortMode,
+    parentPagesFetched: params.parentPagesFetched,
+    maxParentPages: params.maxParentPages,
+    replyRootsExpanded: params.replyRootsExpanded,
+    maxReplyRoots: params.maxReplyRoots,
+    replyRequestsFetched: params.replyRequestsFetched,
+    totalRequestsUsed: params.totalRequestsUsed,
+    requestBudget: params.requestBudget,
+    parentCommentsCount: params.comments.length,
+    replyCommentsCount
+  }
+}
+
+export function formatXhsCooldownTip(cooldownUntil: string): string {
+  const d = new Date(cooldownUntil)
+  if (Number.isNaN(d.getTime())) return cooldownUntil
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
 }

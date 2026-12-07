@@ -1,14 +1,22 @@
 import { existsSync } from 'node:fs'
-import type { XhsCollectMode } from '@goodnews/contracts'
+import type { CommentFetchStats, CommentSortMode, XhsCollectMode } from '@goodnews/contracts'
 import type { BrowserContext, Page, Response, chromium as PlaywrightChromium } from 'playwright-core'
 import type { CollectedComment, CollectedContent } from './types.js'
 import { asArray, asRecord, asString, collectorError } from './base.js'
 import {
+  buildXhsFetchStats,
+  countXhsComments,
   extractXhsNoteIdFromAnyUrl,
   fetchXiaohongshuPublicNote,
+  findXhsNoteCard,
+  formatXhsCooldownTip,
   getXiaohongshuRiskState,
   isXiaohongshuRiskPayload,
-  recordXiaohongshuRiskCooldown
+  parseXhsCount,
+  recordXiaohongshuRiskCooldown,
+  sortXhsCommentsForMode,
+  toXhsIso,
+  toXhsPlaywrightCookies
 } from './xiaohongshu-public.js'
 
 const FEED_ENDPOINT = '/api/sns/web/v1/feed'
@@ -45,43 +53,12 @@ export function parseXiaohongshuXsecToken(input: string): string | null {
   }
 }
 
-function parseCount(value: unknown): number {
-  if (typeof value === 'number' && Number.isFinite(value)) return value
-  const text = String(value ?? '').trim()
-  if (!text) return 0
-  const wan = text.match(/^([\d.]+)\s*(?:万|w)/i)
-  if (wan?.[1]) return Math.round(Number(wan[1]) * 10_000) || 0
-  const numeric = Number(text.replace(/[,+\s]/g, ''))
-  return Number.isFinite(numeric) ? numeric : 0
-}
-
-function toIso(value: unknown, unit: 'ms' | 's'): string | null {
-  const numeric = typeof value === 'number' ? value : Number(value)
-  if (!Number.isFinite(numeric) || numeric <= 0) return null
-  const ms = unit === 'ms' ? numeric : numeric * 1000
-  if (ms < 1_000_000_000_000) return null
-  return new Date(ms).toISOString()
-}
-
 function randomInt(min: number, max: number): number {
   return min + Math.floor(Math.random() * Math.max(1, max - min + 1))
 }
 
-function findNoteCard(payloads: unknown[]): Record<string, unknown> | null {
-  for (const payload of payloads) {
-    const data = asRecord(asRecord(payload).data)
-    for (const item of asArray(data.items)) {
-      const card = asRecord(asRecord(item).note_card)
-      if (Object.keys(card).length > 0) return card
-    }
-    const note = asRecord(data.note)
-    if (Object.keys(note).length > 0) return note
-  }
-  return null
-}
-
 export function parseXiaohongshuContent(payloads: unknown[], sourceUrl: string): CollectedContent | null {
-  const note = findNoteCard(payloads)
+  const note = findXhsNoteCard(payloads)
   if (!note) return null
 
   const noteId =
@@ -100,7 +77,7 @@ export function parseXiaohongshuContent(payloads: unknown[], sourceUrl: string):
     url: sourceUrl,
     title: title.slice(0, 300),
     author: asString(user.nickname) || asString(user.name) || null,
-    publishedAt: toIso(note.time, 'ms') ?? toIso(note.create_time, 's'),
+    publishedAt: toXhsIso(note.time, 'ms') ?? toXhsIso(note.create_time, 's'),
     raw: note
   }
 }
@@ -117,9 +94,9 @@ function parseCommentRecord(
     platformCommentId: id,
     parentPlatformCommentId: parentId,
     text: asString(raw.content),
-    likeCount: parseCount(raw.like_count),
-    replyCount: parseCount(raw.sub_comment_count ?? raw.reply_count),
-    publishedAt: toIso(raw.create_time, 's'),
+    likeCount: parseXhsCount(raw.like_count),
+    replyCount: parseXhsCount(raw.sub_comment_count ?? raw.reply_count),
+    publishedAt: toXhsIso(raw.create_time, 's'),
     depth,
     replies: []
   }
@@ -219,7 +196,7 @@ function mergeSubComments(
   maxComments: number
 ): { merged: number; truncated: boolean } {
   const byId = new Map(roots.map((root) => [root.platformCommentId, root]))
-  let total = countComments(roots)
+  let total = countXhsComments(roots)
   let merged = 0
   let truncated = false
 
@@ -249,6 +226,9 @@ export type XiaohongshuFetchOptions = {
   includeReplies: boolean
   signal: AbortSignal
   mode?: XhsCollectMode
+  sortMode?: CommentSortMode
+  maxParentPages?: number
+  maxReplyRoots?: number
   cookie?: string
   profileDir?: string
   onProgress?: (fetched: number) => void
@@ -260,24 +240,7 @@ export type XiaohongshuFetchResult = {
   comments: CollectedComment[]
   totalFetched: number
   warnings: string[]
-}
-
-function toPlaywrightCookies(header: string) {
-  return header
-    .split(';')
-    .map((part) => part.trim())
-    .map((part) => {
-      const index = part.indexOf('=')
-      if (index <= 0) return null
-      return {
-        name: part.slice(0, index).trim(),
-        value: part.slice(index + 1).trim(),
-        domain: '.xiaohongshu.com',
-        path: '/',
-        secure: true
-      }
-    })
-    .filter((cookie): cookie is NonNullable<typeof cookie> => Boolean(cookie?.name && cookie.value))
+  fetchStats: CommentFetchStats
 }
 
 async function applyAntiDetectStealth(context: BrowserContext): Promise<void> {
@@ -328,7 +291,7 @@ async function openContext(
     try {
       const browser = await chromium.launch({ ...launchOptions, channel })
       const context = await browser.newContext({ userAgent: DEFAULT_UA })
-      await context.addCookies(toPlaywrightCookies(options.cookie))
+      await context.addCookies(toXhsPlaywrightCookies(options.cookie))
       await applyAntiDetectStealth(context)
       return context
     } catch {
@@ -340,10 +303,6 @@ async function openContext(
     'CAPABILITY_UNAVAILABLE',
     '未找到可用的 Chrome 或 Edge，无法启动小红书采集浏览器'
   )
-}
-
-function countComments(comments: CollectedComment[]): number {
-  return comments.reduce((sum, comment) => sum + 1 + comment.replies.length, 0)
 }
 
 async function clickNextReplyExpander(page: Page): Promise<boolean> {
@@ -381,14 +340,15 @@ async function clickNextReplyExpander(page: Page): Promise<boolean> {
   return true
 }
 
-/** 受限保护下最多点击 6 次展开楼中楼（间隔 1.8~3.2s），严控接口频次防止触发 300013。 */
+/** 受限保护下最多点击 maxClicks 次展开楼中楼（上限 6 次，间隔 1.8~3.2s），严控接口频次防止触发 300013。 */
 async function expandGuardedReplyButtons(
   page: Page,
   signal: AbortSignal,
-  isRiskTriggered: () => boolean
+  isRiskTriggered: () => boolean,
+  maxClicks: number
 ): Promise<number> {
   let clicked = 0
-  while (!signal.aborted && !isRiskTriggered() && clicked < GUARDED_MAX_REPLY_CLICKS) {
+  while (!signal.aborted && !isRiskTriggered() && clicked < maxClicks) {
     if (page.url().includes('website-login/error')) break
     const ok = await clickNextReplyExpander(page)
     if (!ok) break
@@ -446,31 +406,37 @@ async function readNoteFromState(
     .catch(() => null)
 }
 
-function formatCooldownTip(cooldownUntil: string): string {
-  const d = new Date(cooldownUntil)
-  if (Number.isNaN(d.getTime())) return cooldownUntil
-  const pad = (n: number) => String(n).padStart(2, '0')
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
-}
-
 export async function fetchXiaohongshuNote(
   options: XiaohongshuFetchOptions
 ): Promise<XiaohongshuFetchResult> {
   if (options.signal.aborted) throw collectorError('CANCELLED', '任务已取消')
 
   const mode: XhsCollectMode = options.mode ?? 'safe_note_only'
+  const sortMode: CommentSortMode = options.sortMode ?? 'hot'
   const fetchPublicFn = options.fetchPublicNoteFn ?? fetchXiaohongshuPublicNote
 
   // 默认模式：完全免登录提取公开 HTML __INITIAL_STATE__，绝不启动 Playwright、绝不接触用户账号 Cookie
   if (mode === 'safe_note_only') {
     const publicNote = await fetchPublicFn(options.url, options.signal)
-    const totalFetched = countComments(publicNote.initialComments)
+    const comments = sortXhsCommentsForMode(publicNote.initialComments, sortMode)
+    const totalFetched = countXhsComments(comments)
     options.onProgress?.(totalFetched)
     return {
       content: publicNote.content,
-      comments: publicNote.initialComments,
+      comments,
       totalFetched,
-      warnings: ['xiaohongshu_zero_login_note_only']
+      warnings: ['xiaohongshu_zero_login_note_only'],
+      fetchStats: buildXhsFetchStats({
+        sortMode,
+        parentPagesFetched: comments.length > 0 ? 1 : 0,
+        maxParentPages: 1,
+        replyRootsExpanded: 0,
+        maxReplyRoots: 0,
+        replyRequestsFetched: 0,
+        totalRequestsUsed: 1,
+        requestBudget: 1,
+        comments
+      })
     }
   }
 
@@ -479,7 +445,7 @@ export async function fetchXiaohongshuNote(
   if (existingRisk.cooling && existingRisk.cooldownUntil) {
     throw collectorError(
       'PLATFORM_BLOCKED',
-      `小红书已触发风控冷却保护（预计解封：${formatCooldownTip(existingRisk.cooldownUntil)}），已禁止继续自动化采集以保护账号；请改用「评价文本导入」`
+      `小红书已触发风控冷却保护（预计解封：${formatXhsCooldownTip(existingRisk.cooldownUntil)}），已禁止继续自动化采集以保护账号；请改用「评价文本导入」`
     )
   }
 
@@ -490,6 +456,16 @@ export async function fetchXiaohongshuNote(
     options.maxComments > 0 ? options.maxComments : GUARDED_MAX_COMMENTS,
     GUARDED_MAX_COMMENTS
   )
+  const scrollCap = Math.min(
+    GUARDED_MAX_SCROLL_LOOPS,
+    Math.max(1, Math.floor(options.maxParentPages ?? GUARDED_MAX_SCROLL_LOOPS))
+  )
+  const replyClickCap = options.includeReplies
+    ? Math.min(
+        GUARDED_MAX_REPLY_CLICKS,
+        Math.max(0, Math.floor(options.maxReplyRoots ?? GUARDED_MAX_REPLY_CLICKS))
+      )
+    : 0
 
   const { chromium } = await import('playwright-core')
   const context = await openContext(chromium, options)
@@ -573,7 +549,7 @@ export async function fetchXiaohongshuNote(
     while (
       !options.signal.aborted &&
       !riskTriggered &&
-      loops < GUARDED_MAX_SCROLL_LOOPS &&
+      loops < scrollCap &&
       !page.url().includes('website-login/error')
     ) {
       const parsed = parseXiaohongshuComments(
@@ -606,8 +582,14 @@ export async function fetchXiaohongshuNote(
 
     if (options.signal.aborted) throw collectorError('CANCELLED', '任务已取消')
 
-    if (options.includeReplies && !riskTriggered) {
-      await expandGuardedReplyButtons(page, options.signal, () => riskTriggered)
+    let expandedClicks = 0
+    if (options.includeReplies && replyClickCap > 0 && !riskTriggered) {
+      expandedClicks = await expandGuardedReplyButtons(
+        page,
+        options.signal,
+        () => riskTriggered,
+        replyClickCap
+      )
       await page.waitForTimeout(1_200)
     }
 
@@ -624,10 +606,11 @@ export async function fetchXiaohongshuNote(
     if (options.includeReplies && subPages.length > 0) {
       const subParsed = parseXiaohongshuSubComments(subPages)
       const merged = mergeSubComments(parsed.comments, subParsed.replies, safeMax)
-      parsed.totalFetched = countComments(parsed.comments)
+      parsed.totalFetched = countXhsComments(parsed.comments)
       if (merged.truncated) parsed.truncated = true
       options.onProgress?.(parsed.totalFetched)
     }
+    const sortedComments = sortXhsCommentsForMode(parsed.comments, sortMode)
 
     if (riskTriggered && parsed.totalFetched === 0) {
       throw collectorError(
@@ -668,9 +651,20 @@ export async function fetchXiaohongshuNote(
           publishedAt: null,
           raw: {}
         },
-      comments: parsed.comments,
-      totalFetched: parsed.totalFetched || countComments(parsed.comments),
-      warnings
+      comments: sortedComments,
+      totalFetched: parsed.totalFetched || countXhsComments(sortedComments),
+      warnings,
+      fetchStats: buildXhsFetchStats({
+        sortMode,
+        parentPagesFetched: commentPayloads.length,
+        maxParentPages: scrollCap,
+        replyRootsExpanded: expandedClicks,
+        maxReplyRoots: replyClickCap,
+        replyRequestsFetched: subPages.length,
+        totalRequestsUsed: Math.max(1, 1 + commentPayloads.length + subPages.length),
+        requestBudget: 1 + scrollCap + replyClickCap,
+        comments: sortedComments
+      })
     }
   } catch (error) {
     if (options.signal.aborted) throw collectorError('CANCELLED', '任务已取消')

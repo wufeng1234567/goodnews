@@ -1,5 +1,9 @@
 import { join } from 'node:path'
-import type { BilibiliCreatorFeedResult, XhsCollectMode } from '@goodnews/contracts'
+import type {
+  BilibiliCreatorFeedResult,
+  CommentSortMode,
+  XhsCollectMode
+} from '@goodnews/contracts'
 import type { CollectResult } from '../../collectors/types.js'
 import type { CollectedComment, CollectedContent } from '../../collectors/types.js'
 import { collectorError } from '../../collectors/base.js'
@@ -26,6 +30,11 @@ export type FetchPreviewInput = {
   includeReplies: boolean
   cursor?: string
   xhsMode?: XhsCollectMode
+  sortMode?: CommentSortMode
+  maxParentPages?: number
+  maxReplyRoots?: number
+  maxReplyPagesPerRoot?: number
+  maxTotalRequests?: number
 }
 
 export type FetchPreviewResult = CollectResult & {
@@ -46,6 +55,10 @@ export class CommentService {
     private readonly dataDir?: string
   ) {}
 
+  resolveBilibiliCookie(): string | undefined {
+    return this.credentials?.resolveCookie('bilibili') ?? undefined
+  }
+
   async fetchPreview(
     input: FetchPreviewInput,
     externalSignal?: AbortSignal,
@@ -62,19 +75,33 @@ export class CommentService {
 
     const url = await normalizeSourceUrl(input.url, signal)
     const platform = detectPlatform(url)
+    const effectiveSortMode: CommentSortMode = input.sortMode ?? 'hot'
+    const effectiveMaxComments =
+      effectiveSortMode === 'hot' && input.maxParentPages !== undefined
+        ? Math.max(input.maxComments, input.maxParentPages * 20)
+        : input.maxComments
 
     if (platform === 'bilibili') {
-      const cookie = this.credentials?.resolveCookie('bilibili') ?? undefined
+      const cookie = this.resolveBilibiliCookie()
       const content = await fetchContent(url, signal, cookie)
       const aid = (content as { aid?: number }).aid
       if (!aid) throw collectorError('EMPTY_RESULT', '未获取到视频 aid')
 
       const fetched = await fetchBilibiliComments({
         aid,
-        maxComments: input.maxComments,
+        maxComments: effectiveMaxComments,
         includeReplies: input.includeReplies,
         signal,
         ...(cookie ? { cookie } : {}),
+        ...(input.sortMode ? { sortMode: input.sortMode } : {}),
+        ...(input.maxParentPages !== undefined ? { maxParentPages: input.maxParentPages } : {}),
+        ...(input.maxReplyRoots !== undefined ? { maxReplyRoots: input.maxReplyRoots } : {}),
+        ...(input.maxReplyPagesPerRoot !== undefined
+          ? { maxReplyPagesPerRoot: input.maxReplyPagesPerRoot }
+          : {}),
+        ...(input.maxTotalRequests !== undefined
+          ? { maxTotalRequests: input.maxTotalRequests }
+          : {}),
         ...(onProgress ? { onProgress: (count: number) => onProgress(count, null) } : {})
       })
 
@@ -86,6 +113,7 @@ export class CommentService {
         comments: fetched.comments,
         totalFetched: countTree(fetched.comments),
         warnings: fetched.warnings,
+        fetchStats: fetched.fetchStats,
         localContentId: stored.id,
         nextCursor: null
       }
@@ -104,11 +132,20 @@ export class CommentService {
       const cookie = this.credentials?.resolveCookie('douyin') ?? undefined
       const fetched = await fetchDouyinComments({
         awemeId,
-        maxComments: input.maxComments,
+        maxComments: effectiveMaxComments,
         includeReplies: input.includeReplies,
         signal,
         ...(cookie ? { cookie } : {}),
         ...(input.cursor ? { cursor: input.cursor } : {}),
+        ...(input.sortMode ? { sortMode: input.sortMode } : {}),
+        ...(input.maxParentPages !== undefined ? { maxParentPages: input.maxParentPages } : {}),
+        ...(input.maxReplyRoots !== undefined ? { maxReplyRoots: input.maxReplyRoots } : {}),
+        ...(input.maxReplyPagesPerRoot !== undefined
+          ? { maxReplyPagesPerRoot: input.maxReplyPagesPerRoot }
+          : {}),
+        ...(input.maxTotalRequests !== undefined
+          ? { maxTotalRequests: input.maxTotalRequests }
+          : {}),
         ...(onProgress
           ? { onProgress: (count: number, next: string | null) => onProgress(count, next) }
           : {})
@@ -138,6 +175,7 @@ export class CommentService {
         comments: fetched.comments,
         totalFetched: countTree(fetched.comments),
         warnings: [...fetched.warnings, ...(share ? [] : ['douyin_detail_unavailable'])],
+        fetchStats: fetched.fetchStats,
         localContentId: stored.id,
         nextCursor: fetched.nextCursor
       }
@@ -152,9 +190,12 @@ export class CommentService {
     const fetched = await fetchXiaohongshuNote({
       url,
       mode: xhsMode,
-      maxComments: input.maxComments,
+      maxComments: effectiveMaxComments,
       includeReplies: input.includeReplies,
       signal,
+      ...(input.sortMode ? { sortMode: input.sortMode } : {}),
+      ...(input.maxParentPages !== undefined ? { maxParentPages: input.maxParentPages } : {}),
+      ...(input.maxReplyRoots !== undefined ? { maxReplyRoots: input.maxReplyRoots } : {}),
       ...(cookie ? { cookie } : {}),
       ...(xhsMode === 'guarded_comments' && this.dataDir
         ? { profileDir: join(this.dataDir, 'browser-profiles', 'xiaohongshu') }
@@ -172,6 +213,7 @@ export class CommentService {
       comments: fetched.comments,
       totalFetched: fetched.totalFetched,
       warnings: fetched.warnings,
+      fetchStats: fetched.fetchStats,
       localContentId: stored.id,
       nextCursor: null
     }

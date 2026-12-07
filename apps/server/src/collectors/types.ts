@@ -1,3 +1,5 @@
+import type { CommentFetchStats } from '@goodnews/contracts'
+
 export type Platform = 'bilibili' | 'douyin' | 'xiaohongshu'
 
 export type CollectedContent = {
@@ -26,4 +28,5 @@ export type CollectResult = {
   comments: CollectedComment[]
   totalFetched: number
   warnings: string[]
+  fetchStats?: CommentFetchStats
 }

@@ -1,3 +1,4 @@
+import type { CommentFetchStats, CommentSortMode } from '@goodnews/contracts'
 import { fetch } from 'undici'
 import type { CollectedComment, CollectedContent } from './types.js'
 import { asArray, asRecord, asString, collectorError, unixToIso } from './base.js'
@@ -37,14 +38,7 @@ async function jitterDelay(minMs: number, maxMs: number, signal: AbortSignal): P
   const wait = minMs + Math.floor(Math.random() * Math.max(1, maxMs - minMs))
   await new Promise<void>((resolve) => {
     const timer = setTimeout(resolve, wait)
-    signal.addEventListener(
-      'abort',
-      () => {
-        clearTimeout(timer)
-        resolve()
-      },
-      { once: true }
-    )
+    signal.addEventListener('abort', () => { clearTimeout(timer); resolve() }, { once: true })
   })
 }
 
@@ -137,44 +131,28 @@ export async function ensureTtwid(
   throw collectorError('PLATFORM_BLOCKED', '抖音未返回 ttwid，可能被风控，请稍后重试')
 }
 
+const STATIC_BASE_PARAMS: Record<string, string> = {
+  device_platform: 'webapp', aid: '6383', channel: 'channel_pc_web', pc_client_type: '1',
+  version_code: '190500', version_name: '19.5.0', cookie_enabled: 'true',
+  browser_language: 'zh-CN', browser_platform: 'Win32', browser_name: 'Chrome',
+  browser_version: '131.0.0.0', browser_online: 'true', engine_name: 'Blink',
+  engine_version: '131.0.0.0', os_name: 'Windows', os_version: '10', platform: 'PC',
+  downlink: '10', effective_type: '4g', round_trip_time: '50', webid: ''
+}
+
 function baseParams(cookie: string | undefined): Record<string, string> {
   const map = cookieMap(cookie)
-  const msToken = Array.from(
-    { length: 120 },
-    () =>
-      'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789='[
-        Math.floor(Math.random() * 63)
-      ]
-  ).join('')
-
+  const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789='
+  const msToken = Array.from({ length: 120 }, () => chars[Math.floor(Math.random() * 63)]).join('')
+  const fp = map.get('s_v_web_id') ?? ''
   return {
-    device_platform: 'webapp',
-    aid: '6383',
-    channel: 'channel_pc_web',
-    pc_client_type: '1',
-    version_code: '190500',
-    version_name: '19.5.0',
-    cookie_enabled: 'true',
+    ...STATIC_BASE_PARAMS,
     screen_width: map.get('dy_swidth') ?? '2560',
     screen_height: map.get('dy_sheight') ?? '1440',
-    browser_language: 'zh-CN',
-    browser_platform: 'Win32',
-    browser_name: 'Chrome',
-    browser_version: '131.0.0.0',
-    browser_online: 'true',
-    engine_name: 'Blink',
-    engine_version: '131.0.0.0',
-    os_name: 'Windows',
-    os_version: '10',
     cpu_core_num: map.get('device_web_cpu_core') ?? '16',
     device_memory: map.get('device_web_memory_size') ?? '8',
-    platform: 'PC',
-    downlink: '10',
-    effective_type: '4g',
-    round_trip_time: '50',
-    webid: '',
-    verifyFp: map.get('s_v_web_id') ?? '',
-    fp: map.get('s_v_web_id') ?? '',
+    verifyFp: fp,
+    fp,
     msToken,
     uifid: map.get('UIFID') ?? ''
   }
@@ -265,6 +243,7 @@ export type DouyinCommentsResult = {
   totalFetched: number
   warnings: string[]
   nextCursor: string | null
+  fetchStats: CommentFetchStats
 }
 
 export type DouyinCommentsOptions = {
@@ -274,6 +253,11 @@ export type DouyinCommentsOptions = {
   cookie?: string
   signal: AbortSignal
   cursor?: string
+  sortMode?: CommentSortMode
+  maxParentPages?: number
+  maxReplyRoots?: number
+  maxReplyPagesPerRoot?: number
+  maxTotalRequests?: number
   onProgress?: (fetched: number, nextCursor: string | null) => void
 }
 
@@ -281,14 +265,16 @@ async function fetchReplies(
   awemeId: string,
   rootId: string,
   limit: number,
+  maxPages: number,
   cookie: string,
   signal: AbortSignal
-): Promise<CollectedComment[]> {
+): Promise<{ replies: CollectedComment[]; requestsUsed: number }> {
   const out: CollectedComment[] = []
   const seen = new Set<string>()
   let cursor = '0'
+  let requestsUsed = 0
 
-  while (out.length < limit) {
+  while (out.length < limit && requestsUsed < maxPages) {
     const params = {
       ...baseParams(cookie),
       item_id: awemeId,
@@ -298,6 +284,7 @@ async function fetchReplies(
       item_type: '0',
       a_bogus: '1'
     }
+    requestsUsed += 1
     const payload = await getJson(
       REPLY_ENDPOINT,
       params,
@@ -321,10 +308,12 @@ async function fetchReplies(
     const next = String(payload.cursor ?? '')
     if (!next || next === cursor) break
     cursor = next
-    await jitterDelay(400, 700, signal)
+    if (out.length < limit && requestsUsed < maxPages) {
+      await jitterDelay(400, 700, signal)
+    }
   }
 
-  return out
+  return { replies: out, requestsUsed }
 }
 
 export async function fetchDouyinComments(
@@ -339,6 +328,22 @@ export async function fetchDouyinComments(
     )
   }
 
+  const sortMode: CommentSortMode = options.sortMode ?? 'hot'
+  const parentPageCap =
+    options.maxParentPages !== undefined
+      ? Math.max(1, Math.floor(options.maxParentPages))
+      : options.maxComments <= 500
+        ? Math.max(1, Math.min(25, Math.ceil(Math.max(1, options.maxComments) / 50)))
+        : Math.max(1, Math.ceil(options.maxComments / 50))
+  const replyRootsCap = options.includeReplies
+    ? Math.max(0, Math.min(30, Math.floor(options.maxReplyRoots ?? 5)))
+    : 0
+  const replyPagesPerRootCap = Math.max(1, Math.min(5, Math.floor(options.maxReplyPagesPerRoot ?? 1)))
+  const hasExplicitRequestBudget = options.maxTotalRequests !== undefined
+  const requestBudget = hasExplicitRequestBudget
+    ? Math.max(1, Math.floor(options.maxTotalRequests!))
+    : parentPageCap + (options.includeReplies ? replyRootsCap * replyPagesPerRootCap : 0)
+
   const ttwid = await ensureTtwid(options.cookie, options.signal)
   const cookie = mergeCookie(options.cookie, `ttwid=${ttwid}`)
   const withSession = hasSession(options.cookie)
@@ -347,9 +352,42 @@ export async function fetchDouyinComments(
   const warnings: string[] = withSession ? [] : ['douyin_guest_mode']
   const seen = new Set<string>()
   let cursor = options.cursor ?? '0'
-  let fetched = 0
+  let nextCursorOut: string | null = null
+  let parentPagesFetched = 0
+  let replyRootsExpanded = 0
+  let replyRequestsFetched = 0
+  let totalRequestsUsed = 0
+  let rateLimited = false
+  let hasMorePages = false
 
-  while (fetched < options.maxComments) {
+  const buildResult = (nextCursor: string | null): DouyinCommentsResult => {
+    const replyCommentsCount = comments.reduce((sum, item) => sum + item.replies.length, 0)
+    const totalFetched = comments.length + replyCommentsCount
+    return {
+      comments,
+      totalFetched,
+      warnings,
+      nextCursor,
+      fetchStats: {
+        sortMode,
+        parentPagesFetched,
+        maxParentPages: parentPageCap,
+        replyRootsExpanded,
+        maxReplyRoots: replyRootsCap,
+        replyRequestsFetched,
+        totalRequestsUsed,
+        requestBudget,
+        parentCommentsCount: comments.length,
+        replyCommentsCount
+      }
+    }
+  }
+
+  while (
+    comments.length < options.maxComments &&
+    parentPagesFetched < parentPageCap &&
+    totalRequestsUsed < requestBudget
+  ) {
     let payload: Record<string, unknown>
     try {
       const params = {
@@ -360,6 +398,7 @@ export async function fetchDouyinComments(
         item_type: '0',
         a_bogus: '1'
       }
+      totalRequestsUsed += 1
       payload = await getJson(
         COMMENT_ENDPOINT,
         params,
@@ -369,90 +408,138 @@ export async function fetchDouyinComments(
       )
     } catch (err) {
       if (comments.length > 0 && err && typeof err === 'object' && 'code' in err) {
+        rateLimited = true
         if (!warnings.includes('douyin_rate_limited')) warnings.push('douyin_rate_limited')
-        return { comments, totalFetched: fetched, warnings, nextCursor: cursor }
+        nextCursorOut = cursor
+        break
       }
       throw err
     }
 
+    parentPagesFetched += 1
     const rawComments = asArray(payload.comments)
     if (rawComments.length === 0) {
       if (parseCount(payload.total) > 0) {
         recordDouyinRiskCooldown()
         if (comments.length > 0) {
+          rateLimited = true
           if (!warnings.includes('douyin_rate_limited')) warnings.push('douyin_rate_limited')
-          return { comments, totalFetched: fetched, warnings, nextCursor: cursor }
+          nextCursorOut = cursor
+          break
         }
         throw collectorError('PLATFORM_BLOCKED', '抖音返回 0 条评论但平台声明有评论，已触发冷却保护')
       }
+      nextCursorOut = null
       break
     }
 
     let pageFullyConsumed = true
     for (const raw of rawComments) {
-      if (fetched >= options.maxComments) {
+      if (comments.length >= options.maxComments) {
         pageFullyConsumed = false
         break
       }
       const comment = parseDouyinComment(raw)
       if (!comment.platformCommentId || seen.has(comment.platformCommentId)) continue
       seen.add(comment.platformCommentId)
-
-      if (options.includeReplies && comment.replyCount > 0) {
-        if (withSession) {
-          const remaining = options.maxComments - fetched - 1
-          if (remaining > 0) {
-            try {
-              comment.replies = await fetchReplies(
-                options.awemeId,
-                comment.platformCommentId,
-                remaining,
-                cookie,
-                options.signal
-              )
-            } catch {
-              if (!warnings.includes('douyin_replies_failed')) {
-                warnings.push('douyin_replies_failed')
-              }
-            }
-          }
-        } else if (!warnings.includes('douyin_replies_need_login')) {
-          warnings.push('douyin_replies_need_login')
-        }
-      }
-
       comments.push(comment)
-      fetched += 1 + comment.replies.length
     }
 
-    options.onProgress?.(fetched, String(payload.cursor ?? '') || null)
+    options.onProgress?.(comments.length, String(payload.cursor ?? '') || null)
 
     if (!pageFullyConsumed) {
-      return { comments, totalFetched: fetched, warnings, nextCursor: cursor }
+      nextCursorOut = cursor
+      hasMorePages = true
+      break
     }
 
     const hasMore = Boolean(payload.has_more)
     const next = String(payload.cursor ?? '')
     if (!hasMore || !next || next === cursor) {
-      return { comments, totalFetched: fetched, warnings, nextCursor: null }
+      nextCursorOut = null
+      hasMorePages = false
+      break
     }
     cursor = next
-    await jitterDelay(550, 950, options.signal)
+    nextCursorOut = next
+    hasMorePages = true
+    if (
+      comments.length < options.maxComments &&
+      parentPagesFetched < parentPageCap &&
+      totalRequestsUsed < requestBudget
+    ) {
+      await jitterDelay(550, 950, options.signal)
+    }
   }
 
-  return { comments, totalFetched: fetched, warnings, nextCursor: cursor }
+  if (
+    hasMorePages &&
+    !rateLimited &&
+    comments.length < options.maxComments &&
+    parentPagesFetched < parentPageCap &&
+    totalRequestsUsed >= requestBudget &&
+    hasExplicitRequestBudget &&
+    !warnings.includes('request_budget_reached')
+  ) {
+    warnings.push('request_budget_reached')
+  }
+
+  if (sortMode !== 'latest') {
+    comments.sort((a, b) => b.likeCount + b.replyCount * 2 - (a.likeCount + a.replyCount * 2))
+  }
+
+  if (options.includeReplies && replyRootsCap > 0 && !rateLimited) {
+    const withReplies = comments.filter((comment) => comment.replyCount > 0)
+    if (withReplies.length > 0 && !withSession) {
+      if (!warnings.includes('douyin_replies_need_login')) {
+        warnings.push('douyin_replies_need_login')
+      }
+    } else if (withReplies.length > 0) {
+      const selectedRoots = withReplies.slice(0, replyRootsCap)
+      for (const comment of selectedRoots) {
+        if (options.signal.aborted) break
+        const remainingRequests = requestBudget - totalRequestsUsed
+        if (remainingRequests <= 0) {
+          if (hasExplicitRequestBudget && !warnings.includes('request_budget_reached')) {
+            warnings.push('request_budget_reached')
+          }
+          break
+        }
+        const maxPagesForRoot = Math.min(replyPagesPerRootCap, remainingRequests)
+        try {
+          const res = await fetchReplies(
+            options.awemeId,
+            comment.platformCommentId,
+            maxPagesForRoot * 50,
+            maxPagesForRoot,
+            cookie,
+            options.signal
+          )
+          totalRequestsUsed += res.requestsUsed
+          replyRequestsFetched += res.requestsUsed
+          if (res.requestsUsed > 0) replyRootsExpanded += 1
+          comment.replies =
+            sortMode !== 'latest'
+              ? [...res.replies].sort((a, b) => b.likeCount - a.likeCount)
+              : res.replies
+        } catch {
+          totalRequestsUsed += 1
+          if (!warnings.includes('douyin_replies_failed')) {
+            warnings.push('douyin_replies_failed')
+          }
+        }
+      }
+    }
+  }
+
+  return buildResult(nextCursorOut)
 }
 
 export type DouyinShareMeta = {
   title: string
   author: string | null
   publishedAt: string | null
-  stats?: {
-    likes?: number
-    comments?: number
-    collects?: number
-    shares?: number
-  }
+  stats?: { likes?: number; comments?: number; collects?: number; shares?: number }
   coverUrl?: string | null
 }
 
@@ -493,12 +580,8 @@ function findAwemeMeta(value: unknown, awemeId: string, depth = 0): DouyinShareM
         ? {
             stats: {
               ...(statsRaw.digg_count !== undefined ? { likes: parseCount(statsRaw.digg_count) } : {}),
-              ...(statsRaw.comment_count !== undefined
-                ? { comments: parseCount(statsRaw.comment_count) }
-                : {}),
-              ...(statsRaw.collect_count !== undefined
-                ? { collects: parseCount(statsRaw.collect_count) }
-                : {}),
+              ...(statsRaw.comment_count !== undefined ? { comments: parseCount(statsRaw.comment_count) } : {}),
+              ...(statsRaw.collect_count !== undefined ? { collects: parseCount(statsRaw.collect_count) } : {}),
               ...(statsRaw.share_count !== undefined ? { shares: parseCount(statsRaw.share_count) } : {})
             }
           }
@@ -605,14 +688,8 @@ export async function fetchDouyinShareTitle(
 }
 
 export async function fetchDouyinContent(cookie?: string): Promise<CollectedContent> {
-  if (!hasSession(cookie)) {
-    throw collectorError(
-      'AUTH_REQUIRED',
-      '抖音详情需要登录态（含 secsdk 密钥）；当前仅支持免登录移动分享页元数据与一级评论采集'
-    )
-  }
-  throw collectorError(
-    'AUTH_REQUIRED',
-    '抖音详情需要浏览器登录态中的 secsdk localStorage 密钥，Cookie 导入不包含该密钥；当前仅支持免登录详情元数据与评论采集'
-  )
+  const detail = hasSession(cookie)
+    ? '抖音详情需要浏览器登录态中的 secsdk localStorage 密钥，Cookie 导入不包含该密钥；当前仅支持免登录详情元数据与评论采集'
+    : '抖音详情需要登录态（含 secsdk 密钥）；当前仅支持免登录移动分享页元数据与一级评论采集'
+  throw collectorError('AUTH_REQUIRED', detail)
 }

@@ -1,4 +1,9 @@
-import type { BilibiliCreatorFeedResult, BilibiliCreatorVideoItem } from '@goodnews/contracts'
+import type {
+  BilibiliCreatorFeedResult,
+  BilibiliCreatorVideoItem,
+  CommentFetchStats,
+  CommentSortMode
+} from '@goodnews/contracts'
 import { fetch } from 'undici'
 import type { CollectedComment, CollectedContent } from './types.js'
 import { asArray, asNumber, asRecord, asString, collectorError, unixToIso } from './base.js'
@@ -196,6 +201,11 @@ export type FetchCommentsOptions = {
   includeReplies: boolean
   signal: AbortSignal
   cookie?: string
+  sortMode?: CommentSortMode
+  maxParentPages?: number
+  maxReplyRoots?: number
+  maxReplyPagesPerRoot?: number
+  maxTotalRequests?: number
   onProgress?: (fetched: number) => void
 }
 
@@ -210,23 +220,51 @@ export async function fetchBilibiliComments(options: FetchCommentsOptions): Prom
   comments: CollectedComment[]
   totalFetched: number
   warnings: string[]
+  fetchStats: CommentFetchStats
 }> {
   const warnings: string[] = []
   const collected: CollectedComment[] = []
+  const seenRoots = new Set<string>()
+  const sortMode: CommentSortMode = options.sortMode ?? 'hot'
+  const apiMode = sortMode === 'latest' ? 2 : 3
+  const parentPageCap =
+    options.maxParentPages !== undefined
+      ? Math.max(1, Math.floor(options.maxParentPages))
+      : options.maxComments <= 500
+        ? Math.max(1, Math.min(25, Math.ceil(Math.max(1, options.maxComments) / 20)))
+        : Math.max(1, Math.ceil(options.maxComments / 20))
+  const replyRootsCap = options.includeReplies
+    ? Math.max(0, Math.min(30, Math.floor(options.maxReplyRoots ?? 5)))
+    : 0
+  const replyPagesPerRootCap = Math.max(1, Math.min(5, Math.floor(options.maxReplyPagesPerRoot ?? 1)))
+  const hasExplicitRequestBudget = options.maxTotalRequests !== undefined
+  const requestBudget = hasExplicitRequestBudget
+    ? Math.max(1, Math.floor(options.maxTotalRequests!))
+    : parentPageCap + (options.includeReplies ? replyRootsCap * replyPagesPerRootCap : 0)
+
   const effectiveCookie = await ensureBilibiliGuestBuvid(options.signal, options.cookie)
   const wbiKeys = await getBilibiliWbiKeys(options.signal, effectiveCookie)
   let useWbi = Boolean(wbiKeys)
   let cursor: string | null = null
   let rateLimited = false
+  let reachedEnd = false
+  let parentPagesFetched = 0
+  let replyRootsExpanded = 0
+  let replyRequestsFetched = 0
+  let totalRequestsUsed = 0
 
-  while (collected.length < options.maxComments) {
+  while (
+    collected.length < options.maxComments &&
+    parentPagesFetched < parentPageCap &&
+    totalRequestsUsed < requestBudget
+  ) {
     let rawPage: Record<string, unknown>
     try {
       if (useWbi && wbiKeys) {
         const params: Record<string, string | number> = {
           type: 1,
           oid: options.aid,
-          mode: 2,
+          mode: apiMode,
           ps: 20
         }
         if (cursor !== null) {
@@ -235,22 +273,25 @@ export async function fetchBilibiliComments(options: FetchCommentsOptions): Prom
         }
         const signed = encodeWbiParams(params, wbiKeys.imgKey, wbiKeys.subKey)
         try {
+          totalRequestsUsed += 1
           rawPage = await getJson(`${API}/x/v2/reply/wbi/main?${signed}`, options.signal, effectiveCookie)
         } catch (wbiErr) {
           if (isBlockedError(wbiErr)) throw wbiErr
           // 首个 WBI 接口非风控错误时回退经典接口
           useWbi = false
           const next = cursor === null ? '' : `&next=${encodeURIComponent(cursor)}`
+          totalRequestsUsed += 1
           rawPage = await getJson(
-            `${API}/x/v2/reply/main?type=1&oid=${options.aid}&mode=2&ps=20${next}`,
+            `${API}/x/v2/reply/main?type=1&oid=${options.aid}&mode=${apiMode}&ps=20${next}`,
             options.signal,
             effectiveCookie
           )
         }
       } else {
         const next = cursor === null ? '' : `&next=${encodeURIComponent(cursor)}`
+        totalRequestsUsed += 1
         rawPage = await getJson(
-          `${API}/x/v2/reply/main?type=1&oid=${options.aid}&mode=2&ps=20${next}`,
+          `${API}/x/v2/reply/main?type=1&oid=${options.aid}&mode=${apiMode}&ps=20${next}`,
           options.signal,
           effectiveCookie
         )
@@ -264,42 +305,131 @@ export async function fetchBilibiliComments(options: FetchCommentsOptions): Prom
       throw err
     }
 
+    parentPagesFetched += 1
     const page = parseCommentPage(rawPage)
     for (const comment of page.comments) {
       if (collected.length >= options.maxComments) break
+      if (seenRoots.has(comment.platformCommentId)) continue
+      seenRoots.add(comment.platformCommentId)
       collected.push(comment)
     }
 
     options.onProgress?.(collected.length)
 
-    if (page.isEnd || page.comments.length === 0) break
+    if (page.isEnd || page.comments.length === 0) {
+      reachedEnd = true
+      break
+    }
     cursor = page.next
-    if (cursor === null) break
-    await jitterDelay(350, 650, options.signal)
-  }
-
-  if (options.includeReplies && !rateLimited) {
-    for (const comment of collected) {
-      if (options.signal.aborted) break
-      if (comment.replyCount <= 0) continue
+    if (cursor === null) {
+      reachedEnd = true
+      break
+    }
+    if (
+      collected.length < options.maxComments &&
+      parentPagesFetched < parentPageCap &&
+      totalRequestsUsed < requestBudget
+    ) {
       await jitterDelay(350, 650, options.signal)
-      try {
-        const url = `${API}/x/v2/reply/reply?type=1&oid=${options.aid}&root=${comment.platformCommentId}&ps=20&pn=1`
-        comment.replies = parseReplyPage(
-          await getJson(url, options.signal, effectiveCookie),
-          comment.platformCommentId
-        )
-      } catch (err) {
-        if (isBlockedError(err)) {
-          if (!warnings.includes('bilibili_rate_limited')) warnings.push('bilibili_rate_limited')
-          break
-        }
-        warnings.push(`楼中楼获取失败：${comment.platformCommentId}`)
-      }
     }
   }
 
-  return { comments: collected, totalFetched: collected.length, warnings }
+  if (
+    !reachedEnd &&
+    !rateLimited &&
+    collected.length < options.maxComments &&
+    parentPagesFetched < parentPageCap &&
+    totalRequestsUsed >= requestBudget &&
+    hasExplicitRequestBudget &&
+    !warnings.includes('request_budget_reached')
+  ) {
+    warnings.push('request_budget_reached')
+  }
+
+  if (options.includeReplies && replyRootsCap > 0 && !rateLimited) {
+    const withReplies = collected.filter((comment) => comment.replyCount > 0)
+    const candidates =
+      sortMode === 'hot'
+        ? [...withReplies].sort(
+            (a, b) => b.likeCount * 2 + b.replyCount * 3 - (a.likeCount * 2 + a.replyCount * 3)
+          )
+        : withReplies
+    const selectedRoots = candidates.slice(0, replyRootsCap)
+    const replySort = sortMode === 'hot' ? 2 : 0
+
+    for (const comment of selectedRoots) {
+      if (options.signal.aborted || rateLimited) break
+      if (totalRequestsUsed >= requestBudget) {
+        if (hasExplicitRequestBudget && !warnings.includes('request_budget_reached')) {
+          warnings.push('request_budget_reached')
+        }
+        break
+      }
+
+      const seenReplies = new Set<string>()
+      let expandedThisRoot = false
+
+      for (let pn = 1; pn <= replyPagesPerRootCap; pn += 1) {
+        if (options.signal.aborted || rateLimited) break
+        if (totalRequestsUsed >= requestBudget) {
+          if (hasExplicitRequestBudget && !warnings.includes('request_budget_reached')) {
+            warnings.push('request_budget_reached')
+          }
+          break
+        }
+        await jitterDelay(350, 650, options.signal)
+        try {
+          totalRequestsUsed += 1
+          const url = `${API}/x/v2/reply/reply?type=1&oid=${options.aid}&root=${comment.platformCommentId}&ps=20&pn=${pn}&sort=${replySort}`
+          const batch = parseReplyPage(
+            await getJson(url, options.signal, effectiveCookie),
+            comment.platformCommentId
+          )
+          replyRequestsFetched += 1
+          expandedThisRoot = true
+
+          for (const reply of batch) {
+            if (seenReplies.has(reply.platformCommentId)) continue
+            seenReplies.add(reply.platformCommentId)
+            comment.replies.push(reply)
+          }
+
+          if (batch.length < 20 || comment.replies.length >= comment.replyCount) break
+        } catch (err) {
+          if (isBlockedError(err)) {
+            rateLimited = true
+            if (!warnings.includes('bilibili_rate_limited')) warnings.push('bilibili_rate_limited')
+            break
+          }
+          warnings.push(`楼中楼获取失败：${comment.platformCommentId}`)
+          break
+        }
+      }
+
+      if (expandedThisRoot) replyRootsExpanded += 1
+    }
+  }
+
+  const replyCommentsCount = collected.reduce((sum, item) => sum + item.replies.length, 0)
+  const fetchStats: CommentFetchStats = {
+    sortMode,
+    parentPagesFetched,
+    maxParentPages: parentPageCap,
+    replyRootsExpanded,
+    maxReplyRoots: replyRootsCap,
+    replyRequestsFetched,
+    totalRequestsUsed,
+    requestBudget,
+    parentCommentsCount: collected.length,
+    replyCommentsCount
+  }
+
+  return {
+    comments: collected,
+    totalFetched: collected.length + replyCommentsCount,
+    warnings,
+    fetchStats
+  }
 }
 
 /**

@@ -11,9 +11,11 @@ import type {
 import type { CollectedComment } from '../../collectors/types.js'
 import type { ContentRepository } from '../../infra/db/repositories/content-repository.js'
 import type { CommentService } from './service.js'
+import { analyzeThreadInsights, appendThreadInsightsMarkdown } from './thread-insights.js'
 
 export type ParsedReviewItem = {
   id: string
+  parentId?: string | null
   text: string
   author: string | null
   likeCount: number
@@ -31,6 +33,7 @@ type DimensionDef = readonly [key: string, label: string, pattern: RegExp]
 type FaqBucketDef = readonly [question: string, pattern: RegExp]
 
 type EnrichedComment = ParsedReviewItem & {
+  parentId: string | null
   stance: CommentInsightStance
   dimensions: string[]
   score: number
@@ -62,7 +65,7 @@ const DEFAULT_PLACEHOLDER_RE =
   /^(?:(?:此|该)?用户(?:没有|未)填写(?:任何)?(?:评价|评论)|系统默认(?:好评|评价)|默认好评|暂无(?:评价|评论))(?:[，,、；;\s]*(?:系统默认(?:好评|评价)|默认好评|(?:此|该)?用户(?:没有|未)填写(?:评价|评论)))*[。！!.\s]*$/
 
 const FOLLOWUP_PREFIX_RE = /^(?:(?:\d+\s*天后|当天|用户|买家)?(?:追评|追加评论|追加评价))\s*[:：]?\s*/
-const REPLY_PREFIX_RE = /^(?:回复\s*@?[^\s:：]{1,24}\s*[:：]\s*|[└↳]\s*)/
+const REPLY_PREFIX_RE = /^(?:[└↳]\s*)?(?:回复\s*@?[^\s:：]{1,24}\s*[:：]\s*)|^[└↳]\s*/
 const LIST_BULLET_RE = /^(?:\d{1,3}[.、]\s+|[-*•]\s+)/
 
 const WATER_FILLER_PART =
@@ -153,6 +156,7 @@ export function parsePastedReviewsText(rawText: string): ParsedReviewItem[] {
   const items: ParsedReviewItem[] = []
   const seenKeys = new Set<string>()
   let pendingAuthor: string | null = null
+  let lastRootId: string | null = null
 
   for (const rawLine of lines) {
     const line = rawLine.replace(/\u200b/g, '').trim()
@@ -200,8 +204,11 @@ export function parsePastedReviewsText(rawText: string): ParsedReviewItem[] {
     if (!dedupKey || seenKeys.has(dedupKey)) continue
     seenKeys.add(dedupKey)
 
+    const id = `paste-${items.length + 1}`
+    if (!isReply) lastRootId = id
     items.push({
-      id: `paste-${items.length + 1}`,
+      id,
+      parentId: isReply ? lastRootId : null,
       text: cleaned,
       author: pendingAuthor,
       likeCount: 0,
@@ -257,7 +264,8 @@ function toSnippet(item: EnrichedComment): CommentInsightSnippet {
     replyCount: item.replyCount,
     stance: item.stance,
     dimensions: item.dimensions,
-    ...(item.isReply ? { isReply: true } : {})
+    ...(item.isReply ? { isReply: true } : {}),
+    ...(item.parentId ? { parentId: item.parentId } : {})
   }
 }
 
@@ -515,21 +523,24 @@ function flattenCollectedComments(
 ): ParsedReviewItem[] {
   const flat: ParsedReviewItem[] = []
   const seen = new Set<string>()
-  const visit = (item: CollectedComment) => {
-    if (!includeReplies && (item.depth > 0 || item.parentPlatformCommentId)) return
+  const visit = (item: CollectedComment, inheritedParentId: string | null) => {
+    const parentId = item.parentPlatformCommentId ?? inheritedParentId
+    const isReply = Boolean(parentId)
+    if (!includeReplies && isReply) return
     if (seen.has(item.platformCommentId)) return
     seen.add(item.platformCommentId)
     flat.push({
       id: item.platformCommentId,
+      parentId,
       text: item.text,
       author: null,
       likeCount: item.likeCount,
       replyCount: item.replyCount,
-      isReply: item.depth > 0 || Boolean(item.parentPlatformCommentId)
+      isReply
     })
-    if (includeReplies) for (const reply of item.replies) visit(reply)
+    if (includeReplies) for (const reply of item.replies) visit(reply, item.platformCommentId)
   }
-  for (const c of comments) visit(c)
+  for (const c of comments) visit(c, null)
   return flat
 }
 
@@ -562,20 +573,31 @@ export async function analyzeCommentInsights(
     contentId = stored.id
     rawItems = deps.contents
       .listComments(stored.id, input.maxComments ?? 2000)
-      .filter((c) => includeReplies || c.depth === 0)
+      .filter((c) => includeReplies || !c.parentPlatformCommentId)
       .map((c) => ({
-        id: c.id,
+        id: c.platformCommentId || c.id,
+        parentId: c.parentPlatformCommentId ?? null,
         text: c.text,
         author: null,
         likeCount: c.likeCount,
         replyCount: c.replyCount,
-        isReply: c.depth > 0
+        isReply: Boolean(c.parentPlatformCommentId)
       }))
     if (rawItems.length === 0) warnings.push('该内容暂无本地评论记录')
   } else if (input.url) {
     mode = 'url_collect'
     const fetched = await deps.comments.fetchPreview(
-      { url: input.url, maxComments: input.maxComments ?? 200, includeReplies },
+      {
+        url: input.url,
+        maxComments: input.maxComments ?? 200,
+        includeReplies,
+        ...(input.sortMode ? { sortMode: input.sortMode } : {}),
+        ...(input.maxParentPages !== undefined ? { maxParentPages: input.maxParentPages } : {}),
+        ...(input.maxReplyRoots !== undefined ? { maxReplyRoots: input.maxReplyRoots } : {}),
+        ...(input.maxReplyPagesPerRoot !== undefined
+          ? { maxReplyPagesPerRoot: input.maxReplyPagesPerRoot }
+          : {})
+      },
       deps.signal
     )
     platform = normalizePlatform(fetched.content.platform, input.sourcePlatform ?? 'other')
@@ -615,7 +637,7 @@ export async function analyzeCommentInsights(
   const enriched: EnrichedComment[] = effectiveRaw.map((item) => {
     const stance = classifyStance(item.text)
     const dimensions = dimensionDefs.filter(([, , re]) => re.test(item.text)).map(([key]) => key)
-    return { ...item, stance, dimensions, score: computeSignalScore(item, dimensions) }
+    return { ...item, parentId: item.parentId ?? null, stance, dimensions, score: computeSignalScore(item, dimensions) }
   })
 
   const byStance = (s: CommentInsightStance) =>
@@ -640,6 +662,7 @@ export async function analyzeCommentInsights(
     [productName ?? '', title, ...rawItems.map((c) => c.text)].join('\n'),
     category
   )
+  const threadInsights = analyzeThreadInsights(enriched, stats, rawItems)
   const base: Omit<CommentInsightsResult, 'markdownBrief'> = {
     ok: true,
     source: { mode, platform, title, url, author, contentId, productName, category },
@@ -652,7 +675,8 @@ export async function analyzeCommentInsights(
     topicIdeas,
     complianceReminders,
     warnings,
-    generatedAt: new Date().toISOString()
+    generatedAt: new Date().toISOString(),
+    ...threadInsights
   }
-  return { ...base, markdownBrief: buildMarkdownBrief(base) }
+  return { ...base, markdownBrief: appendThreadInsightsMarkdown(buildMarkdownBrief(base), threadInsights) }
 }

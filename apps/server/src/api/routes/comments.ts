@@ -1,16 +1,27 @@
 import type { FastifyInstance } from 'fastify'
 import { z } from 'zod'
-import { commentInsightsInputSchema, xhsCollectModeSchema } from '@goodnews/contracts'
+import {
+  commentInsightsInputSchema,
+  commentSortModeSchema,
+  discoverSocialVideosInputSchema,
+  xhsCollectModeSchema
+} from '@goodnews/contracts'
 import type { CommentService } from '../../services/comments/service.js'
 import type { JobRunner } from '../../services/comments/job-runner.js'
 import type { ContentRepository } from '../../infra/db/repositories/content-repository.js'
+import { discoverSocialVideos } from '../../services/comments/discover.js'
 import { analyzeCommentInsights } from '../../services/comments/insights.js'
 
 const fetchSchema = z.object({
   url: z.string().min(5).max(2_000),
   maxComments: z.number().int().min(0).max(50_000).default(30),
   includeReplies: z.boolean().default(true),
-  xhsMode: xhsCollectModeSchema.optional()
+  xhsMode: xhsCollectModeSchema.optional(),
+  sortMode: commentSortModeSchema.optional(),
+  maxParentPages: z.coerce.number().int().min(1).max(25).optional(),
+  maxReplyRoots: z.coerce.number().int().min(0).max(30).optional(),
+  maxReplyPagesPerRoot: z.coerce.number().int().min(1).max(5).optional(),
+  maxTotalRequests: z.coerce.number().int().min(1).max(80).optional()
 })
 
 const creatorSchema = z.object({
@@ -32,7 +43,25 @@ export async function commentRoutes(app: FastifyInstance, deps: CommentRouteDeps
       url: input.url,
       maxComments: input.maxComments === 0 ? 2_000 : input.maxComments,
       includeReplies: input.includeReplies,
-      ...(input.xhsMode ? { xhsMode: input.xhsMode } : {})
+      ...(input.xhsMode ? { xhsMode: input.xhsMode } : {}),
+      ...(input.sortMode ? { sortMode: input.sortMode } : {}),
+      ...(input.maxParentPages !== undefined ? { maxParentPages: input.maxParentPages } : {}),
+      ...(input.maxReplyRoots !== undefined ? { maxReplyRoots: input.maxReplyRoots } : {}),
+      ...(input.maxReplyPagesPerRoot !== undefined
+        ? { maxReplyPagesPerRoot: input.maxReplyPagesPerRoot }
+        : {}),
+      ...(input.maxTotalRequests !== undefined
+        ? { maxTotalRequests: input.maxTotalRequests }
+        : {})
+    })
+  })
+
+  app.post('/comments/discover', async (request) => {
+    const input = discoverSocialVideosInputSchema.parse(request.body ?? {})
+    const cookie = deps.comments.resolveBilibiliCookie()
+    return discoverSocialVideos(input, {
+      ...(cookie ? { cookie } : {}),
+      signal: AbortSignal.timeout(25_000)
     })
   })
 
@@ -52,7 +81,16 @@ export async function commentRoutes(app: FastifyInstance, deps: CommentRouteDeps
       url: input.url,
       maxComments,
       includeReplies: input.includeReplies,
-      ...(input.xhsMode ? { xhsMode: input.xhsMode } : {})
+      ...(input.xhsMode ? { xhsMode: input.xhsMode } : {}),
+      ...(input.sortMode ? { sortMode: input.sortMode } : {}),
+      ...(input.maxParentPages !== undefined ? { maxParentPages: input.maxParentPages } : {}),
+      ...(input.maxReplyRoots !== undefined ? { maxReplyRoots: input.maxReplyRoots } : {}),
+      ...(input.maxReplyPagesPerRoot !== undefined
+        ? { maxReplyPagesPerRoot: input.maxReplyPagesPerRoot }
+        : {}),
+      ...(input.maxTotalRequests !== undefined
+        ? { maxTotalRequests: input.maxTotalRequests }
+        : {})
     })
     return reply.code(202).send({ id, status: 'queued' })
   })
