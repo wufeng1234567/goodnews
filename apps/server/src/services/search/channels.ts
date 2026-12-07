@@ -39,6 +39,7 @@ export const CHANNEL_LABELS: Record<KeywordSearchChannel, string> = {
   x: 'X 推文',
   reddit: 'Reddit',
   web: 'AI 联网',
+  bilibili: 'B站视频',
   domestic_news: '国内厂商新闻',
   zh_guides: '中文攻略',
   github: 'GitHub 项目',

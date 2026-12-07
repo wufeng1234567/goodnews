@@ -17,9 +17,9 @@ const searchBodySchema = z.object({
   focusPreset: z.enum(['auto', 'deals', 'learn', 'pitfalls', 'alternatives', 'tech_updates']).optional(),
   customPrompt: z.string().trim().max(240).optional(),
   channels: z
-    .array(z.enum(['x', 'reddit', 'web', 'domestic_news', 'zh_guides', 'github', 'hn']))
+    .array(z.enum(['x', 'reddit', 'web', 'bilibili', 'domestic_news', 'zh_guides', 'github', 'hn']))
     .min(1)
-    .max(7)
+    .max(8)
     .optional(),
   xSort: z.enum(['top', 'live']).optional(),
   useLlm: z.boolean().optional()

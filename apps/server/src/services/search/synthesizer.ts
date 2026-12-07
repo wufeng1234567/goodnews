@@ -145,6 +145,9 @@ export function formatMethodSourceLabel(item: KeywordSearchItem): string {
   if (item.channel === 'web') {
     return item.sourceName.replace(/^AI 联网\s*·\s*/, '').trim() || 'AI 联网'
   }
+  if (item.channel === 'bilibili') {
+    return item.author ? `B站 · ${item.author}` : 'B站视频'
+  }
   return 'HN 讨论'
 }
 
@@ -215,10 +218,10 @@ function sampleItemsForSynthesis(
       ((!focusPreset || focusPreset === 'auto') && intent === 'deals')) &&
     !wantsApiOrCode
   const caps: Record<string, number> = useLearnCaps
-    ? { github: 6, hn: 5, reddit: 4, web: 5, zh_guides: 5, x: 4, domestic_news: 1 }
+    ? { github: 6, hn: 5, reddit: 4, web: 5, bilibili: 4, zh_guides: 5, x: 4, domestic_news: 1 }
     : useDealsCaps
-      ? { x: 20, domestic_news: 6, zh_guides: 5, github: 0, hn: 2 }
-      : { x: 14, domestic_news: 8, zh_guides: 5, github: 3, hn: 3 }
+      ? { x: 20, bilibili: 4, domestic_news: 6, zh_guides: 5, github: 0, hn: 2 }
+      : { x: 14, bilibili: 4, domestic_news: 8, zh_guides: 5, github: 3, hn: 3 }
 
   const buckets = new Map<string, KeywordSearchItem[]>()
   for (const item of pool) {

@@ -23,6 +23,9 @@ import {
 } from './channels.js'
 import { runAiWebSearchChannel, runRedditChannel } from './web-channels.js'
 import {
+  attachCollectAdvisoryToSearchItems, bilibiliRankBonus, relaxBilibiliEvergreen, runBilibiliSearchChannel
+} from './bilibili-channel.js'
+import {
   countSpecificTopicHits, expandTokenSynonyms, extractPrimaryEntityAnchors,
   isGenericSearchModifier, matchesQueryRelevance, matchesVariantInText, planKeywordSearch
 } from './planner.js'
@@ -30,7 +33,7 @@ import { synthesizeKeywordSearch } from './synthesizer.js'
 import { getXPoolLastRefreshedAt } from './x-local-pool.js'
 
 const MAX_HISTORY_ROWS = 30
-const DEFAULT_CHANNELS: KeywordSearchChannel[] = ['x', 'reddit', 'web', 'domestic_news', 'zh_guides', 'github', 'hn']
+const DEFAULT_CHANNELS: KeywordSearchChannel[] = ['x', 'reddit', 'web', 'bilibili', 'domestic_news', 'zh_guides', 'github', 'hn']
 
 export type KeywordSearchOptions = {
   query: string
@@ -221,7 +224,7 @@ function itemScore(
           ? 36
           : Math.min(32, hits * 14) - unmatchedCore * 18 - Math.min(10, unmatchedGeneric * 3)
     }
-    return channelBase + officialBonus + farmPenalty + repAdj + engage + freshness + penalty + kwBonus
+    return channelBase + officialBonus + farmPenalty + repAdj + engage + freshness + penalty + kwBonus + bilibiliRankBonus(item)
   }
 
   let freshness = 5
@@ -231,7 +234,7 @@ function itemScore(
       freshness = ageHours <= 24 ? 20 : ageHours <= 72 ? 14 : ageHours <= 168 ? 9 : 3
     }
   }
-  const channelBase = item.channel === 'x' || item.channel === 'domestic_news' ? 14 : 6
+  const channelBase = item.channel === 'x' || item.channel === 'domestic_news' ? 14 : item.channel === 'bilibili' ? 10 + bilibiliRankBonus(item) : 6
   let kwBonus = 0
   if (keywords.length > 0) {
     const hits = countKeywordMatches(item, keywords)
@@ -286,8 +289,8 @@ export function dedupeAndSort(
   }
 
   const nowMs = options.nowMs ?? Date.now()
-  const enriched = unique.map((item) =>
-    enrichItemQualityAndReputation(item, nowMs, options.intent, options.reputationLookup)
+  const enriched = attachCollectAdvisoryToSearchItems(
+    unique.map((item) => enrichItemQualityAndReputation(item, nowMs, options.intent, options.reputationLookup))
   )
   return enriched.sort((a, b) => {
     if (a.isAdOrReseller !== b.isAdOrReseller) return a.isAdOrReseller ? 1 : -1
@@ -411,7 +414,7 @@ function resolveActiveChannels(
     if (scope === 'overseas') {
       return ch === 'x' || ch === 'reddit' || ch === 'web' || ch === 'github' || ch === 'hn'
     }
-    if (scope === 'domestic') return ch === 'web' || ch === 'domestic_news' || ch === 'zh_guides'
+    if (scope === 'domestic') return ch === 'web' || ch === 'bilibili' || ch === 'domestic_news' || ch === 'zh_guides'
     return true
   })
 }
@@ -516,6 +519,18 @@ export class KeywordSearchService {
             ...res.stat, count: kept.length,
             ...(kept.length === 0 && res.stat.status === 'ok' ? { status: 'empty' as const, message: '未检索到有效页面' } : {}),
             ...(relaxed ? { message: '近时段暂无新帖，已展示近期有效官网与攻略' } : {})
+          }, kept)
+          return
+        }
+
+        if (channel === 'bilibili') {
+          const res = await runBilibiliSearchChannel(plan.zhGuideQuery || query, timeRange, channelSignal)
+          const base = filterWithEvergreenFallback(res.items, timeRange, Date.now(), plan.keywords ?? [], plan.intent)
+          const { kept, relaxed } = relaxBilibiliEvergreen(res.items, base.kept, timeRange, base.relaxed)
+          recordChannel({
+            ...res.stat, count: kept.length,
+            ...(res.items.length > 0 && kept.length === 0 ? { status: 'empty' as const, message: '所选时间范围内暂无 B 站视频' } : {}),
+            ...(relaxed ? { message: '已保留近半年高价值横评视频' } : {})
           }, kept)
           return
         }
