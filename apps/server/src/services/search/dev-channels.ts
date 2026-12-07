@@ -1,28 +1,11 @@
-import type {
-  KeywordSearchChannelStat,
-  KeywordSearchItem,
-  KeywordSearchTimeRange
-} from '@goodnews/contracts'
+import type { KeywordSearchChannelStat, KeywordSearchIntent, KeywordSearchItem, KeywordSearchTimeRange } from '@goodnews/contracts'
 import { asArray, asRecord, asString } from '../../collectors/base.js'
 import { proxyFetch } from '../../infra/net/proxy.js'
 import { normalizeGlobalUrl } from '../hot/triage/layer1-clean.js'
 import { cleanText, decodeEntities, parseDate, stripHtml } from '../ingest/clean.js'
-import {
-  fetchGitHubTrendingRepos,
-  parseGithubTrendingQueryIntent,
-  type GitHubTrendingRepo
-} from '../intel/source-reader-github-trending.js'
-
+import { fetchGitHubTrendingRepos, parseGithubTrendingQueryIntent, type GitHubTrendingRepo } from '../intel/source-reader-github-trending.js'
 export { parseGithubTrendingQueryIntent } from '../intel/source-reader-github-trending.js'
-import {
-  CHANNEL_LABELS,
-  buildTimeout,
-  extractTagsFromText,
-  formatYmd,
-  isResellerOrAd,
-  makeItemId,
-  timeRangeCutoffDate
-} from './channels.js'
+import { CHANNEL_LABELS, buildTimeout, extractTagsFromText, formatYmd, isResellerOrAd, makeItemId, timeRangeCutoffDate } from './channels.js'
 
 const HTTP_TIMEOUT_MS = 12_000
 const MAX_GITHUB_MERGED_ITEMS = 12
@@ -37,19 +20,10 @@ function buildGitHubSearchHeaders(): Record<string, string> {
   }
 }
 
-function describeGithubHttpError(
-  label: string,
-  status: number,
-  remainingHeader: string | null,
-  elapsedMs: number
-): Error {
+function describeGithubHttpError(label: string, status: number, remainingHeader: string | null, elapsedMs: number): Error {
   const sec = (elapsedMs / 1000).toFixed(1)
-  if (status === 403 && remainingHeader === '0') {
-    return new Error(`${label} HTTP 403 (rate_limit, ${sec}s，建议配置 GITHUB_TOKEN)`)
-  }
-  if (status === 422) {
-    return new Error(`${label} HTTP 422 (invalid_query, ${sec}s)`)
-  }
+  if (status === 403 && remainingHeader === '0') return new Error(`${label} HTTP 403 (rate_limit, ${sec}s，建议配置 GITHUB_TOKEN)`)
+  if (status === 422) return new Error(`${label} HTTP 422 (invalid_query, ${sec}s)`)
   return new Error(`${label} HTTP ${status} (${sec}s)`)
 }
 
@@ -57,16 +31,9 @@ function describeGithubFetchError(label: string, err: unknown, elapsedMs: number
   const sec = (elapsedMs / 1000).toFixed(1)
   if (err instanceof Error && /\(\d+\.\d+s/.test(err.message)) return err
   const raw = err instanceof Error ? err.message : String(err)
-  const causeCode =
-    err instanceof Error && err.cause && typeof err.cause === 'object' && 'code' in err.cause
-      ? String((err.cause as { code?: unknown }).code ?? '')
-      : ''
-  if (/UND_ERR_CONNECT_TIMEOUT/i.test(causeCode)) {
-    return new Error(`${label} 代理建连超时 (connect_timeout, ${sec}s)`)
-  }
-  if (/timeout|aborted/i.test(raw)) {
-    return new Error(`${label} 请求超时 (timeout, ${sec}s)`)
-  }
+  const causeCode = err instanceof Error && err.cause && typeof err.cause === 'object' && 'code' in err.cause ? String((err.cause as { code?: unknown }).code ?? '') : ''
+  if (/UND_ERR_CONNECT_TIMEOUT/i.test(causeCode)) return new Error(`${label} 代理建连超时 (connect_timeout, ${sec}s)`)
+  if (/timeout|aborted/i.test(raw)) return new Error(`${label} 请求超时 (timeout, ${sec}s)`)
   return new Error(`${label} 失败 (${causeCode || raw}, ${sec}s)`)
 }
 
@@ -172,7 +139,8 @@ export function parseGithubIssuesSearchPayload(payload: unknown): KeywordSearchI
 function mergeGithubItems(
   repos: KeywordSearchItem[],
   issues: KeywordSearchItem[],
-  maxItems = MAX_GITHUB_MERGED_ITEMS
+  maxItems = MAX_GITHUB_MERGED_ITEMS,
+  reposFirst = false
 ): KeywordSearchItem[] {
   const merged: KeywordSearchItem[] = []
   const seenUrls = new Set<string>()
@@ -186,10 +154,57 @@ function mergeGithubItems(
 
   const maxLen = Math.max(repos.length, issues.length)
   for (let i = 0; i < maxLen && merged.length < maxItems; i += 1) {
-    pushUnique(issues[i])
-    pushUnique(repos[i])
+    if (reposFirst) { pushUnique(repos[i]); pushUnique(issues[i]) }
+    else { pushUnique(issues[i]); pushUnique(repos[i]) }
   }
   return merged
+}
+
+const LEARN_FILLER_RE =
+  /^(?:roadmap|awesome|tutorials?|learn(?:ing)?|courses?|handbook|cookbook|resources?|best|guides?|books?|from|scratch|getting|started|crash|projects?)$/i
+
+const OFFICIAL_GH_LEARN_OWNER_RE =
+  /^(?:rust-lang|golang|kubernetes|facebook|reactjs|vuejs|microsoft|pytorch|huggingface|vercel|vitejs|python|mdn|docker|anthropics|openai|google|kamranahmedse|krahets|ossu|practical-tutorials|codecrafters-io|freecodecamp|thealgorithms|30-seconds|trekhleb)$/i
+
+function extractCoreLearnTopic(query: string): string {
+  const tokens = query
+    .replace(/["'()]/g, ' ')
+    .replace(/\b(?:OR|AND)\b/gi, ' ')
+    .split(/\s+/)
+    .map((t) => t.trim())
+    .filter((t) => t.length >= 2)
+  const core = tokens.filter((t) => !LEARN_FILLER_RE.test(t))
+  return (core.length > 0 ? core : tokens).slice(0, 3).join(' ')
+}
+
+function annotateGithubLearnItem(item: KeywordSearchItem, nowMs: number): KeywordSearchItem {
+  if (/\/(?:issues|pull|discussions)\//i.test(item.url)) return item
+  const hints = new Set(item.qualityHints ?? [])
+  const owner = (item.author || item.title.split('/')[0] || '').trim().toLowerCase()
+  if (owner && OFFICIAL_GH_LEARN_OWNER_RE.test(owner)) hints.add('官方一手')
+  if (item.publishedAt) {
+    const ageDays = (nowMs - new Date(item.publishedAt).getTime()) / 86_400_000
+    if (Number.isFinite(ageDays) && ageDays <= 548 && (ageDays <= 180 || (item.metrics.stars ?? 0) >= 500)) {
+      hints.add('活跃维护')
+    }
+  }
+  return hints.size > 0 ? { ...item, qualityHints: [...hints] } : item
+}
+
+function githubStat(
+  status: KeywordSearchChannelStat['status'],
+  count: number,
+  message: string | null
+): KeywordSearchChannelStat {
+  return { channel: 'github', label: CHANNEL_LABELS.github, status, count, message }
+}
+
+function hnStat(
+  status: KeywordSearchChannelStat['status'],
+  count: number,
+  message: string | null
+): KeywordSearchChannelStat {
+  return { channel: 'hn', label: CHANNEL_LABELS.hn, status, count, message }
 }
 
 const EXACT_OWNER_REPO_RE = /^([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)(?:\s+([\s\S]+))?$/
@@ -356,7 +371,8 @@ async function queryGithubRepos(
   query: string,
   timeRange: KeywordSearchTimeRange | 'all',
   minStars: number,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  options?: { pushedSince?: string; sortByStars?: boolean }
 ): Promise<KeywordSearchItem[]> {
   const { repoQuery, ownerRepo } = buildGithubScopedQueries(query, timeRange, minStars)
 
@@ -374,14 +390,18 @@ async function queryGithubRepos(
     }
   }
 
+  const finalQuery =
+    options?.pushedSince && !repoQuery.includes('pushed:')
+      ? `${repoQuery} pushed:>=${options.pushedSince}`
+      : repoQuery
+  const sortParam = options?.sortByStars ? '&sort=stars&order=desc' : ''
   const payload = await fetchGithubJsonWithRetry(
-    `https://api.github.com/search/repositories?q=${encodeURIComponent(repoQuery)}&per_page=8`,
+    `https://api.github.com/search/repositories?q=${encodeURIComponent(finalQuery)}${sortParam}&per_page=8`,
     'GitHub Repos',
     signal
   )
-  const rawItems = asArray(asRecord(payload).items)
   const items: KeywordSearchItem[] = []
-  for (const raw of rawItems) {
+  for (const raw of asArray(asRecord(payload).items)) {
     const item = toRepoKeywordItem(raw)
     if (item) items.push(item)
   }
@@ -424,20 +444,10 @@ function toTrendingKeywordItem(
 export async function runGithubChannel(
   query: string | null,
   timeRange: KeywordSearchTimeRange = '30d',
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  intent?: KeywordSearchIntent
 ): Promise<{ stat: KeywordSearchChannelStat; items: KeywordSearchItem[] }> {
-  if (!query) {
-    return {
-      stat: {
-        channel: 'github',
-        label: CHANNEL_LABELS.github,
-        status: 'skipped',
-        count: 0,
-        message: '无适用英文 GitHub 关键词'
-      },
-      items: []
-    }
-  }
+  if (!query) return { stat: githubStat('skipped', 0, '无适用英文 GitHub 关键词'), items: [] }
 
   const trendingIntent = parseGithubTrendingQueryIntent(query)
   if (trendingIntent && process.env.NODE_ENV !== 'test') {
@@ -448,23 +458,10 @@ export async function runGithubChannel(
         signal
       })
       if (repos.length > 0) {
-        const items = repos
-          .slice(0, MAX_GITHUB_MERGED_ITEMS)
-          .map((repo) => toTrendingKeywordItem(repo, fetchedAt, trendingIntent.language))
-        const sinceZh =
-          trendingIntent.since === 'weekly'
-            ? '周榜'
-            : trendingIntent.since === 'monthly'
-              ? '月榜'
-              : '日榜'
+        const items = repos.slice(0, MAX_GITHUB_MERGED_ITEMS).map((repo) => toTrendingKeywordItem(repo, fetchedAt, trendingIntent.language))
+        const sinceZh = trendingIntent.since === 'weekly' ? '周榜' : trendingIntent.since === 'monthly' ? '月榜' : '日榜'
         return {
-          stat: {
-            channel: 'github',
-            label: CHANNEL_LABELS.github,
-            status: 'ok',
-            count: items.length,
-            message: `已直抓 GitHub Trending ${sinceZh}${trendingIntent.language ? ` (${trendingIntent.language})` : ''}`
-          },
+          stat: githubStat('ok', items.length, `已直抓 GitHub Trending ${sinceZh}${trendingIntent.language ? ` (${trendingIntent.language})` : ''}`),
           items
         }
       }
@@ -473,45 +470,56 @@ export async function runGithubChannel(
     }
   }
 
-  const [reposRes, issuesRes] = await Promise.allSettled([
-    queryGithubRepos(query, timeRange, 10, signal),
+  const isLearn = intent === 'learn'
+  const nowMs = Date.now()
+  const activePushedSince = formatYmd(new Date(nowMs - 548 * 86_400_000))
+  const learnRepoRange = isLearn && timeRange !== '24h' && timeRange !== '7d' ? 'all' : timeRange
+  const isExactOwnerRepo = !query.includes(':') && EXACT_OWNER_REPO_RE.test(query.trim())
+  const learnCore = isLearn && !isExactOwnerRepo ? extractCoreLearnTopic(query) : ''
+  const learnAltCue = /\bawesome\b/i.test(query) ? 'roadmap' : 'awesome'
+  const runCuratedLearnQuery = Boolean(learnCore && /[A-Za-z]/.test(learnCore))
+
+  const [reposRes, curatedRes, issuesRes] = await Promise.allSettled([
+    queryGithubRepos(
+      query,
+      learnRepoRange,
+      10,
+      signal,
+      isLearn && learnRepoRange === 'all' ? { pushedSince: activePushedSince } : undefined
+    ),
+    runCuratedLearnQuery
+      ? queryGithubRepos(`${learnCore} ${learnAltCue}`, 'all', 100, signal, {
+          pushedSince: activePushedSince,
+          sortByStars: true
+        })
+      : Promise.resolve([] as KeywordSearchItem[]),
     queryGithubIssues(query, timeRange, signal)
   ])
 
-  const repoItems = reposRes.status === 'fulfilled' ? reposRes.value : []
+  const primaryRepos = reposRes.status === 'fulfilled' ? reposRes.value : []
+  const curatedRepos = curatedRes.status === 'fulfilled' ? curatedRes.value : []
+  const rawRepoItems = isLearn ? [...curatedRepos, ...primaryRepos] : primaryRepos
+  const repoItems = isLearn
+    ? (() => {
+        const annotated = rawRepoItems.map((item) => annotateGithubLearnItem(item, nowMs))
+        const activeOnly = annotated.filter((item) => {
+          if (!item.publishedAt) return true
+          const ageDays = (nowMs - new Date(item.publishedAt).getTime()) / 86_400_000
+          return !Number.isFinite(ageDays) || ageDays <= 1095
+        })
+        return activeOnly.length > 0 ? activeOnly : annotated
+      })()
+    : rawRepoItems
   const issueItems = issuesRes.status === 'fulfilled' ? issuesRes.value : []
-  let items = mergeGithubItems(repoItems, issueItems)
+  let items = mergeGithubItems(repoItems, issueItems, MAX_GITHUB_MERGED_ITEMS, isLearn)
 
-  const repoErrMsg =
-    reposRes.status === 'rejected'
-      ? reposRes.reason instanceof Error
-        ? reposRes.reason.message
-        : 'GitHub Repos 检索失败'
-      : null
-  const issueErrMsg =
-    issuesRes.status === 'rejected'
-      ? issuesRes.reason instanceof Error
-        ? issuesRes.reason.message
-        : 'GitHub Issues 检索失败'
-      : null
+  const repoErrMsg = reposRes.status === 'rejected' ? (reposRes.reason instanceof Error ? reposRes.reason.message : 'GitHub Repos 检索失败') : null
+  const issueErrMsg = issuesRes.status === 'rejected' ? (issuesRes.reason instanceof Error ? issuesRes.reason.message : 'GitHub Issues 检索失败') : null
 
   if (items.length === 0 && (repoErrMsg || issueErrMsg)) {
     const combinedErr = [issueErrMsg, repoErrMsg].filter(Boolean).join('；')
-    if (
-      (reposRes.status === 'rejected' && issuesRes.status === 'rejected') ||
-      (reposRes.status === 'rejected' && process.env.NODE_ENV === 'test') ||
-      issueErrMsg
-    ) {
-      return {
-        stat: {
-          channel: 'github',
-          label: CHANNEL_LABELS.github,
-          status: 'failed',
-          count: 0,
-          message: combinedErr || 'GitHub 检索失败'
-        },
-        items: []
-      }
+    if ((reposRes.status === 'rejected' && issuesRes.status === 'rejected') || (reposRes.status === 'rejected' && process.env.NODE_ENV === 'test') || issueErrMsg) {
+      return { stat: githubStat('failed', 0, combinedErr || 'GitHub 检索失败'), items: [] }
     }
   }
 
@@ -523,72 +531,64 @@ export async function runGithubChannel(
       queryGithubRepos(query, 'all', 5, signal),
       queryGithubIssues(query, 'all', signal)
     ])
+    const rRepos = relaxedRepos.status === 'fulfilled' ? relaxedRepos.value : []
     items = mergeGithubItems(
-      relaxedRepos.status === 'fulfilled' ? relaxedRepos.value : [],
-      relaxedIssues.status === 'fulfilled' ? relaxedIssues.value : []
+      isLearn ? rRepos.map((item) => annotateGithubLearnItem(item, nowMs)) : rRepos,
+      relaxedIssues.status === 'fulfilled' ? relaxedIssues.value : [],
+      MAX_GITHUB_MERGED_ITEMS,
+      isLearn
     )
     relaxed = items.length > 0
-  } else if (
-    !hadApiFailure &&
-    repoItems.length === 0 &&
-    timeRange !== 'all' &&
-    process.env.NODE_ENV !== 'test' &&
-    !signal?.aborted
-  ) {
+  } else if (!hadApiFailure && repoItems.length === 0 && timeRange !== 'all' && process.env.NODE_ENV !== 'test' && !signal?.aborted) {
     const evergreenRepos = await queryGithubRepos(query, 'all', 5, signal).catch(() => [])
     if (evergreenRepos.length > 0) {
-      items = mergeGithubItems(evergreenRepos.slice(0, 3), issueItems)
+      const tagged = isLearn ? evergreenRepos.map((item) => annotateGithubLearnItem(item, nowMs)) : evergreenRepos
+      items = mergeGithubItems(tagged.slice(0, 3), issueItems, MAX_GITHUB_MERGED_ITEMS, isLearn)
       if (issueItems.length === 0) relaxed = true
     }
   }
 
-  return {
-    stat: {
-      channel: 'github',
-      label: CHANNEL_LABELS.github,
-      status: items.length > 0 ? 'ok' : 'empty',
-      count: items.length,
-      message:
-        items.length > 0
-          ? issueErrMsg
-            ? `仓库信息已返回，但 Issue 检索受限（${issueErrMsg}）`
-            : relaxed
-              ? '近时段无新动态，已展示相关开源仓库与 Issue'
-              : null
-          : '未检索到相关 GitHub 仓库或 Issue'
-    },
-    items
-  }
+  const msg =
+    items.length > 0
+      ? issueErrMsg
+        ? `仓库信息已返回，但 Issue 检索受限（${issueErrMsg}）`
+        : relaxed
+          ? '近时段无新动态，已展示相关开源仓库与 Issue'
+          : null
+      : '未检索到相关 GitHub 仓库或 Issue'
+  return { stat: githubStat(items.length > 0 ? 'ok' : 'empty', items.length, msg), items }
 }
 
 async function queryHnStories(
   query: string,
   timeRange: KeywordSearchTimeRange | 'all',
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  options?: { minPoints?: number; maxAgeDays?: number }
 ): Promise<KeywordSearchItem[]> {
-  const cutoff = timeRangeCutoffDate(timeRange)
-  const numericFilter = cutoff
-    ? `&numericFilters=${encodeURIComponent(`created_at_i>${Math.floor(cutoff.getTime() / 1000)}`)}`
-    : ''
+  const filters: string[] = []
+  if (options?.maxAgeDays) {
+    const cutoffSec = Math.floor((Date.now() - options.maxAgeDays * 86_400_000) / 1000)
+    filters.push(`created_at_i>${cutoffSec}`)
+  } else {
+    const cutoff = timeRangeCutoffDate(timeRange)
+    if (cutoff) filters.push(`created_at_i>${Math.floor(cutoff.getTime() / 1000)}`)
+  }
+  if (options?.minPoints) filters.push(`points>${options.minPoints}`)
+  const numericFilter = filters.length > 0 ? `&numericFilters=${encodeURIComponent(filters.join(','))}` : ''
+
   const res = await proxyFetch(
     `https://hn.algolia.com/api/v1/search?query=${encodeURIComponent(query)}&tags=story${numericFilter}&hitsPerPage=10`,
-    {
-      headers: { 'user-agent': 'goodnews-search/1.0' },
-      signal: buildTimeout(HTTP_TIMEOUT_MS, signal)
-    },
+    { headers: { 'user-agent': 'goodnews-search/1.0' }, signal: buildTimeout(HTTP_TIMEOUT_MS, signal) },
     { mode: 'auto' }
   )
   if (!res.ok) throw new Error(`HN HTTP ${res.status}`)
   const payload = (await res.json()) as unknown
-  const hits = asArray(asRecord(payload).hits)
-
   const items: KeywordSearchItem[] = []
-  for (const raw of hits) {
+  for (const raw of asArray(asRecord(payload).hits)) {
     const hit = asRecord(raw)
     const objectId = asString(hit.objectID)
     const title = cleanText(decodeEntities(asString(hit.title) || asString(hit.story_title)))
-    const url =
-      asString(hit.url) || (objectId ? `https://news.ycombinator.com/item?id=${objectId}` : '')
+    const url = asString(hit.url) || (objectId ? `https://news.ycombinator.com/item?id=${objectId}` : '')
     if (!title || !url) continue
     const normalized = normalizeGlobalUrl(url)
     const points = typeof hit.points === 'number' ? hit.points : undefined
@@ -604,10 +604,7 @@ async function queryHnStories(
       url: normalized,
       author: asString(hit.author) || null,
       publishedAt: parseDate(asString(hit.created_at)),
-      metrics: {
-        ...(points !== undefined ? { points } : {}),
-        ...(comments !== undefined ? { comments } : {})
-      },
+      metrics: { ...(points !== undefined ? { points } : {}), ...(comments !== undefined ? { comments } : {}) },
       isAdOrReseller: isResellerOrAd(title),
       tags: extractTagsFromText(title)
     })
@@ -618,54 +615,52 @@ async function queryHnStories(
 export async function runHnChannel(
   query: string | null,
   timeRange: KeywordSearchTimeRange = '30d',
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  intent?: KeywordSearchIntent
 ): Promise<{ stat: KeywordSearchChannelStat; items: KeywordSearchItem[] }> {
-  if (!query) {
-    return {
-      stat: {
-        channel: 'hn',
-        label: CHANNEL_LABELS.hn,
-        status: 'skipped',
-        count: 0,
-        message: '无适用英文 HN 关键词'
-      },
-      items: []
-    }
-  }
+  if (!query) return { stat: hnStat('skipped', 0, '无适用英文 HN 关键词'), items: [] }
 
   try {
+    if (intent === 'learn') {
+      const core = extractCoreLearnTopic(query)
+      const curatedAgeDays = timeRange === '24h' ? 1 : timeRange === '7d' ? 7 : 1095
+      const [baseRes, bestRes, learnRes] = await Promise.allSettled([
+        queryHnStories(query, timeRange, signal),
+        core ? queryHnStories(`${core} best resources`, 'all', signal, { minPoints: 15, maxAgeDays: curatedAgeDays }) : Promise.resolve([]),
+        core ? queryHnStories(`learn ${core}`, 'all', signal, { minPoints: 20, maxAgeDays: curatedAgeDays }) : Promise.resolve([])
+      ])
+      const allFailed = baseRes.status === 'rejected' && bestRes.status === 'rejected' && learnRes.status === 'rejected'
+      if (allFailed) throw baseRes.reason
+      const deduped = new Map<string, KeywordSearchItem>()
+      const rawPool = [
+        ...(bestRes.status === 'fulfilled' ? bestRes.value : []),
+        ...(learnRes.status === 'fulfilled' ? learnRes.value : []),
+        ...(baseRes.status === 'fulfilled' ? baseRes.value : [])
+      ]
+      for (const item of rawPool) {
+        if (deduped.has(item.url)) continue
+        const isCommunityPick = (item.metrics.points ?? 0) >= 20 || /^(?:ask|show)\s+hn\b/i.test(item.title)
+        deduped.set(item.url, isCommunityPick ? { ...item, qualityHints: [...new Set([...(item.qualityHints ?? []), '社区口碑'])] } : item)
+        if (deduped.size >= 12) break
+      }
+      const items = [...deduped.values()].sort((a, b) => {
+        const askA = /^ask\s+hn\b/i.test(a.title) ? 1 : 0
+        const askB = /^ask\s+hn\b/i.test(b.title) ? 1 : 0
+        if (askA !== askB) return askB - askA
+        return (b.metrics.points ?? 0) - (a.metrics.points ?? 0)
+      })
+      return { stat: hnStat(items.length > 0 ? 'ok' : 'empty', items.length, items.length > 0 ? null : 'HN 暂无相关讨论'), items }
+    }
+
     let items = await queryHnStories(query, timeRange, signal)
     let relaxed = false
     if (items.length === 0 && (timeRange === '24h' || timeRange === '7d') && !signal?.aborted) {
       items = await queryHnStories(query, 'all', signal)
       relaxed = items.length > 0
     }
-
-    return {
-      stat: {
-        channel: 'hn',
-        label: CHANNEL_LABELS.hn,
-        status: items.length > 0 ? 'ok' : 'empty',
-        count: items.length,
-        message:
-          items.length > 0
-            ? relaxed
-              ? '近时段无新帖，已展示 HN 历史高赞讨论'
-              : null
-            : 'HN 暂无相关讨论'
-      },
-      items
-    }
+    const msg = items.length > 0 ? (relaxed ? '近时段无新帖，已展示 HN 历史高赞讨论' : null) : 'HN 暂无相关讨论'
+    return { stat: hnStat(items.length > 0 ? 'ok' : 'empty', items.length, msg), items }
   } catch (error) {
-    return {
-      stat: {
-        channel: 'hn',
-        label: CHANNEL_LABELS.hn,
-        status: 'failed',
-        count: 0,
-        message: error instanceof Error ? error.message : 'HN 检索失败'
-      },
-      items: []
-    }
+    return { stat: hnStat('failed', 0, error instanceof Error ? error.message : 'HN 检索失败'), items: [] }
   }
 }

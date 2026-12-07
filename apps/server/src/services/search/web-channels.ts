@@ -1,6 +1,7 @@
 import type {
   KeywordSearchChannel,
   KeywordSearchChannelStat,
+  KeywordSearchIntent,
   KeywordSearchItem,
   KeywordSearchScope,
   KeywordSearchTimeRange
@@ -15,8 +16,11 @@ import type { ResolvedModelConfig } from '../model-config/service.js'
 import {
   extractTagsFromText,
   inferExactDateFromTextOrUrl,
+  isContentFarmOrCourseSpam,
+  isCourseLeadSpamText,
   isGuideUrlBlocked,
   isHardNoise,
+  isOfficialOrCuratedLearnHost,
   isResellerOrAd,
   parseGoogleNewsRssTitle
 } from './channels.js'
@@ -236,14 +240,19 @@ export async function runAiWebSearchChannel(
   _timeRange: KeywordSearchTimeRange,
   signal?: AbortSignal,
   resolvedModelConfig?: ResolvedModelConfig | null,
-  keywords: string[] = []
+  keywords: string[] = [],
+  intent?: KeywordSearchIntent
 ): Promise<{ stat: KeywordSearchChannelStat; items: KeywordSearchItem[] }> {
   const tokens = cleanText(query).split(/\s+/).filter(Boolean)
   const compactQuery = tokens.slice(0, 10).join(' ')
   const webPrompt =
-    tokens.length <= 3
-      ? `${compactQuery} ${scope === 'domestic' ? '攻略 官网' : 'official guide OR pricing'}`
-      : compactQuery
+    intent === 'learn'
+      ? tokens.length <= 3
+        ? `${compactQuery} ${scope === 'domestic' ? '官方文档 路线 教程' : 'official documentation OR roadmap OR tutorial'}`
+        : compactQuery
+      : tokens.length <= 3
+        ? `${compactQuery} ${scope === 'domestic' ? '攻略 官网' : 'official guide OR pricing'}`
+        : compactQuery
   const enCompact = (compactQuery.match(/[A-Za-z0-9._+-]+/g) ?? []).slice(0, 6).join(' ')
   const hasCjk = /[\u4e00-\u9fff]/.test(compactQuery)
   const canUseLlmWeb = Boolean(
@@ -314,13 +323,33 @@ export async function runAiWebSearchChannel(
       author: null,
       publishedAt: hit.publishedAt ?? inferExactDateFromTextOrUrl(combined, url),
       metrics: {},
-      isAdOrReseller: isResellerOrAd(combined),
+      isAdOrReseller: isResellerOrAd(combined) || (intent === 'learn' && isCourseLeadSpamText(combined)),
       tags: extractTagsFromText(combined)
     })
   }
 
+  type AppendableHit = {
+    title: string
+    url: string
+    snippet: string
+    sourceName: string
+    publishedAt?: string | null
+  }
+  const orderHitsForLearn = (list: readonly AppendableHit[]): AppendableHit[] =>
+    intent === 'learn'
+      ? [...list].sort((a, b) => {
+          const score = (h: AppendableHit) =>
+            isOfficialOrCuratedLearnHost(h.url)
+              ? 0
+              : isContentFarmOrCourseSpam(h.url, `${h.title} ${h.snippet}`)
+                ? 2
+                : 1
+          return score(a) - score(b)
+        })
+      : [...list]
+
   if (llmRes.status === 'fulfilled') {
-    for (const hit of llmRes.value)
+    for (const hit of orderHitsForLearn(llmRes.value))
       appendHit(hit, scope === 'domestic' ? 'domestic' : 'overseas', true)
   }
   if (gnewsEnRes.status === 'fulfilled') {
@@ -330,7 +359,7 @@ export async function runAiWebSearchChannel(
     for (const entry of gnewsZhRes.value) appendHit(entry.hit, entry.region, true)
   }
   if (sogouRes.status === 'fulfilled') {
-    for (const hit of sogouRes.value) appendHit(hit, 'domestic', true)
+    for (const hit of orderHitsForLearn(sogouRes.value)) appendHit(hit, 'domestic', true)
   }
 
   const items = [...deduped.values()]
@@ -402,15 +431,20 @@ export function buildCompactCommunityQuery(query: string, maxTerms = 3): string 
   return selected.join(' ')
 }
 
-/** 定向抓中文高信噪技术/羊毛社区（Linux.do / V2EX / 少数派），补充中文攻略通道。 */
+/** 定向抓中文高信噪技术/羊毛社区（Linux.do / V2EX / 少数派；learn 模式补充掘金/阮一峰），补充中文攻略通道。 */
 export async function fetchCommunityGuideHints(
   query: string,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  intent?: KeywordSearchIntent
 ): Promise<SearchHit[]> {
   try {
     const compact = buildCompactCommunityQuery(query, 3)
     if (!compact) return []
-    const q = `${compact} (site:linux.do OR site:v2ex.com OR site:sspai.com)`
+    const sites =
+      intent === 'learn'
+        ? '(site:linux.do OR site:v2ex.com OR site:sspai.com OR site:juejin.cn OR site:ruanyifeng.com)'
+        : '(site:linux.do OR site:v2ex.com OR site:sspai.com)'
+    const q = `${compact} ${sites}`
     const r = await proxyFetch(
       `https://cn.bing.com/search?q=${encodeURIComponent(q)}`,
       {

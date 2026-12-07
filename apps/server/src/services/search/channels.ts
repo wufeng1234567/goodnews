@@ -1,6 +1,7 @@
 import type {
   KeywordSearchChannel,
   KeywordSearchChannelStat,
+  KeywordSearchIntent,
   KeywordSearchItem,
   KeywordSearchPlan,
   KeywordSearchTimeRange,
@@ -64,30 +65,10 @@ export function formatYmd(date: Date): string {
 }
 
 const EN_MONTHS: Record<string, string> = {
-  jan: '01',
-  january: '01',
-  feb: '02',
-  february: '02',
-  mar: '03',
-  march: '03',
-  apr: '04',
-  april: '04',
-  may: '05',
-  jun: '06',
-  june: '06',
-  jul: '07',
-  july: '07',
-  aug: '08',
-  august: '08',
-  sep: '09',
-  sept: '09',
-  september: '09',
-  oct: '10',
-  october: '10',
-  nov: '11',
-  november: '11',
-  dec: '12',
-  december: '12'
+  jan: '01', january: '01', feb: '02', february: '02', mar: '03', march: '03',
+  apr: '04', april: '04', may: '05', jun: '06', june: '06', jul: '07', july: '07',
+  aug: '08', august: '08', sep: '09', sept: '09', september: '09',
+  oct: '10', october: '10', nov: '11', november: '11', dec: '12', december: '12'
 }
 
 function buildValidYmd(yearRaw: string, monthRaw: string, dayRaw: string): string | null {
@@ -158,21 +139,54 @@ const HARD_NOISE_RE =
 
 const BLOCKED_GUIDE_PATH_RE = /\/(?:intl|webhp|sign_in|login|signin|auth)\b/i
 const BLOCKED_GUIDE_HOSTS = [
-  'baike.baidu.com',
-  'hanyu.baidu.com',
-  'dict.baidu.com',
-  'zdic.net',
-  'stargazers.cn',
-  'codekk.com',
-  'stringers.io',
-  'kkgithub.com',
-  'bgithub.xyz',
-  'dgithub.xyz',
-  'gitclone.com',
-  'githubfast.com',
-  'gitcode.net',
-  'blog.gitcode.com'
+  'baike.baidu.com', 'hanyu.baidu.com', 'dict.baidu.com', 'zdic.net', 'stargazers.cn',
+  'codekk.com', 'stringers.io', 'kkgithub.com', 'bgithub.xyz', 'dgithub.xyz',
+  'gitclone.com', 'githubfast.com', 'gitcode.net', 'blog.gitcode.com'
 ]
+
+const CONTENT_FARM_HOSTS = [
+  'csdn.net', 'jb51.net', '51cto.com', 'php.cn', 'w3cschool.cn',
+  'tutorialspoint.com', 'javatpoint.com', 'geeksforgeeks.org'
+]
+
+const COURSE_LEAD_SPAM_RE =
+  /评论区扣\s*6|私信领资料|免费领取全套视频|加\s*[vV]领资料|加微信领|3天精通|速成班报名/i
+
+const OFFICIAL_CURATED_LEARN_HOSTS = [
+  'roadmap.sh', 'developer.mozilla.org', 'learn.microsoft.com', 'react.dev', 'vuejs.org',
+  'doc.rust-lang.org', 'rust-lang.org', 'go.dev', 'typescriptlang.org', 'python.org',
+  'nextjs.org', 'vite.dev', 'kubernetes.io', 'pytorch.org', 'huggingface.co', 'karpathy.ai',
+  'missing.csail.mit.edu', 'ocw.mit.edu', 'cs50.harvard.edu', 'refactoring.guru',
+  'ruanyifeng.com', 'wangdoc.com', 'hello-algo.com'
+]
+
+function normalizeUrlHostname(rawUrl: string): string | null {
+  try {
+    return new URL(rawUrl).hostname.toLowerCase().replace(/^www\./, '')
+  } catch {
+    return null
+  }
+}
+
+export function isCourseLeadSpamText(text: string): boolean {
+  return Boolean(text) && COURSE_LEAD_SPAM_RE.test(text)
+}
+
+/** 识别典型 SEO 内容农场域名与低质卖课引流话术（不拦截独立博客、掘金、V2EX、Linux.do）。 */
+export function isContentFarmOrCourseSpam(url: string, text = ''): boolean {
+  const host = normalizeUrlHostname(url)
+  if (host && CONTENT_FARM_HOSTS.some((d) => host === d || host.endsWith(`.${d}`))) return true
+  return isCourseLeadSpamText(text)
+}
+
+/** 识别官方文档与公认硬核学习源域名。 */
+export function isOfficialOrCuratedLearnHost(url: string): boolean {
+  const host = normalizeUrlHostname(url)
+  if (!host) return false
+  if (CONTENT_FARM_HOSTS.some((d) => host === d || host.endsWith(`.${d}`))) return false
+  if (OFFICIAL_CURATED_LEARN_HOSTS.some((d) => host === d || host.endsWith(`.${d}`))) return true
+  return /^(?:docs|developer|developers)\.[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(host)
+}
 
 export function isResellerOrAd(text: string): boolean {
   return RESELLER_AD_RE.test(text)
@@ -538,17 +552,12 @@ export async function runZhGuidesChannel(
   query: string | null,
   timeRange: KeywordSearchTimeRange = '30d',
   signal?: AbortSignal,
-  resolvedModelConfig?: ResolvedModelConfig | null
+  resolvedModelConfig?: ResolvedModelConfig | null,
+  intent?: KeywordSearchIntent
 ): Promise<{ stat: KeywordSearchChannelStat; items: KeywordSearchItem[] }> {
   if (!query) {
     return {
-      stat: {
-        channel: 'zh_guides',
-        label: CHANNEL_LABELS.zh_guides,
-        status: 'skipped',
-        count: 0,
-        message: '当前范围未启用中文攻略'
-      },
+      stat: { channel: 'zh_guides', label: CHANNEL_LABELS.zh_guides, status: 'skipped', count: 0, message: '当前范围未启用中文攻略' },
       items: []
     }
   }
@@ -559,29 +568,22 @@ export async function runZhGuidesChannel(
         ? '&filters=ex1%3a%22ez1%22'
         : timeRange === '7d'
           ? '&filters=ex1%3a%22ez2%22'
-          : timeRange === '30d'
+          : timeRange === '30d' && intent !== 'learn'
             ? '&filters=ex1%3a%22ez3%22'
             : ''
     const engineQuery = buildCompactCommunityQuery(query, 4) || query
     const fetchBing = async () => {
       const r = await proxyFetch(
         `https://cn.bing.com/search?q=${encodeURIComponent(engineQuery)}${bingFilter}`,
-        {
-          headers: { 'user-agent': UA, 'accept-language': 'zh-CN,zh;q=0.9' },
-          signal: buildTimeout(HTTP_TIMEOUT_MS, signal)
-        },
+        { headers: { 'user-agent': UA, 'accept-language': 'zh-CN,zh;q=0.9' }, signal: buildTimeout(HTTP_TIMEOUT_MS, signal) },
         { mode: 'auto' }
       )
       return r.ok ? parseBingHtml(await r.text()) : []
     }
-
     const fetchSogou = async () => {
       const r = await proxyFetch(
         `https://www.sogou.com/web?query=${encodeURIComponent(engineQuery)}`,
-        {
-          headers: { 'user-agent': UA, 'accept-language': 'zh-CN,zh;q=0.9' },
-          signal: buildTimeout(HTTP_TIMEOUT_MS, signal)
-        },
+        { headers: { 'user-agent': UA, 'accept-language': 'zh-CN,zh;q=0.9' }, signal: buildTimeout(HTTP_TIMEOUT_MS, signal) },
         { mode: 'auto' }
       )
       return r.ok ? parseSogouHtml(await r.text()) : []
@@ -589,33 +591,36 @@ export async function runZhGuidesChannel(
 
     const [directCommunityItems, communityHits, bingHits, sogouHits] = await Promise.all([
       searchDirectZhCommunities(query, signal).catch(() => []),
-      fetchCommunityGuideHints(query, signal).catch(() => []),
+      fetchCommunityGuideHints(query, signal, intent).catch(() => []),
       fetchBing().catch(() => []),
       fetchSogou().catch(() => [])
     ])
 
     const deduped = new Map<string, KeywordSearchItem>()
     for (const directItem of directCommunityItems) {
-      if (!deduped.has(directItem.url)) {
-        deduped.set(directItem.url, directItem)
-      }
+      if (!deduped.has(directItem.url)) deduped.set(directItem.url, directItem)
       if (deduped.size >= 12) break
     }
     const appendGuideHits = (
-      hits: Array<{
-        title: string
-        url: string
-        snippet: string
-        sourceName: string
-        publishedAt?: string | null
-      }>
+      hits: Array<{ title: string; url: string; snippet: string; sourceName: string; publishedAt?: string | null }>
     ) => {
-      for (const hit of hits) {
+      const ordered =
+        intent === 'learn'
+          ? [...hits].sort((a, b) => {
+              const rank = (h: { url: string; title: string; snippet: string }) =>
+                isOfficialOrCuratedLearnHost(h.url)
+                  ? 0
+                  : isContentFarmOrCourseSpam(h.url, `${h.title} ${h.snippet}`)
+                    ? 2
+                    : 1
+              return rank(a) - rank(b)
+            })
+          : hits
+      for (const hit of ordered) {
         const url = normalizeGlobalUrl(hit.url)
-        if (isGuideUrlBlocked(url)) continue
+        if (isGuideUrlBlocked(url) || deduped.has(url)) continue
         const combined = cleanText(`${hit.title} ${hit.snippet}`)
         if (isHardNoise(combined) || !matchesGuideQuery(combined, query)) continue
-        if (deduped.has(url)) continue
         deduped.set(url, {
           id: makeItemId('zh_guides', url),
           channel: 'zh_guides',
@@ -628,7 +633,7 @@ export async function runZhGuidesChannel(
           author: null,
           publishedAt: hit.publishedAt ?? inferExactDateFromTextOrUrl(combined, url),
           metrics: {},
-          isAdOrReseller: isResellerOrAd(combined),
+          isAdOrReseller: isResellerOrAd(combined) || (intent === 'learn' && isCourseLeadSpamText(combined)),
           tags: extractTagsFromText(combined)
         })
         if (deduped.size >= 12) break
@@ -638,14 +643,10 @@ export async function runZhGuidesChannel(
     appendGuideHits([...communityHits, ...sogouHits, ...bingHits])
 
     // Bing/搜狗/直连社区几乎无命中时才调用网关内置 web_search 短超时补搜，避免与 web 通道争抢网关带宽
-    if (
-      deduped.size < 2 &&
-      resolvedModelConfig &&
-      llmWebSearchProvider.isAvailable(resolvedModelConfig) &&
-      !signal?.aborted
-    ) {
+    if (deduped.size < 2 && resolvedModelConfig && llmWebSearchProvider.isAvailable(resolvedModelConfig) && !signal?.aborted) {
       try {
-        const webHits = await llmWebSearchProvider.search(`${query} 攻略 教程 2026`, {
+        const webQuery = intent === 'learn' ? `${query} 官方文档 路线 教程` : `${query} 攻略 教程 2026`
+        const webHits = await llmWebSearchProvider.search(webQuery, {
           limit: 6,
           signal: buildTimeout(8_000, signal),
           config: resolvedModelConfig

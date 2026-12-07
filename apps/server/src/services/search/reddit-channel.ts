@@ -1,6 +1,7 @@
 import type {
   KeywordSearchChannel,
   KeywordSearchChannelStat,
+  KeywordSearchIntent,
   KeywordSearchItem,
   KeywordSearchTimeRange
 } from '@goodnews/contracts'
@@ -83,10 +84,21 @@ export type RedditChannelOverrides = {
   nowMs?: number
   db?: Db
   keywords?: string[]
+  intent?: KeywordSearchIntent
+}
+
+const REDDIT_LEARN_CUE_RE = /\b(?:learn|resources?|roadmap|books?|guides?|tutorials?|courses?)\b/i
+
+function appendLearnRedditCue(base: string, intent?: KeywordSearchIntent): string {
+  if (intent !== 'learn' || !base || REDDIT_LEARN_CUE_RE.test(base)) return base
+  return `${base} (learn OR resources OR roadmap OR book OR guide)`
 }
 
 /** 结合查询品牌/主题词推断全小写目标 Reddit 子版块（Arctic Shift 严格要求 subreddit 小写）。 */
-export function inferRedditSubredditsForQuery(query: string): string[] {
+export function inferRedditSubredditsForQuery(
+  query: string,
+  intent?: KeywordSearchIntent
+): string[] {
   const subs: string[] = []
   const add = (sub: string) => {
     const clean = sub.toLowerCase()
@@ -95,6 +107,33 @@ export function inferRedditSubredditsForQuery(query: string): string[] {
   const explicit = query.match(/\br\/([A-Za-z0-9_]{2,30})\b/gi) ?? []
   for (const m of explicit) add(m.slice(2))
 
+  if (/\brust\b|rustlang|cargo/i.test(query)) {
+    add('rust')
+    if (intent === 'learn') add('learnrust')
+  }
+  if (/\btypescript\b/i.test(query)) {
+    add('typescript')
+  }
+  if (/\b(?:react|vue|nextjs|next\.js|vite|frontend|webdev|javascript|css|html)\b|前端/i.test(query)) {
+    add('webdev')
+  }
+  if (/\b(?:machine\s*learning|deep\s*learning|pytorch|tensorflow|nlp|transformer|karpathy)\b|机器学习|深度学习/i.test(query)) {
+    add('machinelearning')
+  }
+  if (/\b(?:kubernetes|k8s|helm)\b/i.test(query)) {
+    add('kubernetes')
+    add('devops')
+  }
+  if (/\b(?:devops|docker|terraform|linux)\b|运维|云原生/i.test(query)) {
+    add('devops')
+  }
+  if (/\b(?:python|django|fastapi)\b/i.test(query)) {
+    if (intent === 'learn') add('learnpython')
+    add('python')
+  }
+  if (/\b(?:golang|go)\b/i.test(query)) {
+    add('golang')
+  }
   if (/claude|anthropic/i.test(query)) {
     add('claudeai')
     add('anthropic')
@@ -111,8 +150,12 @@ export function inferRedditSubredditsForQuery(query: string): string[] {
     add('cursor')
     add('chatgptcoding')
   }
-  if (/deepseek|qwen|llama|ollama|vllm|mistral|gguf|本地|开源/i.test(query)) {
+  if (/deepseek|qwen|llama|ollama|vllm|mistral|gguf|huggingface|rag|本地|开源|大模型/i.test(query)) {
     add('localllama')
+  }
+  if (intent === 'learn') {
+    add('learnprogramming')
+    return subs.slice(0, 3)
   }
   if (subs.length === 0) {
     add('localllama')
@@ -310,21 +353,23 @@ async function runFastZeroKeyRedditRecall(params: {
   compact: string
   fullQuery: string
   keywords: string[]
+  intent?: KeywordSearchIntent
   db?: Db
   signal?: AbortSignal
   resolvedModelConfig?: ResolvedModelConfig | null
   fetchImpl: typeof proxyFetch
   htmlSearchImpl: typeof htmlEnginesProvider.search
 }): Promise<KeywordSearchItem[]> {
-  const { compact, fullQuery, keywords, db, signal, resolvedModelConfig, fetchImpl, htmlSearchImpl } =
+  const { compact, fullQuery, keywords, intent, db, signal, resolvedModelConfig, fetchImpl, htmlSearchImpl } =
     params
   if (!compact || signal?.aborted) return []
   const zeroKeySignal = buildTimeout(REDDIT_ZERO_KEY_TIMEOUT_MS, signal)
   const arcticSignal = buildTimeout(REDDIT_ARCTIC_TIMEOUT_MS, signal)
   const effectiveKeywords = keywords.length > 0 ? keywords : splitSearchKeywords(fullQuery)
+  const webCompact = appendLearnRedditCue(compact, intent)
 
   const fetchArcticShiftReddit = async (): Promise<KeywordSearchItem[]> => {
-    const subs = inferRedditSubredditsForQuery(fullQuery).slice(0, 1)
+    const subs = inferRedditSubredditsForQuery(fullQuery, intent).slice(0, intent === 'learn' ? 2 : 1)
     const out: KeywordSearchItem[] = []
     for (const sub of subs) {
       if (arcticSignal.aborted) break
@@ -350,11 +395,19 @@ async function runFastZeroKeyRedditRecall(params: {
         out.push(item)
       }
     }
+    if (intent === 'learn') {
+      out.sort((a, b) => {
+        const learnA = REDDIT_LEARN_CUE_RE.test(`${a.title} ${a.summary}`) ? 1 : 0
+        const learnB = REDDIT_LEARN_CUE_RE.test(`${b.title} ${b.summary}`) ? 1 : 0
+        if (learnA !== learnB) return learnB - learnA
+        return (b.metrics.points ?? 0) - (a.metrics.points ?? 0)
+      })
+    }
     return out
   }
 
   const fetchGnewsReddit = async (): Promise<KeywordSearchItem[]> => {
-    const rssUrl = `https://news.google.com/rss/search?q=${encodeURIComponent(`site:reddit.com ${compact}`)}&hl=en-US&gl=US&ceid=US:en`
+    const rssUrl = `https://news.google.com/rss/search?q=${encodeURIComponent(`site:reddit.com ${webCompact}`)}&hl=en-US&gl=US&ceid=US:en`
     const res = await fetchImpl(
       rssUrl,
       {
@@ -423,7 +476,7 @@ async function runFastZeroKeyRedditRecall(params: {
   }
 
   const fetchHtmlReddit = async (): Promise<KeywordSearchItem[]> => {
-    const htmlHits = await htmlSearchImpl(`site:reddit.com ${compact}`, {
+    const htmlHits = await htmlSearchImpl(`site:reddit.com ${webCompact}`, {
       limit: 8,
       signal: zeroKeySignal,
       config: resolvedModelConfig ?? null
@@ -490,13 +543,14 @@ export async function runRedditChannel(
   const llmSearchImpl =
     overrides?.llmSearchFn ?? llmWebSearchProvider.search.bind(llmWebSearchProvider)
   const nowMs = overrides?.nowMs ?? Date.now()
+  const intent = overrides?.intent
 
   let directError: string | null = null
   if (useCircuitBreaker && nowMs < redditDirectCooldownUntil) {
     directError = 'Reddit 直连冷却中 (403)'
   } else {
-    const t = redditTimeParam(timeRange)
-    const qParam = encodeURIComponent(cleanQuery)
+    const t = intent === 'learn' && timeRange === '30d' ? 'year' : redditTimeParam(timeRange)
+    const qParam = encodeURIComponent(appendLearnRedditCue(cleanQuery, intent))
     for (const host of ['https://www.reddit.com', 'https://old.reddit.com']) {
       try {
         const res = await fetchImpl(
@@ -543,6 +597,7 @@ export async function runRedditChannel(
       compact,
       fullQuery: cleanQuery,
       keywords: overrides?.keywords ?? [],
+      ...(intent ? { intent } : {}),
       ...(overrides?.db ? { db: overrides.db } : {}),
       ...(signal ? { signal } : {}),
       resolvedModelConfig: resolvedModelConfig ?? null,

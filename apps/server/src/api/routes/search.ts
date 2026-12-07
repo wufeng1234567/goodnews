@@ -14,7 +14,7 @@ const searchBodySchema = z.object({
   query: z.string().trim().min(1, '请输入搜索关键词').max(200),
   scope: z.enum(['all', 'overseas', 'domestic']).optional(),
   timeRange: z.enum(['24h', '7d', '30d', '90d', 'all']).optional(),
-  focusPreset: z.enum(['auto', 'deals', 'pitfalls', 'alternatives', 'tech_updates']).optional(),
+  focusPreset: z.enum(['auto', 'deals', 'learn', 'pitfalls', 'alternatives', 'tech_updates']).optional(),
   customPrompt: z.string().trim().max(240).optional(),
   channels: z
     .array(z.enum(['x', 'reddit', 'web', 'domestic_news', 'zh_guides', 'github', 'hn']))

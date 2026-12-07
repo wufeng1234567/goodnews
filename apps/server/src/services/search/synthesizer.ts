@@ -74,6 +74,11 @@ const FOCUS_ANGLE_PROMPTS: Record<
     instruction:
       'Focus Angle (DEALS): Prioritize free quotas, student/educator discounts, regional pricing differences, official promos, and concrete step-by-step claiming paths.'
   },
+  learn: {
+    base: 'general',
+    instruction:
+      'Focus Angle (LEARN): Prioritize official documentation, actively maintained GitHub repos/roadmaps, classic books/courses, and community-vetted high-signal tutorials (HN/Reddit/independent dev blogs). Explicitly ignore SEO content farms and paid course-lead spam. Organize takeaways as actionable learning steps or curated resources with clear prerequisites and pitfalls.'
+  },
   pitfalls: {
     base: 'general',
     instruction:
@@ -96,8 +101,9 @@ function buildSynthesisSystemPrompt(
   focusPreset?: KeywordSearchFocusPreset,
   customPrompt?: string
 ): string {
-  const presetSpec =
-    focusPreset && focusPreset !== 'auto' ? FOCUS_ANGLE_PROMPTS[focusPreset] : null
+  const effectivePreset =
+    focusPreset && focusPreset !== 'auto' ? focusPreset : intent === 'learn' ? 'learn' : null
+  const presetSpec = effectivePreset ? FOCUS_ANGLE_PROMPTS[effectivePreset] : null
   const useDealsBase = presetSpec ? presetSpec.base === 'deals' : intent === 'deals'
   const parts = [useDealsBase ? DEALS_SYNTHESIS_PROMPT : GENERAL_SYNTHESIS_PROMPT]
   if (presetSpec) parts.push(presetSpec.instruction)
@@ -201,13 +207,18 @@ function sampleItemsForSynthesis(
   const nonAds = items.filter((i) => !i.isAdOrReseller)
   const pool = nonAds.length >= 6 ? nonAds : items
   const wantsApiOrCode = /\bapi\b|github|开源|代码|repo|cli/i.test(query)
+  const useLearnCaps =
+    focusPreset === 'learn' || ((!focusPreset || focusPreset === 'auto') && intent === 'learn')
   const useDealsCaps =
+    !useLearnCaps &&
     (focusPreset === 'deals' ||
       ((!focusPreset || focusPreset === 'auto') && intent === 'deals')) &&
     !wantsApiOrCode
-  const caps: Record<string, number> = useDealsCaps
-    ? { x: 20, domestic_news: 6, zh_guides: 5, github: 0, hn: 2 }
-    : { x: 14, domestic_news: 8, zh_guides: 5, github: 3, hn: 3 }
+  const caps: Record<string, number> = useLearnCaps
+    ? { github: 6, hn: 5, reddit: 4, web: 5, zh_guides: 5, x: 4, domestic_news: 1 }
+    : useDealsCaps
+      ? { x: 20, domestic_news: 6, zh_guides: 5, github: 0, hn: 2 }
+      : { x: 14, domestic_news: 8, zh_guides: 5, github: 3, hn: 3 }
 
   const buckets = new Map<string, KeywordSearchItem[]>()
   for (const item of pool) {
@@ -241,14 +252,21 @@ function sampleItemsForSynthesis(
 function formatItemForPrompt(item: KeywordSearchItem, idx: number): string {
   const flag = item.isAdOrReseller ? 'AD_SUSPECT' : 'OK'
   const date = item.publishedAt ? item.publishedAt.slice(0, 10) : '-'
+  const signals: string[] = []
+  if (item.reputation?.tier === 'caution') signals.push('REPUTATION_CAUTION')
+  else if (item.reputation?.tier === 'trusted') signals.push('REPUTATION_TRUSTED')
+  if (item.qualityHints && item.qualityHints.length > 0) {
+    signals.push(item.qualityHints.slice(0, 3).join('/'))
+  }
+  const signalSuffix = signals.length > 0 ? ` | [${signals.join(', ')}]` : ''
   if (item.channel === 'x' && item.summary.trim()) {
     const fullBody = item.summary.replace(/"/g, "'").replace(/\s+/g, ' ').slice(0, 280)
-    return `[${idx}] x | ${item.sourceName} | ${flag} | ${date} | ${fullBody}`
+    return `[${idx}] x | ${item.sourceName} | ${flag} | ${date}${signalSuffix} | ${fullBody}`
   }
   const safeTitle = item.title.replace(/"/g, "'").replace(/\s+/g, ' ').slice(0, 150)
   const safeSummary = item.summary.replace(/"/g, "'").replace(/\s+/g, ' ').slice(0, 130)
   const body = safeSummary && safeSummary !== safeTitle ? `${safeTitle} | ${safeSummary}` : safeTitle
-  return `[${idx}] ${item.channel} | ${item.sourceName} | ${flag} | ${date} | ${body}`
+  return `[${idx}] ${item.channel} | ${item.sourceName} | ${flag} | ${date}${signalSuffix} | ${body}`
 }
 
 async function translateEnglishBriefs(params: {

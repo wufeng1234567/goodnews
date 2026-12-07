@@ -1,15 +1,9 @@
 import { randomUUID } from 'node:crypto'
 import type {
-  KeywordSearchChannel,
-  KeywordSearchChannelStat,
-  KeywordSearchFocusPreset,
-  KeywordSearchHistoryEntry,
-  KeywordSearchItem,
-  KeywordSearchReport,
-  KeywordSearchScope,
-  KeywordSearchStreamEvent,
-  KeywordSearchTimeRange,
-  KeywordSearchXStatus
+  KeywordSearchChannel, KeywordSearchChannelStat, KeywordSearchFocusPreset,
+  KeywordSearchHistoryEntry, KeywordSearchIntent, KeywordSearchItem,
+  KeywordSearchItemReputation, KeywordSearchReport, KeywordSearchScope,
+  KeywordSearchStreamEvent, KeywordSearchTimeRange, KeywordSearchXStatus
 } from '@goodnews/contracts'
 import type { Db } from '../../infra/db/connection.js'
 import type { PlatformLoginService } from '../credentials/login-service.js'
@@ -18,17 +12,19 @@ import type { XAccountService } from '../credentials/x-accounts.js'
 import type { XAccountScheduler } from '../credentials/x-scheduler.js'
 import { buildTitleKey } from '../hot/triage/layer1-clean.js'
 import { IntelMemoryStore } from '../intel/memory-store.js'
+import { buildReputationLookupFromDb, type ReputationLookupFn } from '../intel/reputation.js'
 import type { LlmClient } from '../llm/client.js'
 import type { ModelConfigService } from '../model-config/service.js'
 import type { XSearchApiConfigService } from '../x-public/search-api-config.js'
 import {
-  CHANNEL_LABELS, TIME_RANGE_HOURS, runDomesticNewsChannel,
-  runGithubChannel, runHnChannel, runXSearchChannel, runZhGuidesChannel
+  CHANNEL_LABELS, TIME_RANGE_HOURS, isContentFarmOrCourseSpam, isCourseLeadSpamText,
+  isOfficialOrCuratedLearnHost, runDomesticNewsChannel, runGithubChannel,
+  runHnChannel, runXSearchChannel, runZhGuidesChannel
 } from './channels.js'
 import { runAiWebSearchChannel, runRedditChannel } from './web-channels.js'
 import {
   countSpecificTopicHits, expandTokenSynonyms, extractPrimaryEntityAnchors,
-  matchesQueryRelevance, matchesVariantInText, planKeywordSearch
+  isGenericSearchModifier, matchesQueryRelevance, matchesVariantInText, planKeywordSearch
 } from './planner.js'
 import { synthesizeKeywordSearch } from './synthesizer.js'
 import { getXPoolLastRefreshedAt } from './x-local-pool.js'
@@ -84,11 +80,150 @@ export function countKeywordMatches(item: KeywordSearchItem, keywords: string[])
   return matches
 }
 
-function itemScore(item: KeywordSearchItem, nowMs: number, keywords: string[]): number {
+const THREE_YEARS_MS = 3 * 365 * 86_400_000
+const CURATED_ZH_COMMUNITY_HOST_RE = /(?:^|\.)(?:linux\.do|v2ex\.com|sspai\.com|juejin\.cn)$/i
+
+export type DedupeAndSortOptions = {
+  intent?: KeywordSearchIntent
+  reputationLookup?: ReputationLookupFn
+  nowMs?: number
+}
+
+function safeItemHost(rawUrl: string): string {
+  try {
+    return new URL(rawUrl).hostname.toLowerCase().replace(/^www\./, '')
+  } catch {
+    return ''
+  }
+}
+
+function isGithubRepoUrl(item: KeywordSearchItem): boolean {
+  return item.channel === 'github' && !/\/(?:issues|pull|discussions)\//i.test(item.url)
+}
+
+function enrichItemQualityAndReputation(
+  item: KeywordSearchItem,
+  nowMs: number,
+  intent?: KeywordSearchIntent,
+  reputationLookup?: ReputationLookupFn
+): KeywordSearchItem {
+  const repEntry = reputationLookup?.({ author: item.author, url: item.url }) ?? null
+  let reputation: KeywordSearchItemReputation | undefined = item.reputation
+  if (repEntry && (repEntry.tier === 'caution' || repEntry.tier === 'trusted')) {
+    const fallbackReason =
+      repEntry.tier === 'caution'
+        ? `历史溯源存在 ${repEntry.contradictsCount} 次反驳/翻车记录`
+        : `历史溯源获 ${repEntry.supportsCount} 次实证支持`
+    reputation = {
+      score: repEntry.score,
+      tier: repEntry.tier,
+      contradictsCount: repEntry.contradictsCount,
+      supportsCount: repEntry.supportsCount,
+      reason: repEntry.latestWarning?.trim() || fallbackReason
+    }
+  }
+
+  const hints = new Set<string>(item.qualityHints ?? [])
+  let isAdOrReseller = item.isAdOrReseller
+  if (reputation?.tier === 'caution') hints.add('历史翻车预警')
+  else if (reputation?.tier === 'trusted') hints.add('历史可信源')
+
+  if (intent === 'learn') {
+    const combined = `${item.title} ${item.summary} ${item.zhBrief ?? ''}`
+    const courseSpam = isCourseLeadSpamText(combined)
+    const farmOrSpam = isContentFarmOrCourseSpam(item.url, combined)
+    if (farmOrSpam) {
+      hints.add('内容农场降权')
+      if (courseSpam) isAdOrReseller = true
+    }
+    if (isOfficialOrCuratedLearnHost(item.url)) hints.add('官方一手')
+    if (isGithubRepoUrl(item) && item.publishedAt) {
+      const ageDays = (nowMs - new Date(item.publishedAt).getTime()) / 86_400_000
+      if (Number.isFinite(ageDays) && ageDays <= 548 && (ageDays <= 180 || (item.metrics.stars ?? 0) >= 500)) {
+        hints.add('活跃维护')
+      }
+    }
+    const isCommunityPick =
+      (item.channel === 'hn' && ((item.metrics.points ?? 0) >= 20 || /^(?:ask|show)\s+hn\b/i.test(item.title))) ||
+      (item.channel === 'reddit' && ((item.metrics.points ?? 0) >= 15 || (item.metrics.comments ?? 0) >= 10)) ||
+      (!farmOrSpam && CURATED_ZH_COMMUNITY_HOST_RE.test(safeItemHost(item.url)))
+    if (isCommunityPick) hints.add('社区口碑')
+  }
+
+  return {
+    ...item,
+    isAdOrReseller,
+    ...(reputation ? { reputation } : {}),
+    ...(hints.size > 0 ? { qualityHints: [...hints] } : {})
+  }
+}
+
+function itemScore(
+  item: KeywordSearchItem,
+  nowMs: number,
+  keywords: string[],
+  intent?: KeywordSearchIntent
+): number {
   const m = item.metrics
   const engage =
     Math.min(25, Math.log10((m.likes ?? 0) + (m.points ?? 0) + (m.stars ?? 0) / 50 + 1) * 8) +
     Math.min(10, (m.retweets ?? 0) * 0.1)
+  const repAdj =
+    item.reputation?.tier === 'caution' ? -28 : item.reputation?.tier === 'trusted' ? 12 : 0
+  const penalty = item.isAdOrReseller ? -40 : 0
+
+  if (intent === 'learn') {
+    const combined = `${item.title} ${item.summary} ${item.zhBrief ?? ''}`
+    const isOfficial = isOfficialOrCuratedLearnHost(item.url)
+    const isFarm = isContentFarmOrCourseSpam(item.url, combined)
+    const hints = new Set(item.qualityHints ?? [])
+    let ageDays: number | null = null
+    let freshness = isOfficial ? 14 : 6
+    if (item.publishedAt) {
+      const d = Math.max(0, (nowMs - new Date(item.publishedAt).getTime()) / 86_400_000)
+      if (Number.isFinite(d)) {
+        ageDays = d
+        freshness = d <= 180 ? 18 : d <= 365 ? 12 : d <= 730 ? 7 : d <= 1095 ? 2 : -18
+      }
+    }
+    let channelBase = 8
+    if (isGithubRepoUrl(item)) {
+      channelBase = 16 + (hints.has('活跃维护') ? 10 : 0) + (hints.has('官方一手') ? 8 : 0) + (ageDays !== null && ageDays > 1095 ? -20 : 0)
+    } else if (item.channel === 'hn') {
+      channelBase = 15 + (hints.has('社区口碑') ? 8 : 0)
+    } else if (item.channel === 'reddit') {
+      channelBase = 14 + (hints.has('社区口碑') ? 6 : 0)
+    } else if (item.channel === 'domestic_news') {
+      channelBase = 6
+    } else if ((item.channel === 'web' || item.channel === 'zh_guides') && hints.has('社区口碑')) {
+      channelBase = 14
+    }
+    const officialBonus = isOfficial ? 24 : 0
+    const farmPenalty = isFarm ? -35 : 0
+    let kwBonus = 0
+    if (keywords.length > 0) {
+      const hayLower = buildItemMatchHaystack(item).toLowerCase()
+      let hits = 0
+      let coreTotal = 0
+      let coreHits = 0
+      for (const kw of keywords) {
+        const isCore = !isGenericSearchModifier(kw)
+        if (isCore) coreTotal += 1
+        if (expandTokenSynonyms(kw).some((v) => matchesVariantInText(hayLower, v))) {
+          hits += 1
+          if (isCore) coreHits += 1
+        }
+      }
+      const unmatchedCore = Math.max(0, coreTotal - coreHits)
+      const unmatchedGeneric = Math.max(0, keywords.length - coreTotal - (hits - coreHits))
+      kwBonus =
+        hits === keywords.length
+          ? 36
+          : Math.min(32, hits * 14) - unmatchedCore * 18 - Math.min(10, unmatchedGeneric * 3)
+    }
+    return channelBase + officialBonus + farmPenalty + repAdj + engage + freshness + penalty + kwBonus
+  }
+
   let freshness = 5
   if (item.publishedAt) {
     const ageHours = Math.max(0, (nowMs - new Date(item.publishedAt).getTime()) / 3_600_000)
@@ -97,28 +232,24 @@ function itemScore(item: KeywordSearchItem, nowMs: number, keywords: string[]): 
     }
   }
   const channelBase = item.channel === 'x' || item.channel === 'domestic_news' ? 14 : 6
-  const penalty = item.isAdOrReseller ? -40 : 0
-
   let kwBonus = 0
   if (keywords.length > 0) {
     const hits = countKeywordMatches(item, keywords)
-    if (keywords.length >= 2) {
-      kwBonus = hits === keywords.length ? 45 : hits * 18 - (keywords.length - hits) * 12
-    } else {
-      kwBonus = hits > 0 ? 25 : -15
-    }
+    kwBonus =
+      keywords.length >= 2
+        ? hits === keywords.length ? 45 : hits * 18 - (keywords.length - hits) * 12
+        : hits > 0 ? 25 : -15
   }
-
-  return channelBase + engage + freshness + penalty + kwBonus
+  return channelBase + engage + freshness + penalty + repAdj + kwBonus
 }
 
 export function dedupeAndSort(
   items: KeywordSearchItem[],
-  keywords: string[] = []
+  keywords: string[] = [],
+  options: DedupeAndSortOptions = {}
 ): KeywordSearchItem[] {
   const byUrl = new Map<string, KeywordSearchItem>()
   const byTitleKey = new Map<string, KeywordSearchItem>()
-
   for (const item of items) {
     if (byUrl.has(item.url)) continue
     const tKey = buildTitleKey(item.title)
@@ -153,25 +284,56 @@ export function dedupeAndSort(
     })
   }
 
-  const nowMs = Date.now()
-  return unique.sort((a, b) => {
+  const nowMs = options.nowMs ?? Date.now()
+  const enriched = unique.map((item) =>
+    enrichItemQualityAndReputation(item, nowMs, options.intent, options.reputationLookup)
+  )
+  return enriched.sort((a, b) => {
     if (a.isAdOrReseller !== b.isAdOrReseller) return a.isAdOrReseller ? 1 : -1
-    return itemScore(b, nowMs, keywords) - itemScore(a, nowMs, keywords)
+    return itemScore(b, nowMs, keywords, options.intent) - itemScore(a, nowMs, keywords, options.intent)
   })
+}
+
+function isLearnEvergreenCandidate(item: KeywordSearchItem): boolean {
+  if (isGithubRepoUrl(item) || isOfficialOrCuratedLearnHost(item.url)) return true
+  if (item.channel === 'hn') return (item.metrics.points ?? 0) >= 15 || /^(?:ask|show)\s+hn\b/i.test(item.title)
+  if (item.channel === 'reddit') return (item.metrics.points ?? 0) >= 10 || (item.metrics.comments ?? 0) >= 8
+  if (item.channel === 'zh_guides' || item.channel === 'web') {
+    return !isContentFarmOrCourseSpam(item.url, `${item.title} ${item.summary}`)
+  }
+  return false
 }
 
 export function filterByTimeRange(
   items: KeywordSearchItem[],
   timeRange: KeywordSearchTimeRange,
   nowMs = Date.now(),
-  keywords: string[] = []
+  keywords: string[] = [],
+  intent?: KeywordSearchIntent
 ): KeywordSearchItem[] {
   if (timeRange === 'all') return items
   const cutoffMs = nowMs - TIME_RANGE_HOURS[timeRange] * 3_600_000
   const cutoffYear = new Date(cutoffMs).getUTCFullYear()
+  const allowLearnEvergreen = intent === 'learn' && (timeRange === '30d' || timeRange === '90d')
+  const threeYearsAgoMs = nowMs - THREE_YEARS_MS
+  const minEvergreenYear = new Date(threeYearsAgoMs).getUTCFullYear()
 
   return items.filter((item) => {
-    if (isCanonicalAnchorRepo(item, keywords)) return true
+    if (allowLearnEvergreen && isLearnEvergreenCandidate(item)) {
+      if (item.publishedAt) {
+        const ts = new Date(item.publishedAt).getTime()
+        return Number.isFinite(ts) && ts >= threeYearsAgoMs
+      }
+      const years = `${item.title} ${item.summary}`.match(/\b20(2[0-9]|1[0-9])\b/g)
+      return !(years && years.length > 0 && years.every((y) => Number(y) < minEvergreenYear))
+    }
+    if (isCanonicalAnchorRepo(item, keywords)) {
+      if (intent === 'learn' && item.publishedAt) {
+        const ts = new Date(item.publishedAt).getTime()
+        return Number.isFinite(ts) && ts >= threeYearsAgoMs
+      }
+      return true
+    }
     if (item.publishedAt) {
       const ts = new Date(item.publishedAt).getTime()
       return Number.isFinite(ts) && ts >= cutoffMs
@@ -179,14 +341,10 @@ export function filterByTimeRange(
     if (
       item.channel === 'zh_guides' ||
       item.channel === 'web' ||
-      (item.channel === 'x' &&
-        (item.sourceName.includes('网页补搜') || item.sourceName.includes('免费索引')))
+      (item.channel === 'x' && (item.sourceName.includes('网页补搜') || item.sourceName.includes('免费索引')))
     ) {
       const years = `${item.title} ${item.summary}`.match(/\b20(2[0-9])\b/g)
-      if (years && years.length > 0 && years.every((y) => Number(y) < cutoffYear)) {
-        return false
-      }
-      return true
+      return !(years && years.length > 0 && years.every((y) => Number(y) < cutoffYear))
     }
     return false
   })
@@ -196,13 +354,14 @@ function filterWithEvergreenFallback(
   items: KeywordSearchItem[],
   timeRange: KeywordSearchTimeRange,
   nowMs = Date.now(),
-  keywords: string[] = []
+  keywords: string[] = [],
+  intent?: KeywordSearchIntent
 ): { kept: KeywordSearchItem[]; relaxed: boolean } {
-  const strict = filterByTimeRange(items, timeRange, nowMs, keywords)
+  const strict = filterByTimeRange(items, timeRange, nowMs, keywords, intent)
   if (strict.length > 0 || items.length === 0 || (timeRange !== '24h' && timeRange !== '7d')) {
     return { kept: strict, relaxed: false }
   }
-  const quarter = filterByTimeRange(items, '90d', nowMs, keywords)
+  const quarter = filterByTimeRange(items, '90d', nowMs, keywords, intent)
   if (quarter.length > 0) return { kept: quarter, relaxed: true }
   return { kept: items, relaxed: true }
 }
@@ -215,37 +374,20 @@ export function filterXItemsWithDiversityFallback(
 ): { kept: KeywordSearchItem[]; relaxed: boolean } {
   const strict = filterByTimeRange(items, timeRange, nowMs)
   const strictAuthors = new Set(strict.map((i) => (i.author || i.url).toLowerCase()))
-
   if ((timeRange === '24h' || timeRange === '7d') && (strict.length < 5 || strictAuthors.size < 3)) {
-    const quarter = filterByTimeRange(items, '90d', nowMs)
-    const discovered = items.filter(
-      (i) => i.sourceName.includes('网页补搜') || i.sourceName.includes('免费索引')
-    )
+    const isExt = (i: KeywordSearchItem) => i.sourceName.includes('免费索引') || i.sourceName.includes('网页补搜')
     const strictUrls = new Set(strict.map((i) => i.url))
     const seenMerged = new Set<string>()
-    const extras = [...quarter, ...discovered]
-      .filter((i) => {
-        if (strictUrls.has(i.url) || seenMerged.has(i.url)) return false
-        seenMerged.add(i.url)
-        return true
-      })
+    const extras = [...filterByTimeRange(items, '90d', nowMs), ...items.filter(isExt)]
+      .filter((i) => !strictUrls.has(i.url) && !seenMerged.has(i.url) && Boolean(seenMerged.add(i.url)))
       .sort((a, b) => {
-        const extA =
-          a.sourceName.includes('免费索引') || a.sourceName.includes('网页补搜') ? 0 : 1
-        const extB =
-          b.sourceName.includes('免费索引') || b.sourceName.includes('网页补搜') ? 0 : 1
-        if (extA !== extB) return extA - extB
-        const newAuthorA = strictAuthors.has((a.author || a.url).toLowerCase()) ? 1 : 0
-        const newAuthorB = strictAuthors.has((b.author || b.url).toLowerCase()) ? 1 : 0
-        return newAuthorA - newAuthorB
+        const diff = (isExt(a) ? 0 : 1) - (isExt(b) ? 0 : 1)
+        if (diff !== 0) return diff
+        return (strictAuthors.has((a.author || a.url).toLowerCase()) ? 1 : 0) - (strictAuthors.has((b.author || b.url).toLowerCase()) ? 1 : 0)
       })
       .slice(0, 10)
-
-    if (extras.length > 0) {
-      return { kept: [...strict, ...extras], relaxed: true }
-    }
+    if (extras.length > 0) return { kept: [...strict, ...extras], relaxed: true }
   }
-
   return filterWithEvergreenFallback(items, timeRange, nowMs)
 }
 
@@ -303,7 +445,7 @@ export class KeywordSearchService {
     const activeChannels = resolveActiveChannels(options.channels, scope)
 
     emit?.({ type: 'stage', stage: 'planning', message: '正在拆解多通道检索词…' })
-    const plan = await planKeywordSearch(query, scope, this.llm, useLlm, signal)
+    const plan = await planKeywordSearch(query, scope, this.llm, useLlm, signal, focusPreset)
     emit?.({ type: 'plan', plan })
 
     emit?.({
@@ -323,9 +465,7 @@ export class KeywordSearchService {
     const tasks = activeChannels.map(async (channel) => {
       emit?.({ type: 'channel_start', channel, label: CHANNEL_LABELS[channel] })
       const channelController = new AbortController()
-      const channelSignal = signal
-        ? AbortSignal.any([signal, channelController.signal])
-        : channelController.signal
+      const channelSignal = signal ? AbortSignal.any([signal, channelController.signal]) : channelController.signal
       let timer: ReturnType<typeof setTimeout> | undefined
       let settled = false
       const recordChannel = (stat: KeywordSearchChannelStat, items: KeywordSearchItem[]): void => {
@@ -339,161 +479,75 @@ export class KeywordSearchService {
       const runOne = async (): Promise<void> => {
         if (channel === 'x') {
           const res = await runXSearchChannel({
-            plan,
-            keywords: plan.keywords ?? [],
-            xSort,
-            timeRange,
-            dataDir: this.dataDir,
-            credentials: this.credentials,
+            plan, keywords: plan.keywords ?? [], xSort, timeRange, dataDir: this.dataDir, credentials: this.credentials,
             ...(this.loginService ? { loginService: this.loginService } : {}),
             ...(this.xAccounts ? { xAccounts: this.xAccounts } : {}),
             ...(this.xScheduler ? { xScheduler: this.xScheduler } : {}),
-            db: this.db,
-            ...(this.xSearchApi ? { xSearchApi: this.xSearchApi } : {}),
-            resolvedModelConfig: channelModelConfig,
-            signal: channelSignal
+            db: this.db, ...(this.xSearchApi ? { xSearchApi: this.xSearchApi } : {}),
+            resolvedModelConfig: channelModelConfig, signal: channelSignal
           })
-        const { kept, relaxed } = filterXItemsWithDiversityFallback(res.items, timeRange)
-        const hasPool = kept.some((i) => i.sourceName.includes('关注博主库'))
-        const hasHot = kept.some((i) => i.sourceName.includes('全球热榜'))
-        const hasIndex = kept.some((i) => i.sourceName.includes('免费索引'))
-        const hasWeb = kept.some((i) => i.sourceName.includes('网页补搜'))
-        const labels: string[] = []
-        if (hasPool) labels.push('关注博主库')
-        if (hasHot) labels.push('全球热榜')
-        if (hasIndex) labels.push('免费索引')
-        if (hasWeb) labels.push('网页补搜')
-        let nextMessage = res.stat.message
-        if (kept.length === 0 && res.items.length > 0) {
-          nextMessage = '所选时间范围内暂无相关推文'
-        } else if (labels.length > 0) {
-          nextMessage = relaxed
-            ? `无号模式 · ${labels.join(' + ')}（已补充近期多博主）`
-            : `无号模式 · 已通过 ${labels.join(' + ')} 召回 X`
+          const { kept, relaxed } = filterXItemsWithDiversityFallback(res.items, timeRange)
+          const labels = ['关注博主库', '全球热榜', '免费索引', '网页补搜'].filter((lbl) => kept.some((i) => i.sourceName.includes(lbl)))
+          let nextMessage = res.stat.message
+          if (kept.length === 0 && res.items.length > 0) nextMessage = '所选时间范围内暂无相关推文'
+          else if (labels.length > 0) {
+            nextMessage = relaxed ? `无号模式 · ${labels.join(' + ')}（已补充近期多博主）` : `无号模式 · 已通过 ${labels.join(' + ')} 召回 X`
+          }
+          const stat = { ...res.stat, count: kept.length, ...(kept.length === 0 && res.items.length > 0 ? { status: 'empty' as const } : {}), message: nextMessage }
+          if (!settled) { xStatus = res.xStatus; warnings.push(...res.warnings); recordChannel(stat, kept) }
+          return
         }
-        const stat = {
-          ...res.stat,
-          count: kept.length,
-          ...(kept.length === 0 && res.items.length > 0 ? { status: 'empty' as const } : {}),
-          message: nextMessage
-        }
-        if (!settled) {
-          xStatus = res.xStatus
-          warnings.push(...res.warnings)
-          recordChannel(stat, kept)
-        }
-        return
-      }
 
         if (channel === 'reddit') {
-          const res = await runRedditChannel(
-            plan.hnQuery ?? plan.githubQuery ?? query,
-            timeRange,
-            channelSignal,
-            channelModelConfig,
-            {
-              db: this.db,
-              keywords: plan.keywords ?? []
-            }
-          )
-        const { kept, relaxed } = filterWithEvergreenFallback(
-          res.items,
-          timeRange,
-          Date.now(),
-          plan.keywords ?? []
-        )
-        const stat = {
-          ...res.stat,
-          count: kept.length,
-          ...(relaxed ? { message: '近时段暂无新讨论，已保留近期高相关结果' } : {})
+          const res = await runRedditChannel(plan.hnQuery ?? plan.githubQuery ?? query, timeRange, channelSignal, channelModelConfig, {
+            db: this.db, keywords: plan.keywords ?? [], intent: plan.intent
+          })
+          const { kept, relaxed } = filterWithEvergreenFallback(res.items, timeRange, Date.now(), plan.keywords ?? [], plan.intent)
+          recordChannel({ ...res.stat, count: kept.length, ...(relaxed ? { message: '近时段暂无新讨论，已保留近期高相关结果' } : {}) }, kept)
+          return
         }
-        recordChannel(stat, kept)
-        return
-      }
 
         if (channel === 'web') {
-          const res = await runAiWebSearchChannel(
-            query,
-            scope,
-            timeRange,
-            channelSignal,
-            channelModelConfig,
-            plan.keywords ?? []
-          )
-        const { kept, relaxed } = filterWithEvergreenFallback(res.items, timeRange)
-        const stat = {
-          ...res.stat,
-          count: kept.length,
-          ...(relaxed ? { message: '近时段暂无新帖，已展示近期有效官网与攻略' } : {})
+          const res = await runAiWebSearchChannel(query, scope, timeRange, channelSignal, channelModelConfig, plan.keywords ?? [], plan.intent)
+          const { kept, relaxed } = filterWithEvergreenFallback(res.items, timeRange, Date.now(), plan.keywords ?? [], plan.intent)
+          recordChannel({ ...res.stat, count: kept.length, ...(relaxed ? { message: '近时段暂无新帖，已展示近期有效官网与攻略' } : {}) }, kept)
+          return
         }
-        recordChannel(stat, kept)
-        return
-      }
 
         if (channel === 'domestic_news') {
           const res = await runDomesticNewsChannel(plan.domesticNewsQuery, timeRange, channelSignal)
-        const kept = filterByTimeRange(res.items, timeRange)
-        const stat = {
-          ...res.stat,
-          count: kept.length,
-          ...(res.items.length > 0 && kept.length === 0
-            ? { status: 'empty' as const, message: '所选时间范围内暂无国内报道' }
-            : {})
+          const kept = filterByTimeRange(res.items, timeRange)
+          recordChannel({ ...res.stat, count: kept.length, ...(res.items.length > 0 && kept.length === 0 ? { status: 'empty' as const, message: '所选时间范围内暂无国内报道' } : {}) }, kept)
+          return
         }
-        recordChannel(stat, kept)
-        return
-      }
 
         if (channel === 'zh_guides') {
-          const res = await runZhGuidesChannel(
-            plan.zhGuideQuery,
-            timeRange,
-            channelSignal,
-            channelModelConfig
-          )
-        const { kept, relaxed } = filterWithEvergreenFallback(res.items, timeRange)
-        const stat = {
-          ...res.stat,
-          count: kept.length,
-          ...(relaxed ? { message: '近时段暂无新帖，已保留近期有效攻略' } : {})
+          const res = await runZhGuidesChannel(plan.zhGuideQuery, timeRange, channelSignal, channelModelConfig, plan.intent)
+          const { kept, relaxed } = filterWithEvergreenFallback(res.items, timeRange, Date.now(), plan.keywords ?? [], plan.intent)
+          recordChannel({ ...res.stat, count: kept.length, ...(relaxed ? { message: '近时段暂无新帖，已保留近期有效攻略' } : {}) }, kept)
+          return
         }
-        recordChannel(stat, kept)
-        return
-      }
 
         if (channel === 'github') {
-          const res = await runGithubChannel(plan.githubQuery, timeRange, channelSignal)
-        const { kept, relaxed } = filterWithEvergreenFallback(
-          res.items,
-          timeRange,
-          Date.now(),
-          plan.keywords ?? []
-        )
-        const stat = {
-          ...res.stat,
-          count: kept.length,
-          ...(res.items.length > 0 && kept.length === 0
-            ? { status: 'empty' as const, message: '所选时间范围内暂无更新仓库' }
-            : relaxed
-              ? { message: '近时段暂无新仓，已保留近期高星项目' }
-              : {})
+          const res = await runGithubChannel(plan.githubQuery, timeRange, channelSignal, plan.intent)
+          const { kept, relaxed } = filterWithEvergreenFallback(res.items, timeRange, Date.now(), plan.keywords ?? [], plan.intent)
+          recordChannel({
+            ...res.stat, count: kept.length,
+            ...(res.items.length > 0 && kept.length === 0
+              ? { status: 'empty' as const, message: '所选时间范围内暂无更新仓库' }
+              : relaxed ? { message: '近时段暂无新仓，已保留近期高星项目' } : {})
+          }, kept)
+          return
         }
-        recordChannel(stat, kept)
-        return
-      }
 
-        const res = await runHnChannel(plan.hnQuery, timeRange, channelSignal)
-        const { kept, relaxed } = filterWithEvergreenFallback(res.items, timeRange)
-        const stat = {
-          ...res.stat,
-          count: kept.length,
+        const res = await runHnChannel(plan.hnQuery, timeRange, channelSignal, plan.intent)
+        const { kept, relaxed } = filterWithEvergreenFallback(res.items, timeRange, Date.now(), plan.keywords ?? [], plan.intent)
+        recordChannel({
+          ...res.stat, count: kept.length,
           ...(res.items.length > 0 && kept.length === 0
             ? { status: 'empty' as const, message: '所选时间范围内 HN 暂无讨论' }
-            : relaxed
-              ? { message: '近时段暂无新帖，已保留近期讨论' }
-              : {})
-        }
-        recordChannel(stat, kept)
+            : relaxed ? { message: '近时段暂无新帖，已保留近期讨论' } : {})
+        }, kept)
       }
 
       try {
@@ -508,14 +562,10 @@ export class KeywordSearchService {
         ])
       } catch (err) {
         if (signal?.aborted) throw err
-        const stat: KeywordSearchChannelStat = {
-          channel,
-          label: CHANNEL_LABELS[channel],
-          status: 'failed',
-          count: 0,
+        recordChannel({
+          channel, label: CHANNEL_LABELS[channel], status: 'failed', count: 0,
           message: err instanceof Error ? err.message : `${CHANNEL_LABELS[channel]} 检索异常`
-        }
-        recordChannel(stat, [])
+        }, [])
       } finally {
         if (timer) clearTimeout(timer)
       }
@@ -524,24 +574,16 @@ export class KeywordSearchService {
     await Promise.all(tasks)
 
     const keywords = plan.keywords ?? []
-    let items = dedupeAndSort(allItems, keywords)
+    const reputationLookup = buildReputationLookupFromDb(this.db)
+    const sortOptions: DedupeAndSortOptions = { intent: plan.intent, reputationLookup }
+    let items = dedupeAndSort(allItems, keywords, sortOptions)
 
-    emit?.({
-      type: 'stage',
-      stage: 'synthesizing',
-      message: '正在提炼可实操方法与核心要点…'
-    })
+    emit?.({ type: 'stage', stage: 'synthesizing', message: '正在提炼可实操方法与核心要点…' })
 
     const synthesis = await synthesizeKeywordSearch({
-      query,
-      intent: plan.intent,
-      ...(focusPreset ? { focusPreset } : {}),
-      ...(customPrompt ? { customPrompt } : {}),
-      keywords,
-      items,
-      ...(this.llm ? { llm: this.llm } : {}),
-      useLlm,
-      ...(signal ? { signal } : {})
+      query, intent: plan.intent, ...(focusPreset ? { focusPreset } : {}),
+      ...(customPrompt ? { customPrompt } : {}), keywords, items,
+      ...(this.llm ? { llm: this.llm } : {}), useLlm, ...(signal ? { signal } : {})
     })
 
     if (synthesis.resellerUrls.size > 0 || synthesis.briefByUrl.size > 0) {
@@ -550,12 +592,11 @@ export class KeywordSearchService {
           ...item,
           isAdOrReseller:
             item.isAdOrReseller ||
-            (synthesis.resellerUrls.has(item.url) &&
-              !item.sourceName.includes('关注博主库') &&
-              hasExplicitCommercialCue(item)),
+            (synthesis.resellerUrls.has(item.url) && !item.sourceName.includes('关注博主库') && hasExplicitCommercialCue(item)),
           zhBrief: synthesis.briefByUrl.get(item.url) ?? item.zhBrief
         })),
-        keywords
+        keywords,
+        sortOptions
       )
     }
 
@@ -563,25 +604,13 @@ export class KeywordSearchService {
     channelStats.sort((a, b) => (orderMap.get(a.channel) ?? 9) - (orderMap.get(b.channel) ?? 9))
 
     const report: KeywordSearchReport = {
-      id: randomUUID(),
-      query,
-      scope,
-      timeRange,
+      id: randomUUID(), query, scope, timeRange,
       ...(focusPreset && focusPreset !== 'auto' ? { focusPreset } : {}),
       ...(customPrompt ? { customPrompt } : {}),
-      channels: activeChannels,
-      xSort,
-      intent: plan.intent,
-      plan,
-      summary: synthesis.summary,
-      methods: synthesis.methods,
-      items,
-      channelStats,
-      warnings: [...new Set(warnings)],
-      xStatus,
-      ...(activeChannels.includes('x')
-        ? { xPoolLastRefreshedAt: getXPoolLastRefreshedAt(this.db) }
-        : {}),
+      channels: activeChannels, xSort, intent: plan.intent, plan,
+      summary: synthesis.summary, methods: synthesis.methods, items, channelStats,
+      warnings: [...new Set(warnings)], xStatus,
+      ...(activeChannels.includes('x') ? { xPoolLastRefreshedAt: getXPoolLastRefreshedAt(this.db) } : {}),
       createdAt: new Date().toISOString()
     }
 
@@ -596,37 +625,16 @@ export class KeywordSearchService {
         `INSERT INTO keyword_searches (id, query, scope, intent, summary, item_count, method_count, report_json, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
-      .run(
-        report.id,
-        report.query,
-        report.scope,
-        report.intent,
-        report.summary,
-        report.items.length,
-        report.methods.length,
-        JSON.stringify(report),
-        report.createdAt
-      )
-
+      .run(report.id, report.query, report.scope, report.intent, report.summary, report.items.length, report.methods.length, JSON.stringify(report), report.createdAt)
     this.db
-      .prepare(
-        `DELETE FROM keyword_searches
-         WHERE id NOT IN (SELECT id FROM keyword_searches ORDER BY created_at DESC LIMIT ?)`
-      )
+      .prepare('DELETE FROM keyword_searches WHERE id NOT IN (SELECT id FROM keyword_searches ORDER BY created_at DESC LIMIT ?)')
       .run(MAX_HISTORY_ROWS)
-
     try {
       const memoryStore = new IntelMemoryStore(this.db)
       for (const item of report.items.filter((entry) => !entry.isAdOrReseller).slice(0, 25)) {
         memoryStore.upsertDoc({
-          url: item.url,
-          platform: item.channel,
-          source: item.sourceName,
-          author: item.author,
-          title: item.zhBrief || item.title,
-          summary: item.summary,
-          content: '',
-          publishedAt: item.publishedAt
+          url: item.url, platform: item.channel, source: item.sourceName, author: item.author,
+          title: item.zhBrief || item.title, summary: item.summary, content: '', publishedAt: item.publishedAt
         })
       }
     } catch {
@@ -636,63 +644,30 @@ export class KeywordSearchService {
 
   listHistory(limit = 15): KeywordSearchHistoryEntry[] {
     const safeLimit = Math.min(Math.max(1, limit), 30)
+    type Row = { id: string; query: string; scope: KeywordSearchScope; intent: KeywordSearchReport['intent']; summary: string; item_count: number; method_count: number; created_at: string }
     const rows = this.db
-      .prepare(
-        `SELECT id, query, scope, intent, summary, item_count, method_count, created_at
-         FROM keyword_searches
-         ORDER BY created_at DESC
-         LIMIT ?`
-      )
-      .all(safeLimit) as Array<{
-      id: string
-      query: string
-      scope: KeywordSearchScope
-      intent: KeywordSearchReport['intent']
-      summary: string
-      item_count: number
-      method_count: number
-      created_at: string
-    }>
-
+      .prepare('SELECT id, query, scope, intent, summary, item_count, method_count, created_at FROM keyword_searches ORDER BY created_at DESC LIMIT ?')
+      .all(safeLimit) as Row[]
     return rows.map((row) => ({
-      id: row.id,
-      query: row.query,
-      scope: row.scope,
-      intent: row.intent,
-      summary: row.summary,
-      itemCount: row.item_count,
-      methodCount: row.method_count,
-      createdAt: row.created_at
+      id: row.id, query: row.query, scope: row.scope, intent: row.intent, summary: row.summary,
+      itemCount: row.item_count, methodCount: row.method_count, createdAt: row.created_at
     }))
   }
 
   private parseReportRow(row: { report_json: string } | undefined): KeywordSearchReport | null {
     if (!row) return null
-    try {
-      return JSON.parse(row.report_json) as KeywordSearchReport
-    } catch {
-      return null
-    }
+    try { return JSON.parse(row.report_json) as KeywordSearchReport } catch { return null }
   }
 
   getById(id: string): KeywordSearchReport | null {
-    return this.parseReportRow(
-      this.db.prepare('SELECT report_json FROM keyword_searches WHERE id = ?').get(id) as
-        | { report_json: string }
-        | undefined
-    )
+    return this.parseReportRow(this.db.prepare('SELECT report_json FROM keyword_searches WHERE id = ?').get(id) as { report_json: string } | undefined)
   }
 
   getLatest(): KeywordSearchReport | null {
-    return this.parseReportRow(
-      this.db
-        .prepare('SELECT report_json FROM keyword_searches ORDER BY created_at DESC LIMIT 1')
-        .get() as { report_json: string } | undefined
-    )
+    return this.parseReportRow(this.db.prepare('SELECT report_json FROM keyword_searches ORDER BY created_at DESC LIMIT 1').get() as { report_json: string } | undefined)
   }
 
   deleteById(id: string): boolean {
-    const info = this.db.prepare('DELETE FROM keyword_searches WHERE id = ?').run(id)
-    return info.changes > 0
+    return this.db.prepare('DELETE FROM keyword_searches WHERE id = ?').run(id).changes > 0
   }
 }
