@@ -31,7 +31,7 @@ async function connectTestPair(clientMock: GoodNewsClient) {
 }
 
 describe('@goodnews/mcp server protocol integration (Phase 92)', () => {
-  it('lists all 16 intel tools and 6 methodology prompts', async () => {
+  it('lists all 18 intel tools and 7 methodology prompts', async () => {
     const mockClient: GoodNewsClient = {
       requestJson: vi.fn(async () => ({})),
       streamCapture: vi.fn(async () => ({ batches: [], usedAccounts: [], warnings: [], totalItems: 0 }))
@@ -41,6 +41,8 @@ describe('@goodnews/mcp server protocol integration (Phase 92)', () => {
     const tools = await client.listTools()
     expect(tools.tools.map((t) => t.name).sort()).toEqual([
       'goodnews_author_history',
+      'goodnews_collect_comments',
+      'goodnews_comment_insights',
       'goodnews_diagnostics',
       'goodnews_hot_feeds',
       'goodnews_inspect_topic',
@@ -65,7 +67,8 @@ describe('@goodnews/mcp server protocol integration (Phase 92)', () => {
       'daily_intel_briefing',
       'fact_check_claim',
       'product_reputation_audit',
-      'self_iterate_goodnews'
+      'self_iterate_goodnews',
+      'social_campaign_insights'
     ])
 
     const dealPrompt = await client.getPrompt({
@@ -99,6 +102,34 @@ describe('@goodnews/mcp server protocol integration (Phase 92)', () => {
       expect(text).toContain('save_note(append=true)')
       expect(text).toContain('ingest_vault_path')
       expect(text).toContain('save_companion_note')
+    }
+
+    const socialPrompt = await client.getPrompt({
+      name: 'social_campaign_insights',
+      arguments: { product: '帕尼缇娜洗衣液', platform: '小红书' }
+    })
+    expect(socialPrompt.messages[0]?.content.type).toBe('text')
+    if (socialPrompt.messages[0]?.content.type === 'text') {
+      const text = socialPrompt.messages[0].content.text
+      expect(text).toContain('帕尼缇娜洗衣液')
+      expect(text).toContain('小红书')
+      expect(text).toContain('goodnews_collect_comments')
+      expect(text).toContain('goodnews_comment_insights')
+      expect(text).toContain('goodnews_read_source')
+      expect(text).toContain('404')
+      expect(text).toContain('选题钩子')
+      expect(text).toContain('FAQ')
+      expect(text).toContain('合规')
+      expect(text).toContain('MyVibe')
+    }
+
+    const socialPromptDefault = await client.getPrompt({
+      name: 'social_campaign_insights',
+      arguments: { product: '浓缩留香洗衣液' }
+    })
+    expect(socialPromptDefault.messages[0]?.content.type).toBe('text')
+    if (socialPromptDefault.messages[0]?.content.type === 'text') {
+      expect(socialPromptDefault.messages[0].content.text).toContain('小红书/抖音')
     }
   })
 
@@ -1112,5 +1143,332 @@ describe('@goodnews/mcp server protocol integration (Phase 92)', () => {
     expect(parsed.summary).toEqual({ totalTracked: 12, cautionCount: 3, trustedCount: 5 })
     expect(parsed.items[0]?.lastSeenTime).toBe('2026-12-06 20:00')
     expect(parsed.items[1]?.lastSeenTime).toBeNull()
+  })
+
+  it('dispatches goodnews_collect_comments with compact top-30 engagement ranking and localContentId', async () => {
+    const calls: Array<{ method: string; path: string; body?: unknown }> = []
+    const topLevelComments = Array.from({ length: 34 }, (_, idx) => ({
+      platformCommentId: `c-${idx + 1}`,
+      parentPlatformCommentId: null,
+      text: `普通测评评论 #${idx + 1}`,
+      likeCount: idx + 1,
+      replyCount: 0,
+      publishedAt: '2026-12-06T08:00:00.000Z',
+      depth: 0,
+      replies:
+        idx === 0
+          ? [
+              {
+                platformCommentId: 'r-hot',
+                parentPlatformCommentId: 'c-1',
+                text: '实测香味很自然，但是洗领口油渍要多泡十分钟',
+                likeCount: 120,
+                replyCount: 15,
+                publishedAt: '2026-12-06T09:30:00.000Z',
+                depth: 1,
+                replies: []
+              }
+            ]
+          : []
+    }))
+    topLevelComments.push({
+      platformCommentId: 'c-heated',
+      parentPlatformCommentId: null,
+      text: '问下敏感肌和真丝衣服能直接机洗吗？',
+      likeCount: 10,
+      replyCount: 40,
+      publishedAt: '2026-12-06T10:00:00.000Z',
+      depth: 0,
+      replies: []
+    })
+
+    const mockClient: GoodNewsClient = {
+      requestJson: vi.fn(async <T>(method: string, reqPath: string, body?: unknown): Promise<T> => {
+        calls.push({ method, path: reqPath, body })
+        return {
+          localContentId: 'cnt_bili_001',
+          nextCursor: null,
+          totalFetched: 36,
+          warnings: ['partial_replies_capped'],
+          content: {
+            platform: 'bilibili',
+            contentId: 'BV1demo12345',
+            url: 'https://www.bilibili.com/video/BV1demo12345',
+            title: '10款热门留香洗衣液横向实测',
+            author: '家居评测酱',
+            publishedAt: '2026-12-05T10:00:00.000Z',
+            raw: {}
+          },
+          comments: topLevelComments
+        } as T
+      }),
+      streamCapture: vi.fn(async () => ({ batches: [], usedAccounts: [], warnings: [], totalItems: 0 }))
+    }
+
+    const { client } = await connectTestPair(mockClient)
+    const res = await client.callTool({
+      name: 'goodnews_collect_comments',
+      arguments: {
+        url: 'https://www.bilibili.com/video/BV1demo12345'
+      }
+    })
+    expect(res.isError).toBeFalsy()
+    expect(calls).toEqual([
+      {
+        method: 'POST',
+        path: '/comments/fetch',
+        body: {
+          url: 'https://www.bilibili.com/video/BV1demo12345',
+          maxComments: 80,
+          includeReplies: true
+        }
+      }
+    ])
+
+    const parsed = JSON.parse((res.content[0] as { type: 'text'; text: string }).text) as {
+      serverTime: string
+      localContentId: string
+      platform: string
+      platformLabel: string
+      title: string
+      author: string | null
+      url: string
+      totalFetched: number
+      returnedComments: number
+      warnings: string[]
+      sourceCitation: string
+      comments: Array<{
+        id: string
+        text: string
+        likeCount: number
+        replyCount: number
+        isReply: boolean
+        publishedDate: string | null
+      }>
+    }
+
+    expect(parsed.serverTime).toContain('(UTC+8)')
+    expect(parsed.localContentId).toBe('cnt_bili_001')
+    expect(parsed.platform).toBe('bilibili')
+    expect(parsed.platformLabel).toBe('B站')
+    expect(parsed.title).toBe('10款热门留香洗衣液横向实测')
+    expect(parsed.author).toBe('家居评测酱')
+    expect(parsed.totalFetched).toBe(36)
+    expect(parsed.returnedComments).toBe(30)
+    expect(parsed.warnings).toEqual(['partial_replies_capped'])
+    expect(parsed.sourceCitation).toContain('GoodNews · B站 · 评论采集')
+    expect(parsed.comments).toHaveLength(30)
+    expect(parsed.comments[0]).toMatchObject({
+      id: 'r-hot',
+      likeCount: 120,
+      replyCount: 15,
+      isReply: true,
+      publishedDate: '2026-12-06'
+    })
+    expect(parsed.comments[1]).toMatchObject({
+      id: 'c-heated',
+      likeCount: 10,
+      replyCount: 40,
+      isReply: false
+    })
+  })
+
+  it('dispatches goodnews_comment_insights for pasted Taobao rawText, live url, contentId, and rejects empty input', async () => {
+    const calls: Array<{ method: string; path: string; body?: unknown }> = []
+    const mockClient: GoodNewsClient = {
+      requestJson: vi.fn(async <T>(method: string, reqPath: string, body?: unknown): Promise<T> => {
+        calls.push({ method, path: reqPath, body })
+        const payload = (body ?? {}) as Record<string, unknown>
+        const mode = payload.rawText
+          ? 'pasted_text'
+          : payload.url
+            ? 'url_collect'
+            : 'content_id'
+        return {
+          ok: true,
+          source: {
+            mode,
+            platform: (payload.sourcePlatform as string) ?? (payload.url ? 'xiaohongshu' : 'bilibili'),
+            title: (payload.productName as string) ?? '帕尼缇娜洗衣液口碑洞察',
+            url: (payload.url as string) ?? null,
+            author: null,
+            contentId: (payload.contentId as string) ?? null,
+            productName: (payload.productName as string) ?? null,
+            category: 'daily_care'
+          },
+          stats: {
+            totalRaw: 25,
+            effectiveCount: 18,
+            collapsedWaterCount: 7,
+            praiseCount: 9,
+            complaintCount: 5,
+            questionCount: 3,
+            neutralCount: 1
+          },
+          dimensions: [
+            {
+              key: 'fragrance',
+              label: '香味与留香',
+              totalHits: 10,
+              praiseCount: 7,
+              complaintCount: 2,
+              questionCount: 1,
+              sampleQuotes: ['洗完晒干是淡淡的伪体香，回购第三瓶了']
+            }
+          ],
+          topPraises: [
+            {
+              id: 'p-1',
+              text: '洗完晒干是淡淡的伪体香，低泡易漂洗',
+              likeCount: 12,
+              replyCount: 1,
+              stance: 'praise',
+              dimensions: ['fragrance', 'rinse_feel']
+            }
+          ],
+          topComplaints: [
+            {
+              id: 'n-1',
+              text: '很香但是重油污领口洗不太干净',
+              likeCount: 8,
+              replyCount: 2,
+              stance: 'complaint',
+              dimensions: ['fragrance', 'cleaning']
+            }
+          ],
+          topQuestions: [
+            {
+              id: 'q-1',
+              text: '真丝睡衣和羊毛衫能用吗？',
+              likeCount: 5,
+              replyCount: 3,
+              stance: 'question',
+              dimensions: ['gentle_safety']
+            }
+          ],
+          faqItems: [
+            {
+              question: '真丝睡衣和羊毛衫能用吗？',
+              frequency: 3,
+              sampleComment: '真丝睡衣和羊毛衫能用吗？'
+            }
+          ],
+          topicIdeas: [
+            {
+              angle: '反差实测',
+              hookTitle: '被夸爆的伪体香洗衣液，遇到火锅油点真翻车了？实测正确预涂用法',
+              targetPain: '重油污去渍力顾虑',
+              evidenceCount: 5
+            }
+          ],
+          complianceReminders: ['含蛋白酶配方不宜直接浸泡真丝/羊毛织物，宣推文案需避免绝对化用语'],
+          warnings: [],
+          markdownBrief: '---\ntitle: 帕尼缇娜洗衣液口碑洞察\n---\n\n# 概览',
+          generatedAt: '2026-12-07T14:00:00.000Z'
+        } as T
+      }),
+      streamCapture: vi.fn(async () => ({ batches: [], usedAccounts: [], warnings: [], totalItems: 0 }))
+    }
+
+    const { client } = await connectTestPair(mockClient)
+
+    const emptyRes = await client.callTool({
+      name: 'goodnews_comment_insights',
+      arguments: {}
+    })
+    expect(emptyRes.isError).toBe(true)
+    expect((emptyRes.content[0] as { type: 'text'; text: string }).text).toContain('contentId')
+    expect((emptyRes.content[0] as { type: 'text'; text: string }).text).toContain('rawText')
+    expect(calls).toHaveLength(0)
+
+    const pastedRes = await client.callTool({
+      name: 'goodnews_comment_insights',
+      arguments: {
+        rawText: '洗完晒干是淡淡的伪体香，低泡易漂洗\n很香但是重油污领口洗不太干净\n真丝睡衣和羊毛衫能用吗？',
+        sourcePlatform: 'taobao',
+        productName: '帕尼缇娜洗衣液',
+        category: 'daily_care'
+      }
+    })
+    expect(pastedRes.isError).toBeFalsy()
+    expect(calls[0]).toEqual({
+      method: 'POST',
+      path: '/comments/insights',
+      body: {
+        rawText: '洗完晒干是淡淡的伪体香，低泡易漂洗\n很香但是重油污领口洗不太干净\n真丝睡衣和羊毛衫能用吗？',
+        sourcePlatform: 'taobao',
+        productName: '帕尼缇娜洗衣液',
+        category: 'daily_care'
+      }
+    })
+    const parsedPasted = JSON.parse((pastedRes.content[0] as { type: 'text'; text: string }).text) as {
+      serverTime: string
+      generatedTime: string
+      source: { mode: string; platform: string; category: string }
+      stats: { praiseCount: number; complaintCount: number; questionCount: number }
+      dimensions: Array<{ key: string }>
+      topicIdeas: Array<{ hookTitle: string }>
+      faqItems: Array<{ question: string }>
+      complianceReminders: string[]
+      markdownBrief: string
+    }
+    expect(parsedPasted.serverTime).toContain('(UTC+8)')
+    expect(parsedPasted.generatedTime).toBe('2026-12-07 22:00')
+    expect(parsedPasted.source).toMatchObject({
+      mode: 'pasted_text',
+      platform: 'taobao',
+      category: 'daily_care'
+    })
+    expect(parsedPasted.stats).toMatchObject({
+      praiseCount: 9,
+      complaintCount: 5,
+      questionCount: 3
+    })
+    expect(parsedPasted.dimensions[0]?.key).toBe('fragrance')
+    expect(parsedPasted.topicIdeas).toHaveLength(1)
+    expect(parsedPasted.faqItems).toHaveLength(1)
+    expect(parsedPasted.complianceReminders[0]).toContain('真丝')
+    expect(parsedPasted.markdownBrief).toContain('帕尼缇娜洗衣液口碑洞察')
+
+    const urlRes = await client.callTool({
+      name: 'goodnews_comment_insights',
+      arguments: {
+        url: 'https://www.xiaohongshu.com/explore/675demo123',
+        maxComments: 120,
+        includeReplies: false
+      }
+    })
+    expect(urlRes.isError).toBeFalsy()
+    expect(calls[1]).toEqual({
+      method: 'POST',
+      path: '/comments/insights',
+      body: {
+        url: 'https://www.xiaohongshu.com/explore/675demo123',
+        maxComments: 120,
+        includeReplies: false
+      }
+    })
+    const parsedUrlRes = JSON.parse((urlRes.content[0] as { type: 'text'; text: string }).text) as {
+      source: { mode: string; url: string }
+    }
+    expect(parsedUrlRes.source).toMatchObject({
+      mode: 'url_collect',
+      url: 'https://www.xiaohongshu.com/explore/675demo123'
+    })
+
+    const cidRes = await client.callTool({
+      name: 'goodnews_comment_insights',
+      arguments: {
+        contentId: 'cnt_bili_001'
+      }
+    })
+    expect(cidRes.isError).toBeFalsy()
+    expect(calls[2]).toEqual({
+      method: 'POST',
+      path: '/comments/insights',
+      body: {
+        contentId: 'cnt_bili_001'
+      }
+    })
   })
 })

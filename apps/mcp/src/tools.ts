@@ -21,6 +21,7 @@ import {
   type CompactableHotItem
 } from './formatters.js'
 import { registerReadSourceTools } from './tools-read.js'
+import { registerSocialCommentTools } from './tools-social.js'
 import { registerTraceTools } from './tools-trace.js'
 
 function textOk(payload: unknown) {
@@ -65,7 +66,7 @@ function buildQueryString(params: Record<string, string | number | undefined>): 
   return encoded ? `?${encoded}` : ''
 }
 
-/** 注册 16 个纯数据采集 / 通用深读 / 博主历史与多跳溯源 / 信源信誉账本 / 本地记忆检索 / 管理 / 自我迭代 MCP 工具（全部默认关闭内置重复 LLM）。 */
+/** 注册 18 个纯数据采集 / 通用深读 / 社媒评论采集与消费口碑洞察 / 博主历史与多跳溯源 / 信源信誉账本 / 本地记忆检索 / 管理 / 自我迭代 MCP 工具（全部默认关闭内置重复 LLM）。 */
 export function registerGoodNewsTools(server: McpServer, client: GoodNewsClient): void {
   server.registerTool(
     'goodnews_search',
@@ -178,6 +179,7 @@ export function registerGoodNewsTools(server: McpServer, client: GoodNewsClient)
   )
 
   registerReadSourceTools(server, client, runSafe)
+  registerSocialCommentTools(server, client, runSafe)
   registerTraceTools(server, client, runSafe)
 
   server.registerTool(

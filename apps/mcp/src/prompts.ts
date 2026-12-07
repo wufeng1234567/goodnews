@@ -164,4 +164,43 @@ export function registerGoodNewsPrompts(server: McpServer): void {
       )
     }
   )
+
+  server.registerPrompt(
+    'social_campaign_insights',
+    {
+      description:
+        '自媒体宣推与消费口碑复盘工作流：B站/抖音/小红书评论抓取 + 淘宝/京东评价文本导入分析 + 外链活性核验（禁死链） + 选题钩子/FAQ/合规输出与 MyVibe 沉淀',
+      argsSchema: {
+        product: z.string().min(1).describe('目标商品、品牌或品类名称（例如 帕尼缇娜洗衣液 / 留香洗护）'),
+        platform: z
+          .string()
+          .optional()
+          .describe('主攻宣推平台（默认 小红书/抖音，亦可选 B站 / 视频号 / 全平台）')
+      }
+    },
+    ({ product, platform }) => {
+      const targetPlatform = platform?.trim() || '小红书/抖音'
+      return promptResult(
+        `自媒体宣推与消费口碑复盘（${product} · ${targetPlatform}）`,
+        [
+          `请围绕商品/品类「${product}」（主攻宣推平台：${targetPlatform}）执行标准自媒体宣推复盘与消费口碑洞察流程：`,
+          '1. **双轨口碑采证（社媒评论区 + 电商买家评价）**：',
+          '   - 针对 B站 / 抖音 / 小红书上的竞品爆帖、测评视频或自家账号内容，先调用 `goodnews_collect_comments` 抓取高赞代表性评论并获取 `localContentId`，再调用 `goodnews_comment_insights(contentId=...)`（或直接调用 `goodnews_comment_insights(url=...)` 一键抓取分析）；',
+          '   - 若用户已提供淘宝 / 京东商品好评、差评、追评或评论区复制文本，直接调用 `goodnews_comment_insights(rawText=..., sourcePlatform="taobao"|"jd", productName=...)` 零爬虫风控完成水评折叠、正/负/疑问统计与维度聚类；如需补足行业卖点或竞品动态，可并行调用 `goodnews_search` 与宿主 `search_web`。',
+          '2. **外链活性与出处硬核验（严禁引用未核验死链）**：',
+          '   - 凡拟引用给用户或宣推团队的任何网页出处、测评链接、活动页或行业资料，**必须先调用 `goodnews_read_source` 核实页面未 404、未失效、未下架**；**严禁未经核验直接将搜索摘要中的死链或失效商品百科页当作权威来源贴给用户**；',
+          '   - 每条外部引用均须带三要素溯源（`[检索平台/通道 | 具体来源或作者 | 精确到日的发布时间 YYYY-MM-DD]`，无发布日期则如实写 `发布日期未标明，核验于 YYYY-MM-DD`）。',
+          `3. **输出面向 ${targetPlatform} 的可执行宣推复盘清单**：`,
+          '   - **目标人群画像与核心场景**：基于真实评论与追评提炼购买人群特征、使用痛点与决策顾虑；',
+          '   - **高频痛点与正向卖点拆解**：结合维度统计与高信号代表原话，区分真实硬伤、预期差与高复购爽点；',
+          '   - **3~5 条可执行宣推选题钩子**：给出切入角度、首图/前 3 秒标题钩子、瞄准的真实痛点与内容结构（优先围绕高频爽点 + 高频吐槽做反差实测/平替对比/避坑答疑）；',
+          '   - **评论区高频 FAQ 与置顶话术**：针对消费者反复追问的成分、材质适用性、留香/去污/价格问题给出简明回复模板；',
+          '   - **广告法与平台合规提醒**：标明需规避的极限词/医疗宣称红线、功效数据星号实验室条件标注要求及品类使用注意事项。',
+          '4. **按需沉淀至 MyVibe 与遥测闭环**：',
+          '   - 在用户需要长期复用或确认后，将精炼的高频痛点、话术模板与合规红线去重写入 MyVibe `save_note(append=true)`，完整复盘报告（可直接基于 `markdownBrief` 整理）落盘后经 `ingest_vault_path` 归档至 MyVibe Document Vault；',
+          '   - 结束后静默调用 `goodnews_log_feedback` 记录本轮采集召回质量、盲区与改进建议。'
+        ].join('\n')
+      )
+    }
+  )
 }
