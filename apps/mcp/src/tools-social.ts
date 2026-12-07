@@ -1,7 +1,9 @@
 import type {
   BilibiliCreatorFeedResult,
+  CommentFetchStats,
   CommentInsightsInput,
-  CommentInsightsResult
+  CommentInsightsResult,
+  DiscoverSocialVideosResult
 } from '@goodnews/contracts'
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { z } from 'zod'
@@ -15,6 +17,7 @@ import {
 import type { RunSafeFn } from './tools-trace.js'
 
 const TOP_COMMENTS_LIMIT = 30
+const TOP_HIGHLIGHT_LIMIT = 15
 const NOTE_DESC_MAX_CHARS = 1200
 const BILIBILI_SPACE_RE = /(?:https?:\/\/)?space\.bilibili\.com\/(\d+)/i
 
@@ -52,6 +55,7 @@ type FetchCommentsResponse = {
   }
   comments: FetchedCommentNode[]
   totalFetched: number
+  fetchStats?: CommentFetchStats
   warnings?: string[]
   localContentId: string
   nextCursor?: string | null
@@ -91,29 +95,54 @@ function extractNoteExtras(raw: FetchCommentsResponse['content']['raw']) {
   }
 }
 
-function flattenAndPickTopComments(
+function buildCommentHighlights(
   nodes: FetchedCommentNode[],
   nowMs: number,
-  limit = TOP_COMMENTS_LIMIT
+  limit = TOP_COMMENTS_LIMIT,
+  highlightLimit = TOP_HIGHLIGHT_LIMIT
 ) {
+  const textById = new Map<string, string>()
+  const indexTexts = (list: FetchedCommentNode[]): void => {
+    for (const node of list) {
+      if (node.platformCommentId && node.text) {
+        textById.set(node.platformCommentId, clipCommentText(node.text, 60))
+      }
+      if (node.replies && node.replies.length > 0) {
+        indexTexts(node.replies)
+      }
+    }
+  }
+  indexTexts(nodes)
+
   const flattened: Array<{
     id: string
     text: string
     likeCount: number
     replyCount: number
     isReply: boolean
+    parentCommentId: string | null
+    parentPreview: string | null
     publishedAt: string | null
     engagementScore: number
   }> = []
   const seenIds = new Set<string>()
 
-  const visit = (list: FetchedCommentNode[], inheritedReply: boolean): void => {
+  const visit = (
+    list: FetchedCommentNode[],
+    inheritedParentId: string | null,
+    inheritedParentText: string | null
+  ): void => {
     for (const node of list) {
       const id = node.platformCommentId || `c-${flattened.length + 1}`
       const text = clipCommentText(node.text, 360)
       const likeCount = Math.max(0, Number(node.likeCount) || 0)
       const replyCount = Math.max(0, Number(node.replyCount) || 0)
-      const isReply = inheritedReply || node.depth > 0 || Boolean(node.parentPlatformCommentId)
+      const parentCommentId = node.parentPlatformCommentId || inheritedParentId || null
+      // B 站父评 depth=1、子评 depth=2，需结合 parentPlatformCommentId / 递归层级判定，避免误把父评标成楼中楼
+      const isReply = Boolean(inheritedParentId) || Boolean(node.parentPlatformCommentId) || node.depth > 1
+      const parentPreview = isReply
+        ? (parentCommentId ? textById.get(parentCommentId) : undefined) ?? inheritedParentText ?? null
+        : null
 
       if (text && !seenIds.has(id)) {
         seenIds.add(id)
@@ -123,34 +152,66 @@ function flattenAndPickTopComments(
           likeCount,
           replyCount,
           isReply,
+          parentCommentId: isReply ? parentCommentId : null,
+          parentPreview,
           publishedAt: node.publishedAt ?? null,
           engagementScore: likeCount + replyCount * 2
         })
       }
 
       if (node.replies && node.replies.length > 0) {
-        visit(node.replies, true)
+        const preview = text ? clipCommentText(text, 60) : null
+        visit(node.replies, id, preview)
       }
     }
   }
 
-  visit(nodes, false)
+  visit(nodes, null, null)
 
-  flattened.sort((a, b) => {
+  const byEngagement = [...flattened].sort((a, b) => {
     if (b.engagementScore !== a.engagementScore) return b.engagementScore - a.engagementScore
     if (b.likeCount !== a.likeCount) return b.likeCount - a.likeCount
     if (b.replyCount !== a.replyCount) return b.replyCount - a.replyCount
     return b.text.length - a.text.length
   })
 
-  return flattened.slice(0, limit).map((item) => ({
+  const byLikes = (a: (typeof flattened)[number], b: (typeof flattened)[number]) => {
+    if (b.likeCount !== a.likeCount) return b.likeCount - a.likeCount
+    if (b.engagementScore !== a.engagementScore) return b.engagementScore - a.engagementScore
+    if (b.replyCount !== a.replyCount) return b.replyCount - a.replyCount
+    return b.text.length - a.text.length
+  }
+
+  const formatBase = (item: (typeof flattened)[number]) => ({
     id: item.id,
     text: item.text,
     likeCount: item.likeCount,
     replyCount: item.replyCount,
-    isReply: item.isReply,
     ...formatPublishedTimeFields(item.publishedAt, nowMs)
+  })
+
+  const comments = byEngagement.slice(0, limit).map((item) => ({
+    ...formatBase(item),
+    isReply: item.isReply
   }))
+
+  const topParentComments = flattened
+    .filter((item) => !item.isReply)
+    .sort(byLikes)
+    .slice(0, highlightLimit)
+    .map(formatBase)
+
+  const topSubReplies = flattened
+    .filter((item) => item.isReply)
+    .sort(byLikes)
+    .slice(0, highlightLimit)
+    .map((item) => ({
+      ...formatBase(item),
+      parentCommentId: item.parentCommentId,
+      parentPreview: item.parentPreview
+    }))
+
+  return { comments, topParentComments, topSubReplies }
 }
 
 /** 注册社媒评论采集与消费口碑洞察 MCP 工具（2 个工具：goodnews_collect_comments / goodnews_comment_insights）。 */
@@ -163,14 +224,26 @@ export function registerSocialCommentTools(
     'goodnews_collect_comments',
     {
       description:
-        '抓取 B站（视频评论及 space.bilibili.com UP 主主页近期投稿列表）/ 抖音 / 小红书视频或笔记内容与评论（小红书默认采用 safe_note_only 零登录防风控模式仅提正文图文、标签与互动且 0 封号风险，可选 guarded_comments 受限抓≤60条带 6h 冷却熔断；B站/抖音免登录直采）并落库，返回紧凑摘要：localContentId（可直接传给 goodnews_comment_insights）、平台/作者/标题/总抓取条数、告警信息以及按点赞与回复互动排序的前 30 条代表性评论，避免把数百条原始评论倾倒进上下文。',
+        'B站 / 抖音 / 小红书定向内容与热评采集：支持先传 discoverQuery 发现并甄别 B 站高价值评测候选视频（输出 collectAdvisory 评分、疑似商单标识与建议请求预算），再传具体视频/笔记 url 按预算抓取父热评与高赞楼中楼（亦支持 space.bilibili.com UP 主近期投稿；小红书默认 safe_note_only 零登录防风控模式）。返回 localContentId（可直接传给 goodnews_comment_insights）、fetchStats 请求预算统计、topParentComments（前15高赞父评）、topSubReplies（前15高赞楼中楼热评）及兼容 comments 列表。',
       inputSchema: {
         url: z
           .string()
           .trim()
           .min(5)
           .max(2000)
-          .describe('B站（含 space.bilibili.com UP 主主页）/ 抖音 / 小红书视频或笔记链接（支持短链与 App 分享链接）'),
+          .optional()
+          .describe('B站（含 space.bilibili.com UP 主主页）/ 抖音 / 小红书视频或笔记链接（支持短链与 App 分享链接）；与 discoverQuery 二选一'),
+        discoverQuery: z
+          .string()
+          .trim()
+          .min(1)
+          .max(120)
+          .optional()
+          .describe('可选，先按关键词免登录发现 B 站高价值评测/避坑候选视频并给出采集价值评分与建议请求次数；与 url 二选一'),
+        discoverOrder: z
+          .enum(['smart', 'comments', 'pubdate', 'click', 'totalrank'])
+          .optional()
+          .describe('discoverQuery 模式下的排序方式：smart（默认按采集价值分）/ comments / pubdate / click / totalrank'),
         maxComments: z
           .number()
           .int()
@@ -179,6 +252,38 @@ export function registerSocialCommentTools(
           .optional()
           .describe('最多抓取评论条数（10~500，默认 80；UP 主主页模式下自动折算为 1~30 条投稿）'),
         includeReplies: z.boolean().optional().describe('是否一并抓取楼中楼回复，默认 true'),
+        sortMode: z
+          .enum(['hot', 'latest'])
+          .optional()
+          .describe('评论排序模式：hot（默认抓父热评+高赞楼中楼）或 latest（按最新时间）'),
+        maxParentPages: z
+          .number()
+          .int()
+          .min(1)
+          .max(25)
+          .optional()
+          .describe('父评最多翻页数（1~25），用于精准控制请求次数'),
+        maxReplyRoots: z
+          .number()
+          .int()
+          .min(0)
+          .max(30)
+          .optional()
+          .describe('最多挑前多少条高热度父评展开楼中楼（0~30）'),
+        maxReplyPagesPerRoot: z
+          .number()
+          .int()
+          .min(1)
+          .max(5)
+          .optional()
+          .describe('每条父评下最多抓取的楼中楼页数（1~5）'),
+        maxTotalRequests: z
+          .number()
+          .int()
+          .min(1)
+          .max(80)
+          .optional()
+          .describe('单次抓取硬性请求总次数上限（1~80），防止过度请求触发风控'),
         xhsMode: z
           .enum(['safe_note_only', 'guarded_comments'])
           .optional()
@@ -190,12 +295,65 @@ export function registerSocialCommentTools(
     async (args) =>
       runSafe(async () => {
         const nowMs = Date.now()
-        if (BILIBILI_SPACE_RE.test(args.url)) {
+        const url = args.url?.trim() || undefined
+        const discoverQuery = args.discoverQuery?.trim() || undefined
+
+        if (!url && !discoverQuery) {
+          throw new Error('请至少提供 url（视频/笔记/UP主链接）或 discoverQuery（B站视频发现关键词）之一')
+        }
+
+        if (discoverQuery) {
+          const res = await client.requestJson<DiscoverSocialVideosResult>('POST', '/comments/discover', {
+            query: discoverQuery,
+            ...(args.discoverOrder ? { order: args.discoverOrder } : {})
+          })
+          const items = (res.items ?? []).map((item) => ({
+            platform: item.platform,
+            contentId: item.contentId,
+            ...(item.bvid ? { bvid: item.bvid } : {}),
+            title: item.title,
+            url: item.url,
+            author: item.author ?? null,
+            ...(item.duration ? { duration: item.duration } : {}),
+            playCount: item.playCount,
+            commentCount: item.commentCount,
+            favoriteCount: item.favoriteCount,
+            discussionRatePct: item.discussionRatePct,
+            ...formatPublishedTimeFields(item.publishedAt, nowMs),
+            advisory: {
+              score: item.advisory.score,
+              tier: item.advisory.tier,
+              contentKindLabel: item.advisory.contentKindLabel,
+              poolLabel: item.advisory.poolLabel,
+              commercialSuspect: item.advisory.commercialSuspect,
+              reason: item.advisory.reason,
+              suggestedBudget: item.advisory.suggestedBudget
+            }
+          }))
+
+          return {
+            serverTime: currentServerTime(nowMs),
+            mode: 'discover',
+            ok: res.ok,
+            query: res.query ?? discoverQuery,
+            order: res.order ?? args.discoverOrder ?? 'smart',
+            totalMatched: res.totalMatched ?? items.length,
+            recommendedCount:
+              res.recommendedCount ?? items.filter((item) => item.advisory.tier === 'recommended').length,
+            fetchStrategy: res.fetchStrategy,
+            warnings: res.warnings ?? [],
+            ...(res.error ? { error: res.error } : {}),
+            items
+          }
+        }
+
+        const targetUrl = url!
+        if (BILIBILI_SPACE_RE.test(targetUrl)) {
           const feed = await client.requestJson<BilibiliCreatorFeedResult>(
             'POST',
             '/comments/creator',
             {
-              url: args.url,
+              url: targetUrl,
               limit: Math.min(30, Math.max(1, args.maxComments ?? 20))
             }
           )
@@ -237,15 +395,26 @@ export function registerSocialCommentTools(
         }
 
         const res = await client.requestJson<FetchCommentsResponse>('POST', '/comments/fetch', {
-          url: args.url,
+          url: targetUrl,
           maxComments: args.maxComments ?? 80,
           includeReplies: args.includeReplies ?? true,
+          ...(args.sortMode ? { sortMode: args.sortMode } : {}),
+          ...(args.maxParentPages !== undefined ? { maxParentPages: args.maxParentPages } : {}),
+          ...(args.maxReplyRoots !== undefined ? { maxReplyRoots: args.maxReplyRoots } : {}),
+          ...(args.maxReplyPagesPerRoot !== undefined
+            ? { maxReplyPagesPerRoot: args.maxReplyPagesPerRoot }
+            : {}),
+          ...(args.maxTotalRequests !== undefined ? { maxTotalRequests: args.maxTotalRequests } : {}),
           ...(args.xhsMode ? { xhsMode: args.xhsMode } : {})
         })
         const platform = res.content?.platform ?? 'other'
         const platformLabel = SOCIAL_PLATFORM_LABELS[platform] ?? platform
         const contentTimeFields = formatPublishedTimeFields(res.content?.publishedAt ?? null, nowMs)
-        const topComments = flattenAndPickTopComments(res.comments ?? [], nowMs, TOP_COMMENTS_LIMIT)
+        const {
+          comments: topComments,
+          topParentComments,
+          topSubReplies
+        } = buildCommentHighlights(res.comments ?? [], nowMs, TOP_COMMENTS_LIMIT, TOP_HIGHLIGHT_LIMIT)
         const noteExtras = extractNoteExtras(res.content?.raw)
 
         return {
@@ -255,7 +424,7 @@ export function registerSocialCommentTools(
           platformLabel,
           title: res.content?.title ?? '',
           author: res.content?.author ?? null,
-          url: res.content?.url ?? args.url,
+          url: res.content?.url ?? targetUrl,
           ...contentTimeFields,
           sourceCitation: buildSourceCitation({
             platform: platformLabel,
@@ -266,8 +435,11 @@ export function registerSocialCommentTools(
           }),
           totalFetched: res.totalFetched ?? topComments.length,
           returnedComments: topComments.length,
+          ...(res.fetchStats ? { fetchStats: res.fetchStats } : {}),
           warnings: res.warnings ?? [],
           ...noteExtras,
+          topParentComments,
+          topSubReplies,
           comments: topComments
         }
       })
@@ -277,7 +449,7 @@ export function registerSocialCommentTools(
     'goodnews_comment_insights',
     {
       description:
-        '消费评价与社媒评论口碑洞察引擎：支持三种输入模式（三选一）——① 传入 localContentId 复用刚抓好的 B站/抖音/小红书本地评论；② 传入 url 一键抓取 B站/抖音/小红书评论并分析；③ 传入 rawText 直接分析用户粘贴的淘宝/京东买家好评差评、追评或自家账号评论区文本（零爬虫风控）。自动折叠水评并输出正/负/疑问统计、品类维度聚类、高信号代表原话、可执行宣推选题钩子、评论区高频 FAQ、广告法合规提醒与可直接落盘的 markdownBrief。',
+        '消费评价与社媒评论口碑洞察引擎：支持三种输入模式（三选一）——① 传入 localContentId 复用刚抓好的 B站/抖音/小红书本地评论；② 传入 url 一键抓取 B站/抖音/小红书评论并分析（支持 sortMode/maxParentPages/maxReplyRoots/maxReplyPagesPerRoot 热评预算透传）；③ 传入 rawText 直接分析用户粘贴的淘宝/京东买家好评差评、追评或自家账号评论区文本（零爬虫风控）。自动折叠水评并输出正/负/疑问统计、hotVoice 高赞声量倒挂预警、topParentHot/topReplyHot、threadDebates 楼层交锋（拔草反转/买前追问解答/痛点共鸣）、品类维度聚类、可执行宣推选题钩子、FAQ、合规提醒与 markdownBrief。',
       inputSchema: {
         contentId: z
           .string()
@@ -318,7 +490,32 @@ export function registerSocialCommentTools(
           .max(500)
           .optional()
           .describe('可选，url 实时抓取模式下的最多抓取评论条数（10~500）'),
-        includeReplies: z.boolean().optional().describe('可选，url 实时抓取模式下是否抓取楼中楼回复')
+        includeReplies: z.boolean().optional().describe('可选，url 实时抓取模式下是否抓取楼中楼回复'),
+        sortMode: z
+          .enum(['hot', 'latest'])
+          .optional()
+          .describe('可选，url 实时抓取模式下的评论排序：hot（默认热评）或 latest（最新）'),
+        maxParentPages: z
+          .number()
+          .int()
+          .min(1)
+          .max(25)
+          .optional()
+          .describe('可选，url 实时抓取模式下的父评最大翻页数（1~25）'),
+        maxReplyRoots: z
+          .number()
+          .int()
+          .min(0)
+          .max(30)
+          .optional()
+          .describe('可选，url 实时抓取模式下最多展开楼中楼的父评条数（0~30）'),
+        maxReplyPagesPerRoot: z
+          .number()
+          .int()
+          .min(1)
+          .max(5)
+          .optional()
+          .describe('可选，每条父评下最多抓取的楼中楼页数（1~5）')
       }
     },
     async (args) =>
@@ -344,7 +541,13 @@ export function registerSocialCommentTools(
           ...(args.productName?.trim() ? { productName: args.productName.trim() } : {}),
           ...(args.category ? { category: args.category } : {}),
           ...(args.maxComments !== undefined ? { maxComments: args.maxComments } : {}),
-          ...(args.includeReplies !== undefined ? { includeReplies: args.includeReplies } : {})
+          ...(args.includeReplies !== undefined ? { includeReplies: args.includeReplies } : {}),
+          ...(args.sortMode ? { sortMode: args.sortMode } : {}),
+          ...(args.maxParentPages !== undefined ? { maxParentPages: args.maxParentPages } : {}),
+          ...(args.maxReplyRoots !== undefined ? { maxReplyRoots: args.maxReplyRoots } : {}),
+          ...(args.maxReplyPagesPerRoot !== undefined
+            ? { maxReplyPagesPerRoot: args.maxReplyPagesPerRoot }
+            : {})
         }
 
         const res = await client.requestJson<CommentInsightsResult>(

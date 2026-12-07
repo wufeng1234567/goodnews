@@ -1624,4 +1624,415 @@ describe('@goodnews/mcp server protocol integration (Phase 92)', () => {
       publishedTime: '2026-12-07 12:00'
     })
   })
+
+  it('supports discoverQuery video discovery, hot-comment budget highlights, bilibili search collectAdvisory, and insights hotVoice forwarding', async () => {
+    const calls: Array<{ method: string; path: string; body?: unknown }> = []
+    const mockClient: GoodNewsClient = {
+      requestJson: vi.fn(async <T>(method: string, reqPath: string, body?: unknown): Promise<T> => {
+        calls.push({ method, path: reqPath, body })
+        if (reqPath === '/comments/discover') {
+          return {
+            ok: true,
+            query: '洗衣液 横评',
+            order: 'smart',
+            totalMatched: 2,
+            recommendedCount: 1,
+            fetchStrategy: 'wbi_guest',
+            warnings: [],
+            items: [
+              {
+                platform: 'bilibili',
+                contentId: 'BV1review888',
+                bvid: 'BV1review888',
+                aid: 10086,
+                url: 'https://www.bilibili.com/video/BV1review888',
+                title: '10款留香洗衣液横向实测：这3款真别买',
+                description: '无广实测',
+                author: '实验室小张',
+                authorMid: '12345',
+                pic: 'https://i0.hdslb.com/bfs/archive/review.jpg',
+                duration: '14:20',
+                publishedAt: '2026-12-06T08:00:00.000Z',
+                playCount: 120000,
+                commentCount: 680,
+                danmakuCount: 310,
+                favoriteCount: 2400,
+                discussionRatePct: 0.57,
+                advisory: {
+                  score: 92,
+                  tier: 'recommended',
+                  contentKind: 'multi_review',
+                  contentKindLabel: '多品横评/实测',
+                  poolLabel: '千评深水池',
+                  commercialSuspect: false,
+                  reason: '多品横评高讨论度，评论区含大量真实反馈',
+                  suggestedBudget: {
+                    sortMode: 'hot',
+                    maxParentPages: 4,
+                    includeReplies: true,
+                    maxReplyRoots: 8,
+                    maxReplyPagesPerRoot: 1,
+                    estimatedRequests: 12
+                  }
+                }
+              }
+            ]
+          } as T
+        }
+        if (reqPath === '/comments/fetch') {
+          return {
+            localContentId: 'cnt_bili_hot_01',
+            nextCursor: null,
+            totalFetched: 4,
+            warnings: [],
+            fetchStats: {
+              sortMode: 'hot',
+              parentPagesFetched: 2,
+              maxParentPages: 2,
+              replyRootsExpanded: 2,
+              maxReplyRoots: 4,
+              replyRequestsFetched: 2,
+              totalRequestsUsed: 4,
+              requestBudget: 6,
+              parentCommentsCount: 2,
+              replyCommentsCount: 2
+            },
+            content: {
+              platform: 'bilibili',
+              contentId: 'BV1review888',
+              url: 'https://www.bilibili.com/video/BV1review888',
+              title: '10款留香洗衣液横向实测',
+              author: '实验室小张',
+              publishedAt: '2026-12-06T08:00:00.000Z',
+              raw: {}
+            },
+            comments: [
+              {
+                platformCommentId: 'p-1',
+                parentPlatformCommentId: null,
+                text: '这期横评很有参考价值，但A款领口去油确实一般',
+                likeCount: 860,
+                replyCount: 35,
+                publishedAt: '2026-12-06T09:00:00.000Z',
+                depth: 1,
+                replies: [
+                  {
+                    platformCommentId: 'sub-1',
+                    parentPlatformCommentId: 'p-1',
+                    text: '同感，买过两瓶A款，留香行但油点必须先涂衣领净',
+                    likeCount: 240,
+                    replyCount: 4,
+                    publishedAt: '2026-12-06T09:30:00.000Z',
+                    depth: 2,
+                    replies: []
+                  }
+                ]
+              },
+              {
+                platformCommentId: 'p-2',
+                parentPlatformCommentId: null,
+                text: '请问真丝睡衣能直接用吗？',
+                likeCount: 95,
+                replyCount: 12,
+                publishedAt: '2026-12-06T10:00:00.000Z',
+                depth: 1,
+                replies: [
+                  {
+                    platformCommentId: 'sub-2',
+                    parentPlatformCommentId: 'p-2',
+                    text: '含蛋白酶不建议洗真丝，看配料表',
+                    likeCount: 180,
+                    replyCount: 0,
+                    publishedAt: '2026-12-06T10:15:00.000Z',
+                    depth: 2,
+                    replies: []
+                  }
+                ]
+              }
+            ]
+          } as T
+        }
+        if (reqPath === '/search') {
+          return {
+            id: 'sr-bili-1',
+            query: '洗衣液 测评',
+            scope: 'domestic',
+            timeRange: '30d',
+            channels: ['bilibili'],
+            xSort: 'top',
+            intent: 'general',
+            plan: {
+              intent: 'general',
+              keywords: ['洗衣液', '测评'],
+              xZhQuery: null,
+              xEnQuery: null,
+              domesticNewsQuery: null,
+              zhGuideQuery: '洗衣液 测评',
+              githubQuery: null,
+              hnQuery: null
+            },
+            summary: '',
+            methods: [],
+            items: [
+              {
+                id: 'bili-1',
+                channel: 'bilibili',
+                sourceName: 'B站视频',
+                region: 'domestic',
+                title: '10款留香洗衣液横向实测',
+                zhBrief: null,
+                summary: 'play=12万 comments=680',
+                url: 'https://www.bilibili.com/video/BV1review888',
+                author: '实验室小张',
+                publishedAt: '2026-12-06T08:00:00.000Z',
+                metrics: { views: 120000, comments: 680, favorites: 2400 },
+                isAdOrReseller: false,
+                tags: ['B站'],
+                collectAdvisory: {
+                  score: 92,
+                  tier: 'recommended',
+                  contentKind: 'multi_review',
+                  contentKindLabel: '多品横评/实测',
+                  poolLabel: '千评深水池',
+                  commercialSuspect: false,
+                  reason: '多品横评高讨论度',
+                  suggestedBudget: {
+                    sortMode: 'hot',
+                    maxParentPages: 4,
+                    includeReplies: true,
+                    maxReplyRoots: 8,
+                    maxReplyPagesPerRoot: 1,
+                    estimatedRequests: 12
+                  }
+                }
+              }
+            ],
+            channelStats: [{ channel: 'bilibili', label: 'B站视频', status: 'ok', count: 1, message: null }],
+            warnings: [],
+            xStatus: 'skipped',
+            createdAt: '2026-12-07T00:00:00.000Z'
+          } as T
+        }
+        if (reqPath === '/comments/insights') {
+          return {
+            ok: true,
+            source: {
+              mode: 'url_collect',
+              platform: 'bilibili',
+              title: '10款留香洗衣液横向实测',
+              url: 'https://www.bilibili.com/video/BV1review888',
+              author: '实验室小张',
+              contentId: 'cnt_bili_hot_01',
+              productName: null,
+              category: 'daily_care'
+            },
+            stats: {
+              totalRaw: 20,
+              effectiveCount: 16,
+              collapsedWaterCount: 4,
+              praiseCount: 6,
+              complaintCount: 8,
+              questionCount: 2,
+              neutralCount: 0
+            },
+            dimensions: [],
+            topPraises: [],
+            topComplaints: [],
+            topQuestions: [],
+            faqItems: [],
+            topicIdeas: [],
+            complianceReminders: [],
+            warnings: [],
+            markdownBrief: '# 简报',
+            generatedAt: '2026-12-07T15:00:00.000Z',
+            hotVoice: {
+              totalLikes: 1375,
+              likeWeightedPraisePct: 12,
+              likeWeightedComplaintPct: 78,
+              countPraisePct: 50,
+              countComplaintPct: 40,
+              sentimentInverted: true,
+              inversionNote: '低赞好评较多，但高赞热评负面占比达 78%',
+              parentEffectiveCount: 10,
+              replyEffectiveCount: 6
+            },
+            topParentHot: [{ id: 'p-1', text: '去油一般', likeCount: 860, replyCount: 35, stance: 'complaint', dimensions: [] }],
+            topReplyHot: [
+              {
+                id: 'sub-1',
+                text: '油点必须先涂衣领净',
+                likeCount: 240,
+                replyCount: 4,
+                stance: 'complaint',
+                dimensions: [],
+                isReply: true,
+                parentId: 'p-1',
+                parentQuote: '这期横评很有参考价值'
+              }
+            ],
+            threadDebates: [
+              {
+                kind: 'answered_qa',
+                kindLabel: '买前追问+实测解答',
+                rootId: 'p-2',
+                rootText: '请问真丝睡衣能直接用吗？',
+                rootLikeCount: 95,
+                rootReplyCount: 12,
+                rootStance: 'question',
+                topReplies: [{ id: 'sub-2', text: '含蛋白酶不建议洗真丝', likeCount: 180, stance: 'complaint' }],
+                takeaway: '真丝慎用含酶配方'
+              }
+            ]
+          } as T
+        }
+        return {} as T
+      }),
+      streamCapture: vi.fn(async () => ({ batches: [], usedAccounts: [], warnings: [], totalItems: 0 }))
+    }
+
+    const { client } = await connectTestPair(mockClient)
+
+    const tools = await client.listTools()
+    expect(tools.tools).toHaveLength(18)
+
+    const emptyCollect = await client.callTool({
+      name: 'goodnews_collect_comments',
+      arguments: {}
+    })
+    expect(emptyCollect.isError).toBe(true)
+
+    const discoverRes = await client.callTool({
+      name: 'goodnews_collect_comments',
+      arguments: { discoverQuery: '洗衣液 横评', discoverOrder: 'smart' }
+    })
+    expect(discoverRes.isError).toBeFalsy()
+    expect(calls[0]).toEqual({
+      method: 'POST',
+      path: '/comments/discover',
+      body: { query: '洗衣液 横评', order: 'smart' }
+    })
+    const parsedDiscover = JSON.parse((discoverRes.content[0] as { type: 'text'; text: string }).text) as {
+      mode: string
+      recommendedCount: number
+      items: Array<{
+        bvid: string
+        playCount: number
+        commentCount: number
+        favoriteCount: number
+        discussionRatePct: number
+        advisory: { score: number; suggestedBudget: { estimatedRequests: number } }
+      }>
+    }
+    expect(parsedDiscover.mode).toBe('discover')
+    expect(parsedDiscover.recommendedCount).toBe(1)
+    expect(parsedDiscover.items[0]).toMatchObject({
+      bvid: 'BV1review888',
+      playCount: 120000,
+      commentCount: 680,
+      favoriteCount: 2400,
+      discussionRatePct: 0.57
+    })
+    expect(parsedDiscover.items[0]?.advisory.score).toBe(92)
+    expect(parsedDiscover.items[0]?.advisory.suggestedBudget.estimatedRequests).toBe(12)
+
+    const fetchHotRes = await client.callTool({
+      name: 'goodnews_collect_comments',
+      arguments: {
+        url: 'https://www.bilibili.com/video/BV1review888',
+        sortMode: 'hot',
+        maxParentPages: 2,
+        maxReplyRoots: 4,
+        maxReplyPagesPerRoot: 1,
+        maxTotalRequests: 6
+      }
+    })
+    expect(fetchHotRes.isError).toBeFalsy()
+    expect(calls[1]).toEqual({
+      method: 'POST',
+      path: '/comments/fetch',
+      body: {
+        url: 'https://www.bilibili.com/video/BV1review888',
+        maxComments: 80,
+        includeReplies: true,
+        sortMode: 'hot',
+        maxParentPages: 2,
+        maxReplyRoots: 4,
+        maxReplyPagesPerRoot: 1,
+        maxTotalRequests: 6
+      }
+    })
+    const parsedHot = JSON.parse((fetchHotRes.content[0] as { type: 'text'; text: string }).text) as {
+      fetchStats?: { totalRequestsUsed: number; sortMode: string }
+      topParentComments: Array<{ id: string; likeCount: number }>
+      topSubReplies: Array<{ id: string; parentCommentId: string | null; parentPreview: string | null }>
+      comments: Array<{ id: string; isReply: boolean }>
+    }
+    expect(parsedHot.fetchStats).toMatchObject({ sortMode: 'hot', totalRequestsUsed: 4 })
+    expect(parsedHot.topParentComments.map((c) => c.id)).toEqual(['p-1', 'p-2'])
+    expect(parsedHot.topSubReplies[0]).toMatchObject({
+      id: 'sub-1',
+      parentCommentId: 'p-1'
+    })
+    expect(parsedHot.topSubReplies[0]?.parentPreview).toContain('这期横评很有参考价值')
+    expect(parsedHot.comments.find((c) => c.id === 'p-1')?.isReply).toBe(false)
+    expect(parsedHot.comments.find((c) => c.id === 'sub-1')?.isReply).toBe(true)
+
+    const biliSearchRes = await client.callTool({
+      name: 'goodnews_search',
+      arguments: { query: '洗衣液 测评', scope: 'domestic', channels: ['bilibili'] }
+    })
+    expect(biliSearchRes.isError).toBeFalsy()
+    expect(calls[2]).toEqual({
+      method: 'POST',
+      path: '/search',
+      body: {
+        query: '洗衣液 测评',
+        scope: 'domestic',
+        channels: ['bilibili'],
+        useLlm: false
+      }
+    })
+    const parsedSearch = JSON.parse((biliSearchRes.content[0] as { type: 'text'; text: string }).text) as {
+      items: Array<{
+        platform: string
+        collectAdvisory?: { score: number; tier: string; contentKindLabel: string; commercialSuspect: boolean }
+      }>
+    }
+    expect(parsedSearch.items[0]?.platform).toBe('B站视频')
+    expect(parsedSearch.items[0]?.collectAdvisory).toMatchObject({
+      score: 92,
+      tier: 'recommended',
+      contentKindLabel: '多品横评/实测',
+      commercialSuspect: false
+    })
+
+    const insightsRes = await client.callTool({
+      name: 'goodnews_comment_insights',
+      arguments: {
+        url: 'https://www.bilibili.com/video/BV1review888',
+        sortMode: 'hot',
+        maxParentPages: 3,
+        maxReplyRoots: 5,
+        maxReplyPagesPerRoot: 1
+      }
+    })
+    expect(insightsRes.isError).toBeFalsy()
+    expect(calls[3]).toEqual({
+      method: 'POST',
+      path: '/comments/insights',
+      body: {
+        url: 'https://www.bilibili.com/video/BV1review888',
+        sortMode: 'hot',
+        maxParentPages: 3,
+        maxReplyRoots: 5,
+        maxReplyPagesPerRoot: 1
+      }
+    })
+    const parsedInsights = JSON.parse((insightsRes.content[0] as { type: 'text'; text: string }).text) as {
+      hotVoice?: { sentimentInverted: boolean }
+      threadDebates?: Array<{ kind: string }>
+    }
+    expect(parsedInsights.hotVoice?.sentimentInverted).toBe(true)
+    expect(parsedInsights.threadDebates?.[0]?.kind).toBe('answered_qa')
+  })
 })

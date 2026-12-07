@@ -36,6 +36,7 @@ const CHANNEL_PLATFORM_LABELS: Record<string, string> = {
   github: 'GitHub',
   hn: 'Hacker News',
   web: '全网网页',
+  bilibili: 'B站视频',
   domestic_news: '国内新闻',
   zh_guides: '中文社区/攻略'
 }
@@ -237,6 +238,18 @@ export function compactSearchReport(
         ...(item.reputation ? { reputation: item.reputation } : {}),
         ...(item.qualityHints && item.qualityHints.length > 0
           ? { qualityHints: item.qualityHints }
+          : {}),
+        ...(item.collectAdvisory
+          ? {
+              collectAdvisory: {
+                score: item.collectAdvisory.score,
+                tier: item.collectAdvisory.tier,
+                contentKindLabel: item.collectAdvisory.contentKindLabel,
+                commercialSuspect: item.collectAdvisory.commercialSuspect,
+                reason: item.collectAdvisory.reason,
+                suggestedBudget: item.collectAdvisory.suggestedBudget
+              }
+            }
           : {}),
         url: item.url,
         ...(includeAds ? { isAdOrReseller: item.isAdOrReseller } : {})
