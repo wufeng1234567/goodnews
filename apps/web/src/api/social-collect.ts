@@ -260,6 +260,7 @@ export function collectComments(input: {
   maxReplyPagesPerRoot?: number
   maxTotalRequests?: number
   interactive?: boolean
+  accountId?: string
 }): Promise<CollectResponse> {
   return apiFetch<CollectResponse>('/comments/fetch', {
     method: 'POST',
@@ -361,6 +362,7 @@ export function createCommentJob(input: {
   maxReplyPagesPerRoot?: number
   maxTotalRequests?: number
   interactive?: boolean
+  accountId?: string
 }): Promise<{ id: string; status: string }> {
   return apiFetch('/comments/jobs', { method: 'POST', body: JSON.stringify(input) })
 }

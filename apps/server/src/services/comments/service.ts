@@ -26,7 +26,9 @@ import {
   resolveDouyinUrl
 } from '../../collectors/douyin.js'
 import { fetchXiaohongshuNote } from '../../collectors/xiaohongshu.js'
+import type { SocialAccountPlatform } from '@goodnews/contracts'
 import type { ContentRepository, StoredContent } from '../../infra/db/repositories/content-repository.js'
+import type { PlatformAccountService } from '../credentials/platform-accounts.js'
 import type { PlatformCredentialService } from '../credentials/platform-credentials.js'
 
 export type FetchPreviewInput = {
@@ -34,6 +36,7 @@ export type FetchPreviewInput = {
   maxComments: number
   includeReplies: boolean
   cursor?: string
+  accountId?: string
   xhsMode?: XhsCollectMode
   ecomMode?: EcommerceCollectMode
   reviewFilter?: ReviewFilter
@@ -70,11 +73,34 @@ export class CommentService {
   constructor(
     private readonly repo: ContentRepository,
     private readonly credentials?: PlatformCredentialService,
-    private readonly dataDir?: string
+    private readonly dataDir?: string,
+    private readonly platformAccounts?: PlatformAccountService
   ) {}
 
+  private resolvePlatformAuth(
+    platform: SocialAccountPlatform,
+    accountId?: string,
+    allowCredential = true
+  ): { cookie?: string; profileDir?: string } {
+    if (!allowCredential) return {}
+    const poolMatch = this.platformAccounts?.resolveActiveAccount(platform, accountId)
+    if (poolMatch) {
+      this.platformAccounts?.recordUsage(poolMatch.id)
+      return {
+        ...(poolMatch.cookie ? { cookie: poolMatch.cookie } : {}),
+        profileDir: poolMatch.profileDir
+      }
+    }
+    const cookie = this.credentials?.resolveCookie(platform) ?? undefined
+    const profileDir = this.dataDir ? join(this.dataDir, 'browser-profiles', platform) : undefined
+    return {
+      ...(cookie ? { cookie } : {}),
+      ...(profileDir ? { profileDir } : {})
+    }
+  }
+
   resolveBilibiliCookie(): string | undefined {
-    return this.credentials?.resolveCookie('bilibili') ?? undefined
+    return this.resolvePlatformAuth('bilibili').cookie
   }
 
   async fetchPreview(
@@ -101,7 +127,7 @@ export class CommentService {
         : input.maxComments
 
     if (platform === 'bilibili') {
-      const cookie = this.resolveBilibiliCookie()
+      const { cookie } = this.resolvePlatformAuth('bilibili', input.accountId)
       const content = await fetchContent(url, signal, cookie)
       const aid = (content as { aid?: number }).aid
       if (!aid) throw collectorError('EMPTY_RESULT', '未获取到视频 aid')
@@ -156,16 +182,14 @@ export class CommentService {
         )
       }
 
-      const cookie = this.credentials?.resolveCookie('douyin') ?? undefined
+      const { cookie, profileDir } = this.resolvePlatformAuth('douyin', input.accountId)
       const fetched = await fetchDouyinComments({
         awemeId,
         maxComments: effectiveMaxComments,
         includeReplies: input.includeReplies,
         signal,
         ...(cookie ? { cookie } : {}),
-        ...(this.dataDir
-          ? { profileDir: join(this.dataDir, 'browser-profiles', 'douyin'), enableBrowserFallback: true }
-          : {}),
+        ...(profileDir ? { profileDir, enableBrowserFallback: true } : {}),
         ...(input.cursor ? { cursor: input.cursor } : {}),
         ...(input.sortMode ? { sortMode: input.sortMode } : {}),
         ...(input.maxParentPages !== undefined ? { maxParentPages: input.maxParentPages } : {}),
@@ -226,15 +250,12 @@ export class CommentService {
 
     if (platform === 'taobao' || platform === 'jd') {
       const ecomMode: EcommerceCollectMode = input.ecomMode ?? 'safe_probe'
-      // 默认安全探测模式下严格零个人 Cookie，仅在 guarded_comments 时加载已保存的凭据
-      const cookie =
+      // 默认安全探测模式下严格零个人 Cookie，仅在 guarded_comments 时加载账号池或已保存凭据
+      const { cookie, profileDir } = this.resolvePlatformAuth(
+        platform,
+        input.accountId,
         ecomMode === 'guarded_comments'
-          ? (this.credentials?.resolveCookie(platform) ?? undefined)
-          : undefined
-      const profileDir =
-        ecomMode === 'guarded_comments' && this.dataDir
-          ? join(this.dataDir, 'browser-profiles', platform)
-          : undefined
+      )
       const fetched =
         platform === 'taobao'
           ? await fetchTaobaoProductReviews({
@@ -286,10 +307,11 @@ export class CommentService {
 
     // 小红书默认走完全免登录 HTML 提取，严禁未授权读用户 Cookie
     const xhsMode: XhsCollectMode = input.xhsMode ?? 'safe_note_only'
-    const cookie =
+    const { cookie, profileDir } = this.resolvePlatformAuth(
+      'xiaohongshu',
+      input.accountId,
       xhsMode === 'guarded_comments'
-        ? (this.credentials?.resolveCookie('xiaohongshu') ?? undefined)
-        : undefined
+    )
     const fetched = await fetchXiaohongshuNote({
       url,
       mode: xhsMode,
@@ -300,9 +322,7 @@ export class CommentService {
       ...(input.maxParentPages !== undefined ? { maxParentPages: input.maxParentPages } : {}),
       ...(input.maxReplyRoots !== undefined ? { maxReplyRoots: input.maxReplyRoots } : {}),
       ...(cookie ? { cookie } : {}),
-      ...(xhsMode === 'guarded_comments' && this.dataDir
-        ? { profileDir: join(this.dataDir, 'browser-profiles', 'xiaohongshu') }
-        : {}),
+      ...(profileDir ? { profileDir } : {}),
       ...(xhsMode === 'guarded_comments' && effectiveInteractive ? { interactive: true } : {}),
       ...(xhsMode === 'guarded_comments' && options.onStatus ? { onStatus: options.onStatus } : {}),
       ...(onProgress ? { onProgress: (count: number) => onProgress(count, null) } : {})
@@ -343,7 +363,7 @@ export class CommentService {
       )
     }
 
-    const cookie = this.credentials?.resolveCookie('bilibili') ?? undefined
+    const cookie = this.resolveBilibiliCookie()
     return fetchBilibiliCreatorVideos(space.mid, {
       ...(input.limit !== undefined ? { limit: input.limit } : {}),
       ...(input.keyword ? { keyword: input.keyword } : {}),

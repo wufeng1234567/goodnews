@@ -26,7 +26,8 @@ const fetchSchema = z.object({
   maxReplyRoots: z.coerce.number().int().min(0).max(30).optional(),
   maxReplyPagesPerRoot: z.coerce.number().int().min(1).max(5).optional(),
   maxTotalRequests: z.coerce.number().int().min(1).max(80).optional(),
-  interactive: z.boolean().optional()
+  interactive: z.boolean().optional(),
+  accountId: z.string().trim().min(1).max(80).optional()
 })
 
 const creatorSchema = z.object({
@@ -60,7 +61,8 @@ export async function commentRoutes(app: FastifyInstance, deps: CommentRouteDeps
       ...(input.maxTotalRequests !== undefined
         ? { maxTotalRequests: input.maxTotalRequests }
         : {}),
-      ...(input.interactive !== undefined ? { interactive: input.interactive } : {})
+      ...(input.interactive !== undefined ? { interactive: input.interactive } : {}),
+      ...(input.accountId ? { accountId: input.accountId } : {})
     })
   })
 
@@ -101,7 +103,8 @@ export async function commentRoutes(app: FastifyInstance, deps: CommentRouteDeps
       ...(input.maxTotalRequests !== undefined
         ? { maxTotalRequests: input.maxTotalRequests }
         : {}),
-      ...(input.interactive !== undefined ? { interactive: input.interactive } : {})
+      ...(input.interactive !== undefined ? { interactive: input.interactive } : {}),
+      ...(input.accountId ? { accountId: input.accountId } : {})
     })
     return reply.code(202).send({ id, status: 'queued' })
   })

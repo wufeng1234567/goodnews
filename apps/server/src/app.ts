@@ -10,6 +10,7 @@ import { SettingsRepository } from './infra/db/repositories/settings-repository.
 import { ContentRepository } from './infra/db/repositories/content-repository.js'
 import { SecretBox } from './services/credentials/crypto.js'
 import { PlatformCredentialService } from './services/credentials/platform-credentials.js'
+import { PlatformAccountService } from './services/credentials/platform-accounts.js'
 import { PlatformLoginService } from './services/credentials/login-service.js'
 import { XAccountService } from './services/credentials/x-accounts.js'
 import { XAccountScheduler } from './services/credentials/x-scheduler.js'
@@ -55,6 +56,7 @@ import { globalHotRoutes } from './api/routes/global-hot.js'
 import { keywordSearchRoutes } from './api/routes/search.js'
 import { agentRoutes } from './api/routes/agent.js'
 import { platformRoutes } from './api/routes/platforms.js'
+import { platformAccountRoutes } from './api/routes/platform-accounts.js'
 import { xAccountRoutes } from './api/routes/x-accounts.js'
 import { xBloggerRoutes } from './api/routes/x-bloggers.js'
 import { xSearchConfigRoutes } from './api/routes/x-search-config.js'
@@ -88,11 +90,12 @@ export function buildApp(env: Env, deps: AppDeps = {}): FastifyInstance {
     apiKey: env.OPENAI_API_KEY
   })
   const credentialService = new PlatformCredentialService(db, secretBox)
+  const platformAccountsService = new PlatformAccountService(db, secretBox, credentialService, env.DATA_DIR)
   const xAccountsService = new XAccountService(db, secretBox, credentialService, env.DATA_DIR)
   const xSearchApiConfig = new XSearchApiConfigService(settingsRepo, secretBox)
   const platformLoginService =
     deps.platformLogin ??
-    new PlatformLoginService(credentialService, env.DATA_DIR, xAccountsService)
+    new PlatformLoginService(credentialService, env.DATA_DIR, xAccountsService, platformAccountsService)
   const xScheduler = new XAccountScheduler(xAccountsService, {
     isExternalBusy: (accountId) => Boolean(platformLoginService.hasActiveTask('x', accountId))
   })
@@ -103,7 +106,12 @@ export function buildApp(env: Env, deps: AppDeps = {}): FastifyInstance {
     modelConfig,
     env.DATA_DIR
   )
-  const commentService = new CommentService(contentRepo, credentialService, env.DATA_DIR)
+  const commentService = new CommentService(
+    contentRepo,
+    credentialService,
+    env.DATA_DIR,
+    platformAccountsService
+  )
   const jobRunner = new JobRunner(db, commentService)
   const exportService = new ExportService(db, contentRepo, join(env.DATA_DIR, 'exports'))
   const hotService = new HotService(db)
@@ -223,7 +231,14 @@ export function buildApp(env: Env, deps: AppDeps = {}): FastifyInstance {
       await keywordSearchRoutes(instance, keywordSearchService)
       await sourceRoutes(instance, ingestService)
       await agentRoutes(instance, agentRuntime, db)
-      await platformRoutes(instance, credentialService, platformLoginService, xAccountsService)
+      await platformRoutes(
+        instance,
+        credentialService,
+        platformLoginService,
+        xAccountsService,
+        platformAccountsService
+      )
+      await platformAccountRoutes(instance, platformAccountsService, platformLoginService)
       await xAccountRoutes(instance, xAccountsService, platformLoginService, xScheduler)
       await xBloggerRoutes(instance, xBloggerService)
       await xSearchConfigRoutes(instance, xSearchApiConfig)

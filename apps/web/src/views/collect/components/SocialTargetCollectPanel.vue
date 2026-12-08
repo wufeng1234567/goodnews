@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
+import { listPlatformAccounts, type PlatformAccountView } from '@/api/platform-accounts'
 import {
   fetchBilibiliCreator,
   fetchCapabilities,
@@ -60,6 +61,7 @@ const DEFAULT_CAPABILITIES: Record<SocialLinkPlatform, PlatformCapabilityItem> =
 }
 
 const capabilities = ref<Record<SocialLinkPlatform, PlatformCapabilityItem>>({ ...DEFAULT_CAPABILITIES })
+const poolAccounts = ref<PlatformAccountView[]>([])
 const historyRef = ref<InstanceType<typeof CollectHistoryList> | null>(null)
 
 const {
@@ -78,6 +80,7 @@ const {
   xhsMode,
   ecomMode,
   reviewFilter,
+  selectedAccountId,
   loading,
   error,
   job,
@@ -167,6 +170,15 @@ async function refreshCapabilities() {
   }
 }
 
+async function refreshPoolAccounts() {
+  try {
+    const overview = await listPlatformAccounts()
+    poolAccounts.value = overview.items
+  } catch {
+    // 静默降级
+  }
+}
+
 async function runCreatorFetch() {
   const target = url.value.trim()
   if (!target || creatorLoading.value) return
@@ -197,6 +209,7 @@ async function runCollect(all: boolean) {
   if (all) await collectAll()
   else await collect()
   void refreshCapabilities()
+  void refreshPoolAccounts()
 }
 
 function onPickCandidate(candidate: SocialVideoCandidate) {
@@ -244,6 +257,7 @@ function formatDate(iso: string | null): string {
 
 onMounted(() => {
   void refreshCapabilities()
+  void refreshPoolAccounts()
 })
 </script>
 
@@ -253,13 +267,16 @@ onMounted(() => {
       v-model:xhs-mode="xhsMode"
       v-model:ecom-mode="ecomMode"
       v-model:review-filter="reviewFilter"
+      v-model:account-id="selectedAccountId"
       :capabilities="capabilities"
+      :accounts="poolAccounts"
       :detected-platform="detectedPlatform"
       :is-creator-mode="isCreatorMode"
       :show-finder="showFinder"
       :loading="loading"
       @toggle-finder="showFinder = !showFinder"
       @go-review-import="emit('go-review-import')"
+      @go-account-pool="void router.push('/settings')"
     >
       <SocialCandidateFinder
         v-if="showFinder"

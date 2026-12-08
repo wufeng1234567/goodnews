@@ -16,6 +16,7 @@ import { detectSocialPlatform } from './detect-social-link'
 
 const POLL_INTERVAL_MS = 1000
 const BUDGET_STORAGE_KEY = 'goodnews:collect:budget:v1'
+const ACCOUNT_STORAGE_KEY = 'goodnews:collect:accounts:v1'
 
 export type CollectBudgetPreset = 'light' | 'standard' | 'deep'
 
@@ -88,6 +89,26 @@ function saveBudget(cfg: CollectBudgetConfig) {
   }
 }
 
+function loadSavedAccountMap(): Record<string, string> {
+  try {
+    const raw = localStorage.getItem(ACCOUNT_STORAGE_KEY)
+    if (!raw) return {}
+    const parsed = JSON.parse(raw) as unknown
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
+    return parsed as Record<string, string>
+  } catch {
+    return {}
+  }
+}
+
+function saveAccountMap(map: Record<string, string>) {
+  try {
+    localStorage.setItem(ACCOUNT_STORAGE_KEY, JSON.stringify(map))
+  } catch {
+    // 忽略无痕模式或存储受限
+  }
+}
+
 export function useCollect() {
   const initialBudget = loadBudget()
   const url = ref('')
@@ -101,6 +122,19 @@ export function useCollect() {
   const xhsMode = ref<XhsCollectMode>('safe_note_only')
   const ecomMode = ref<EcommerceCollectMode>(initialBudget.ecomMode)
   const reviewFilter = ref<ReviewFilter>(initialBudget.reviewFilter)
+  const accountByPlatform = ref<Record<string, string>>(loadSavedAccountMap())
+  const detectedPlatform = computed(() => detectSocialPlatform(url.value))
+  const selectedAccountId = computed({
+    get: () => (detectedPlatform.value ? accountByPlatform.value[detectedPlatform.value] ?? '' : ''),
+    set: (val: string) => {
+      if (!detectedPlatform.value) return
+      const next = { ...accountByPlatform.value }
+      if (val.trim()) next[detectedPlatform.value] = val.trim()
+      else delete next[detectedPlatform.value]
+      accountByPlatform.value = next
+      saveAccountMap(next)
+    }
+  })
   const loading = ref(false)
   const error = ref<string | null>(null)
   const result = ref<CollectResponse | null>(null)
@@ -266,6 +300,7 @@ export function useCollect() {
         sortMode: sortMode.value,
         maxParentPages: Math.min(4, maxParentPages.value),
         interactive: true,
+        ...(selectedAccountId.value ? { accountId: selectedAccountId.value } : {}),
         ...(platform === 'xiaohongshu' ? { xhsMode: xhsMode.value, maxReplyRoots: maxReplyRoots.value } : {}),
         ...(isEcommerce ? { ecomMode: ecomMode.value, reviewFilter: reviewFilter.value } : {})
       })
@@ -286,6 +321,7 @@ export function useCollect() {
         maxReplyRoots: maxReplyRoots.value,
         maxReplyPagesPerRoot: maxReplyPagesPerRoot.value,
         maxTotalRequests: estimatedRequests.value,
+        ...(selectedAccountId.value ? { accountId: selectedAccountId.value } : {}),
         ...(platform === 'xiaohongshu' ? { xhsMode: xhsMode.value } : {}),
         ...(isEcommerce ? { ecomMode: ecomMode.value, reviewFilter: reviewFilter.value } : {})
       })
@@ -315,6 +351,7 @@ export function useCollect() {
       maxComments: 0,
       includeReplies: includeReplies.value,
       sortMode: sortMode.value,
+      ...(selectedAccountId.value ? { accountId: selectedAccountId.value } : {}),
       ...(platform === 'xiaohongshu' ? { xhsMode: xhsMode.value } : {}),
       ...(isEcommerce ? { ecomMode: ecomMode.value, reviewFilter: reviewFilter.value } : {}),
       ...(useInteractive ? { interactive: true } : {})
@@ -420,6 +457,7 @@ export function useCollect() {
     xhsMode,
     ecomMode,
     reviewFilter,
+    selectedAccountId,
     loading,
     error,
     result,

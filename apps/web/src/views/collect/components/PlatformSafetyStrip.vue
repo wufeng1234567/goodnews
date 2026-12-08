@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import type { PlatformAccountView } from '@/api/platform-accounts'
 import type { EcommerceCollectMode, PlatformCapabilityItem, ReviewFilter, XhsCollectMode } from '@/api/social-collect'
 import { SOCIAL_PLATFORM_LABELS, type SocialLinkPlatform } from '../composables/detect-social-link'
 
@@ -11,6 +12,8 @@ const props = defineProps<{
   xhsMode: XhsCollectMode
   ecomMode: EcommerceCollectMode
   reviewFilter: ReviewFilter
+  accounts?: PlatformAccountView[]
+  accountId?: string
   loading?: boolean
 }>()
 
@@ -19,7 +22,9 @@ const emit = defineEmits<{
   (event: 'update:xhsMode', value: XhsCollectMode): void
   (event: 'update:ecomMode', value: EcommerceCollectMode): void
   (event: 'update:reviewFilter', value: ReviewFilter): void
+  (event: 'update:accountId', value: string): void
   (event: 'go-review-import'): void
+  (event: 'go-account-pool'): void
 }>()
 
 const PLATFORM_META: Array<{ id: SocialLinkPlatform; name: string; idleText: string; idleTone: 'green' | 'amber' }> = [
@@ -94,6 +99,31 @@ const statusBadges = computed(() =>
 
 const isXhsMode = computed(() => !props.isCreatorMode && props.detectedPlatform === 'xiaohongshu')
 const isEcomMode = computed(() => !props.isCreatorMode && (props.detectedPlatform === 'taobao' || props.detectedPlatform === 'jd'))
+const poolAccounts = computed(() =>
+  props.detectedPlatform
+    ? (props.accounts ?? []).filter((a) => a.platform === props.detectedPlatform && a.enabled)
+    : []
+)
+const defaultPoolAccountLabel = computed(() => {
+  const def = poolAccounts.value.find((a) => a.isDefault) ?? poolAccounts.value[0]
+  if (!def) return '默认'
+  const id = def.nickname || def.handle || def.accountUid
+  return id ? `${def.label} · ${id}` : def.label
+})
+
+function formatAccountOption(acc: PlatformAccountView): string {
+  const identity = acc.nickname || acc.handle || acc.accountUid
+  const health = !acc.hasCookie
+    ? '未登录'
+    : acc.healthStatus === 'ready'
+      ? '可用'
+      : acc.healthStatus === 'cooldown'
+        ? '冷却'
+        : acc.healthStatus === 'expired'
+          ? '失效'
+          : '待校验'
+  return `${acc.label}${identity ? ` · ${identity}` : ''} (${health})`
+}
 </script>
 
 <template>
@@ -178,6 +208,25 @@ const isEcomMode = computed(() => !props.isCreatorMode && (props.detectedPlatfor
     <div v-else-if="detectedPlatform && !isCreatorMode" class="pss-hint">
       已识别 {{ SOCIAL_PLATFORM_LABELS[detectedPlatform] }} 目标链接
     </div>
+
+    <div v-if="detectedPlatform" class="pss-account-row">
+      <span class="pss-ecom__label">账号池</span>
+      <select
+        v-if="poolAccounts.length > 0"
+        class="pss-acc-select"
+        :value="accountId ?? ''"
+        :disabled="loading"
+        title="选用该平台的独立账号与隔离浏览器配置（仅需登录模式下携带）"
+        @change="emit('update:accountId', ($event.target as HTMLSelectElement).value)"
+      >
+        <option value="">自动选用（{{ defaultPoolAccountLabel }}）</option>
+        <option v-for="acc in poolAccounts" :key="acc.id" :value="acc.id">
+          {{ formatAccountOption(acc) }}
+        </option>
+      </select>
+      <span v-else class="pss-hint">暂无已登记账号（可前往账号池新增并测试）</span>
+      <button type="button" class="pss-link" @click="emit('go-account-pool')">管理账号池</button>
+    </div>
   </div>
 </template>
 
@@ -219,5 +268,10 @@ const isEcomMode = computed(() => !props.isCreatorMode && (props.detectedPlatfor
 }
 .pss-link:hover { text-decoration: underline; }
 .pss-link--right { margin-left: auto; }
+.pss-account-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.pss-acc-select {
+  height: 26px; max-width: 320px; padding: 0 8px; border: 1px solid var(--os-border);
+  border-radius: 6px; background: var(--gn-card); color: var(--os-text); font-size: 12px;
+}
 .pss-hint { font-size: 11.5px; color: var(--os-text-3); }
 </style>

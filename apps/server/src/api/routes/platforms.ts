@@ -6,6 +6,8 @@ import {
   type PlatformName
 } from '../../services/credentials/platform-credentials.js'
 import type { PlatformLoginService } from '../../services/credentials/login-service.js'
+import type { PlatformAccountService } from '../../services/credentials/platform-accounts.js'
+import { isSocialAccountPlatform } from '../../services/credentials/platform-identity.js'
 import type { XAccountService } from '../../services/credentials/x-accounts.js'
 
 const saveSchema = z.object({
@@ -37,7 +39,8 @@ export async function platformRoutes(
   app: FastifyInstance,
   service: PlatformCredentialService,
   loginService: PlatformLoginService,
-  xAccounts?: XAccountService
+  xAccounts?: XAccountService,
+  platformAccounts?: PlatformAccountService
 ): Promise<void> {
   app.get('/platforms', async () => ({ items: service.list() }))
 
@@ -85,6 +88,7 @@ export async function platformRoutes(
     const input = saveSchema.parse(request.body)
     const saved = service.save(target, input)
     if (target === 'x') xAccounts?.syncFromLegacyX()
+    else if (isSocialAccountPlatform(target)) platformAccounts?.syncFromLegacy(target)
     return saved
   })
 
@@ -93,6 +97,7 @@ export async function platformRoutes(
     const target = parsePlatform(platform)
     service.remove(target)
     if (target === 'x') xAccounts?.syncFromLegacyX()
+    else if (isSocialAccountPlatform(target)) platformAccounts?.syncFromLegacy(target)
     return { platform, removed: true }
   })
 

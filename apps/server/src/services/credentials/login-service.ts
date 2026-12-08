@@ -1,7 +1,16 @@
 import { randomUUID } from 'node:crypto'
+import { mkdirSync } from 'node:fs'
 import { resolve } from 'node:path'
 import type { BrowserContext, Page, chromium as PlaywrightChromium } from 'playwright-core'
 import type { PlatformCredentialService, PlatformName } from './platform-credentials.js'
+import type { PlatformAccountService } from './platform-accounts.js'
+import {
+  extractIdentityFromCookie,
+  isSocialAccountPlatform,
+  resolvePlatformProfileDir,
+  verifyPlatformSession,
+  type PlatformIdentitySnapshot
+} from './platform-identity.js'
 import type { XAccountService } from './x-accounts.js'
 import { runXBrowserLogin, type HumanInterventionReason } from './x-login.js'
 
@@ -32,6 +41,7 @@ type XhsState = {
   guest: boolean | null
   hasUserId: boolean
   hasNickname: boolean
+  identity?: PlatformIdentitySnapshot
 }
 
 type LoginTask = LoginView & {
@@ -91,7 +101,8 @@ export class PlatformLoginService {
   constructor(
     private readonly credentials: PlatformCredentialService,
     private readonly dataDir: string,
-    private readonly xAccounts?: XAccountService
+    private readonly xAccounts?: XAccountService,
+    private readonly platformAccounts?: PlatformAccountService
   ) {}
 
   start(platform: PlatformName, options?: { accountId?: string }): LoginView {
@@ -106,12 +117,22 @@ export class PlatformLoginService {
       } else {
         targetAccountId = 'default'
       }
+    } else if (isSocialAccountPlatform(platform) && this.platformAccounts) {
+      const requested = options?.accountId?.trim()
+      if (requested) {
+        targetAccountId = requested
+      } else {
+        const existingDefault = this.platformAccounts.list(platform)[0]
+        targetAccountId =
+          existingDefault?.id ??
+          this.platformAccounts.create({ platform, label: '默认账号', role: 'main', isDefault: true }).id
+      }
     }
 
     const running = [...this.tasks.values()].find(
       (task) =>
         task.platform === platform &&
-        (platform !== 'x' || task.accountId === targetAccountId) &&
+        (!targetAccountId || task.accountId === targetAccountId) &&
         (task.status === 'pending' || task.status === 'needs_human')
     )
     if (running) return this.view(running)
@@ -281,7 +302,7 @@ export class PlatformLoginService {
   private async run(task: LoginTask): Promise<void> {
     try {
       const { chromium } = await import('playwright-core')
-      const context = await this.launch(chromium, task.platform)
+      const context = await this.launch(chromium, task.platform, task.accountId)
       task.context = context
 
       const page = context.pages()[0] ?? (await context.newPage())
@@ -296,9 +317,54 @@ export class PlatformLoginService {
 
         const result = await this.checkLoggedIn(task)
         if (result.confirmed && result.cookie) {
-          this.credentials.save(task.platform, { cookie: result.cookie })
+          let identity: PlatformIdentitySnapshot | undefined = result.identity
+          if (isSocialAccountPlatform(task.platform)) {
+            const fromCookie = extractIdentityFromCookie(task.platform, result.cookie)
+            let fromVerify: PlatformIdentitySnapshot | undefined
+            if (process.env.NODE_ENV !== 'test') {
+              const verified = await verifyPlatformSession(task.platform, result.cookie, {
+                signal: AbortSignal.timeout(5_000)
+              }).catch(() => null)
+              fromVerify = verified?.identity
+            }
+            identity = {
+              ...(fromCookie.nickname || result.identity?.nickname || fromVerify?.nickname
+                ? { nickname: fromVerify?.nickname || result.identity?.nickname || fromCookie.nickname }
+                : {}),
+              ...(fromCookie.handle || result.identity?.handle || fromVerify?.handle
+                ? { handle: fromVerify?.handle || result.identity?.handle || fromCookie.handle }
+                : {}),
+              ...(fromCookie.accountUid || result.identity?.accountUid || fromVerify?.accountUid
+                ? { accountUid: fromVerify?.accountUid || result.identity?.accountUid || fromCookie.accountUid }
+                : {}),
+              ...(result.identity?.avatarUrl || fromVerify?.avatarUrl
+                ? { avatarUrl: fromVerify?.avatarUrl || result.identity?.avatarUrl }
+                : {}),
+              loginMeta: {
+                ...(fromCookie.loginMeta ?? {}),
+                ...(result.identity?.loginMeta ?? {}),
+                ...(fromVerify?.loginMeta ?? {})
+              }
+            }
+          }
+          if (
+            isSocialAccountPlatform(task.platform) &&
+            this.platformAccounts &&
+            task.accountId &&
+            this.platformAccounts.get(task.accountId)
+          ) {
+            this.platformAccounts.saveCookie(task.accountId, result.cookie, {
+              ...(identity ? { identity } : {}),
+              markLoggedIn: true
+            })
+          } else {
+            this.credentials.save(task.platform, { cookie: result.cookie })
+          }
+          const display = identity?.nickname || identity?.handle || identity?.accountUid
           task.status = 'success'
-          task.message = '登录成功，Cookie 已加密保存'
+          task.message = display
+            ? `登录成功（${display}），Cookie 与账号信息已保存`
+            : '登录成功，Cookie 已加密保存'
           return
         }
 
@@ -322,9 +388,13 @@ export class PlatformLoginService {
 
   private async launch(
     chromium: typeof PlaywrightChromium,
-    platform: PlatformName
+    platform: PlatformName,
+    accountId?: string
   ): Promise<BrowserContext> {
-    const userDataDir = resolve(this.dataDir, 'browser-profiles', platform)
+    const userDataDir = isSocialAccountPlatform(platform)
+      ? resolvePlatformProfileDir(this.dataDir, platform, accountId)
+      : resolve(this.dataDir, 'browser-profiles', platform)
+    mkdirSync(userDataDir, { recursive: true })
     const channels = ['chrome', 'msedge'] as const
     let lastError: unknown = null
 
@@ -353,7 +423,7 @@ export class PlatformLoginService {
 
   private async checkLoggedIn(
     task: LoginTask
-  ): Promise<{ confirmed: boolean; cookie?: string }> {
+  ): Promise<{ confirmed: boolean; cookie?: string; identity?: PlatformIdentitySnapshot }> {
     const context = task.context
     if (!context) return { confirmed: false }
 
@@ -380,7 +450,39 @@ export class PlatformLoginService {
       const session = map.get('sessionid') ?? map.get('sessionid_ss')
       // 游客只有 ttwid/msToken，没有 sessionid
       if (session && session.length > 10) {
-        return { confirmed: true, cookie: cookieHeader(cookies) }
+        const info = await task.page
+          ?.evaluate(async () => {
+            try {
+              const r = await fetch('/passport/web/account/info/?aid=6383', { credentials: 'include' })
+              return r.ok ? ((await r.json()) as { message?: string; data?: Record<string, unknown> }) : null
+            } catch {
+              return null
+            }
+          })
+          .catch(() => null)
+        const data = info?.message === 'success' ? info.data : undefined
+        const nickname =
+          typeof data?.screen_name === 'string' && data.screen_name
+            ? data.screen_name
+            : typeof data?.name === 'string' && data.name
+              ? data.name
+              : null
+        const uidRaw = data?.user_id_str ?? data?.user_id ?? data?.uid
+        const accountUid = uidRaw !== undefined && uidRaw !== null && String(uidRaw) ? String(uidRaw) : null
+        const secUid = typeof data?.sec_user_id === 'string' && data.sec_user_id ? data.sec_user_id : null
+        const avatar = typeof data?.avatar_url === 'string' && data.avatar_url ? data.avatar_url : null
+        const mobile = typeof data?.mobile === 'string' && data.mobile ? data.mobile : undefined
+        return {
+          confirmed: true,
+          cookie: cookieHeader(cookies),
+          identity: {
+            ...(nickname ? { nickname } : {}),
+            ...(accountUid ? { accountUid } : {}),
+            ...(secUid ? { handle: secUid } : {}),
+            ...(avatar ? { avatarUrl: avatar } : {}),
+            ...(mobile ? { loginMeta: { mobile } } : {})
+          }
+        }
       }
       return { confirmed: false }
     }
@@ -422,14 +524,18 @@ export class PlatformLoginService {
     task: LoginTask,
     cookies: Array<{ name: string; value: string }>,
     map: Map<string, string>
-  ): Promise<{ confirmed: boolean; cookie?: string }> {
+  ): Promise<{ confirmed: boolean; cookie?: string; identity?: PlatformIdentitySnapshot }> {
     const session = map.get('web_session') ?? map.get('sns_web_session')
     // 游客也会写入 web_session，因此它只能作为“登录动作发生”的信号，不能作为登录证据
     if (!session || session.length < 10) return { confirmed: false }
 
     const current = await this.readXhsState(task)
     if (this.isXhsConfirmed(current)) {
-      return { confirmed: true, cookie: cookieHeader(cookies) }
+      return {
+        confirmed: true,
+        cookie: cookieHeader(cookies),
+        ...(current.identity ? { identity: current.identity } : {})
+      }
     }
 
     if (task.xhsBaseline === undefined) {
@@ -453,7 +559,11 @@ export class PlatformLoginService {
 
     const refreshed = await this.readXhsState(task)
     if (this.isXhsConfirmed(refreshed)) {
-      return { confirmed: true, cookie: cookieHeader(cookies) }
+      return {
+        confirmed: true,
+        cookie: cookieHeader(cookies),
+        ...(refreshed.identity ? { identity: refreshed.identity } : {})
+      }
     }
 
     if (refreshed.hasUserInfo && refreshed.guest === true) {
@@ -469,7 +579,11 @@ export class PlatformLoginService {
           guest?: unknown
           userId?: unknown
           user_id?: unknown
+          redId?: unknown
+          red_id?: unknown
           nickname?: unknown
+          images?: unknown
+          imageb?: unknown
           __v_isRef?: unknown
           _rawValue?: unknown
           _value?: unknown
@@ -489,11 +603,25 @@ export class PlatformLoginService {
             : typeof source?.user_id === 'string' && source.user_id
               ? source.user_id
               : null
+        const redId =
+          typeof source?.redId === 'string' && source.redId
+            ? source.redId
+            : typeof source?.red_id === 'string' && source.red_id
+              ? source.red_id
+              : null
+        const avatar =
+          typeof source?.images === 'string' && source.images
+            ? source.images
+            : typeof source?.imageb === 'string' && source.imageb
+              ? source.imageb
+              : null
 
         return {
           hasInfo: Boolean(source) && typeof source === 'object' && Object.keys(source).length > 0,
           guest: typeof source?.guest === 'boolean' ? source.guest : null,
           userId,
+          redId,
+          avatar,
           nickname:
             typeof source?.nickname === 'string' && source.nickname ? source.nickname : null
         }
@@ -506,7 +634,16 @@ export class PlatformLoginService {
       hasUserInfo: probe.hasInfo,
       guest: probe.guest,
       hasUserId: Boolean(probe.userId),
-      hasNickname: Boolean(probe.nickname)
+      hasNickname: Boolean(probe.nickname),
+      identity: {
+        ...(probe.nickname ? { nickname: probe.nickname } : {}),
+        ...(probe.userId ? { accountUid: probe.userId } : {}),
+        ...(probe.redId ? { handle: probe.redId } : {}),
+        ...(probe.avatar ? { avatarUrl: probe.avatar } : {}),
+        ...(probe.guest === false
+          ? { loginMeta: { guest: false, ...(probe.redId ? { redId: probe.redId } : {}) } }
+          : {})
+      }
     }
   }
 

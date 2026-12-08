@@ -115,7 +115,8 @@ export class JobRunner {
         ? { maxReplyPagesPerRoot: stored.maxReplyPagesPerRoot }
         : {}),
       ...(stored.maxTotalRequests !== undefined ? { maxTotalRequests: stored.maxTotalRequests } : {}),
-      ...(stored.interactive !== undefined ? { interactive: stored.interactive } : {})
+      ...(stored.interactive !== undefined ? { interactive: stored.interactive } : {}),
+      ...(stored.accountId ? { accountId: stored.accountId } : {})
     }
 
     this.update(id, { status: 'queued', error: null })
