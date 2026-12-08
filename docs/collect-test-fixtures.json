@@ -1,0 +1,94 @@
+{
+  "version": "1.0",
+  "updatedAt": "2026-12-08T14:15:00+08:00",
+  "description": "GoodNews 五大平台社媒定向采集回归测试固定用例（严禁包含任何个人 Cookie/账号凭证）",
+  "safetyPolicy": {
+    "allowUserCookiesInAutomatedLoop": false,
+    "maxRequestsPerUrlInSmoke": 2,
+    "notes": "仅允许零登录态/公开访客请求或离线 HTML/JSON 快照回放，严禁使用用户已保存的小红书/淘宝/京东登录态批量自动化测试。"
+  },
+  "fixtures": [
+    {
+      "id": "bili-mil-discussion",
+      "platform": "bilibili",
+      "scene": "discussion",
+      "contentId": "BV16QJY6LESZ",
+      "url": "https://www.bilibili.com/video/BV16QJY6LESZ",
+      "label": "B站军事科普讨论（卡壳与悬火哑火）",
+      "expected": {
+        "hasTitle": true,
+        "hasAuthor": true,
+        "hasAuthorUid": true,
+        "commentUserFields": ["authorName", "authorUid", "authorAvatar", "authorUrl", "ipLocation", "authorMeta.level"]
+      }
+    },
+    {
+      "id": "bili-intl-news",
+      "platform": "bilibili",
+      "scene": "discussion",
+      "contentId": "BV1hBkSzUEwx",
+      "url": "https://www.bilibili.com/video/BV1hBkSzUEwx",
+      "label": "B站历史回归用例（UP 主世界见闻录）",
+      "expected": {
+        "hasTitle": true,
+        "hasAuthor": true,
+        "hasAuthorUid": true
+      }
+    },
+    {
+      "id": "douyin-food-explore",
+      "platform": "douyin",
+      "scene": "discussion",
+      "contentId": "7714376571141917971",
+      "url": "https://www.douyin.com/video/7714376571141917971",
+      "label": "抖音美食探店（特厨隋坡 · 天津老五饭店）",
+      "expected": {
+        "hasTitle": true,
+        "author": "特厨隋坡（重新出发版）",
+        "authorUid": "49226450213",
+        "commentUserFields": ["authorName", "authorUid", "authorAvatar", "authorUrl", "ipLocation", "authorMeta.secUid", "authorMeta.uniqueId"]
+      }
+    },
+    {
+      "id": "xhs-note-pc-feed",
+      "platform": "xiaohongshu",
+      "scene": "discussion",
+      "contentId": "6aebc8870000000003007fc3",
+      "url": "https://www.xiaohongshu.com/explore/6aebc8870000000003007fc3?xsec_token=ABm5ElSESNF3cOBwFbO8jQ3gIcdIe8GKzXRC73YTepMp4=&xsec_source=pc_feed",
+      "label": "小红书用例（pc_feed 带 xsec_token 公开探测与风控保护）",
+      "expected": {
+        "zeroLoginSafe": true,
+        "note": "默认零登录态探测；若服务端随 xsec_token 过期/风控跳转 /login，应优雅中止并提示小号受限模式或评价文本导入"
+      }
+    },
+    {
+      "id": "tmall-padlock-708968644492",
+      "platform": "taobao",
+      "scene": "commerce",
+      "contentId": "708968644492",
+      "url": "https://detail.tmall.com/item.htm?ali_refid=a3_430673_1006%3A1109548960%3AH%3AfK86Xha6HxJbPZXIjt3V7g%3D%3D%3A182f45a686362158e738b1a52e13b153&ali_trackid=282_182f45a686362158e738b1a52e13b153&id=708968644492&loginBonus=1&mi_id=0000fH0tjBfoyqWIzK2sGWzgUI_K-MCjw3j_aZJyGgvon3Q&mm_sceneid=1_0_58685584_0_0&priceTId=214783d817967099202635850e22e8&skuId=5551372920713&spm=a21n57.sem.item.1&utparam=%7B%22aplus_abtest%22%3A%22396d9e0e8c7142381e508d11d8fdca6b%22%7D&xxc=ad_ztc",
+      "canonicalUrl": "https://detail.tmall.com/item.htm?id=708968644492",
+      "label": "天猫挂锁家用门锁（带广告追踪参数与 skuId 长链）",
+      "expected": {
+        "canonicalUrl": "https://detail.tmall.com/item.htm?id=708968644492",
+        "zeroLoginSafe": true
+      }
+    },
+    {
+      "id": "jd-bluemoon-100232555859",
+      "platform": "jd",
+      "scene": "commerce",
+      "category": "daily_care",
+      "contentId": "100232555859",
+      "url": "https://item.jd.com/100232555859.html?extension_id=eyJhZCI6IjI2OCIsImNoIjoiMiIsInNrdSI6IjEwMDIzMjU1NTg1OSIsInRzIjoiMTc5NjcxMDAzMyIsInVuaXFpZCI6IntcImNsaWNrX2lkXCI6XCIyYTE5Y2U5MS0xZjljLTRiMzItODhmYy02NTk2OWU5NzVlMGNcIixcIm1hdGVyaWFsX2lkXCI6XCI4NDUxNjg1MzY3OTU1ODU1Mzg0XCIsXCJwb3NfaWRcIjpcIjI2OFwiLFwic2lkXCI6XCJiMDE2YTU3OC03YzM2LTQ4NzctODc0NC05ZGQ5ODc3YTkwOTZcIn0ifQ%3D%3D&jd_pop=2a19ce91-1f9c-4b32-88fc-65969e975e0c&abt=0",
+      "canonicalUrl": "https://item.jd.com/100232555859.html",
+      "label": "京东蓝月亮深层洁净洗衣液17斤家用装（含推广参数长链）",
+      "expected": {
+        "canonicalUrl": "https://item.jd.com/100232555859.html",
+        "titleContains": "蓝月亮深层洁净洗衣液17斤家用装",
+        "author": "蓝月亮京东自营旗舰店",
+        "authorUid": "1000001195"
+      }
+    }
+  ]
+}
