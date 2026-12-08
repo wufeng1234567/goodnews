@@ -120,11 +120,7 @@ export class CommentService {
 
     const url = await normalizeSourceUrl(input.url, signal)
     const platform = detectPlatform(url)
-    const effectiveSortMode: CommentSortMode = input.sortMode ?? 'hot'
-    const effectiveMaxComments =
-      effectiveSortMode === 'hot' && input.maxParentPages !== undefined
-        ? Math.max(input.maxComments, input.maxParentPages * 20)
-        : input.maxComments
+    const effectiveMaxComments = input.maxComments === 0 ? 50_000 : Math.max(1, Math.floor(input.maxComments))
 
     if (platform === 'bilibili') {
       const { cookie } = this.resolvePlatformAuth('bilibili', input.accountId)

@@ -213,6 +213,20 @@ export function parseDouyinComment(raw: unknown, parentId: string | null = null)
       inlineReplies.push(sub)
     }
   }
+  const images = Array.from(
+    new Set(
+      asArray(comment.image_list)
+        .map((img) => {
+          const rec = asRecord(img)
+          const orig = asString(asArray(asRecord(rec.origin_url).url_list)[0]).trim()
+          const med = asString(asArray(asRecord(rec.medium_url).url_list)[0]).trim()
+          const thumb = asString(asArray(asRecord(rec.thumb_url).url_list)[0]).trim()
+          const picked = orig || med || thumb
+          return /^https?:\/\//i.test(picked) ? picked : ''
+        })
+        .filter(Boolean)
+    )
+  ).slice(0, 12)
   return {
     platformCommentId: cid,
     parentPlatformCommentId: parentId,
@@ -222,6 +236,7 @@ export function parseDouyinComment(raw: unknown, parentId: string | null = null)
     publishedAt: unixToIso(comment.create_time),
     depth: parentId ? 2 : 1,
     ...extractDouyinCommentUser(comment),
+    ...(images.length > 0 ? { images } : {}),
     replies: inlineReplies
   }
 }

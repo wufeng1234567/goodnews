@@ -224,15 +224,29 @@ function parseBilibiliReplyRecord(
     }
   }
 
+  const contentRec = asRecord(reply.content)
+  const images = Array.from(
+    new Set(
+      asArray(contentRec.pictures)
+        .map((pic) => {
+          let src = asString(asRecord(pic).img_src).trim()
+          if (src.startsWith('//')) src = `https:${src}`
+          return /^https?:\/\//i.test(src) ? src : ''
+        })
+        .filter(Boolean)
+    )
+  ).slice(0, 12)
+
   return {
     platformCommentId: rpidStr,
     parentPlatformCommentId: parentId,
-    text: asString(asRecord(reply.content).message),
+    text: asString(contentRec.message),
     likeCount: asNumber(reply.like),
     replyCount: asNumber(reply.rcount),
     publishedAt: unixToIso(reply.ctime),
     depth,
     ...extractBiliMemberInfo(reply, ownerMid),
+    ...(images.length > 0 ? { images } : {}),
     replies: inlineReplies
   }
 }

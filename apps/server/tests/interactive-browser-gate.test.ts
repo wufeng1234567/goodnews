@@ -1,7 +1,7 @@
 import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   acquireBrowserProfileLock,
   prepareInteractiveProfileDir,
@@ -9,14 +9,27 @@ import {
   type BrowserGateState,
   type BrowserStageEvent
 } from '../src/collectors/browser-human-gate.js'
-import { detectJdGate, hasJdComments, isJdCommentResponse, normalizeJdCardPayload } from '../src/collectors/jd-browser.js'
+import { parseCommentPage } from '../src/collectors/bilibili.js'
+import { parseDouyinComment } from '../src/collectors/douyin.js'
+import {
+  detectJdGate,
+  extractJdDefaultGoodNote,
+  extractJdMaxPage,
+  hasJdComments,
+  isJdCommentResponse,
+  normalizeJdCardPayload,
+  parseJdRequestBodyMeta
+} from '../src/collectors/jd-browser.js'
 import { fetchJdProductReviews, parseJdCommentPayload, resetJdCooldownForTest } from '../src/collectors/jd.js'
 import { hasTaobaoRates } from '../src/collectors/taobao-browser.js'
-import { fetchTaobaoProductReviews, resetTaobaoCooldownForTest } from '../src/collectors/taobao.js'
+import { fetchTaobaoProductReviews, parseTaobaoRatePayload, resetTaobaoCooldownForTest } from '../src/collectors/taobao.js'
+import { parseXiaohongshuComments } from '../src/collectors/xiaohongshu.js'
 import { openDatabase, type Db } from '../src/infra/db/connection.js'
 import { runMigrations } from '../src/infra/db/migrate.js'
+import { ContentRepository } from '../src/infra/db/repositories/content-repository.js'
+import { CommentService } from '../src/services/comments/service.js'
 import { JobRunner } from '../src/services/comments/job-runner.js'
-import type { CommentService } from '../src/services/comments/service.js'
+import { IntelMediaCache, type MediaFetchFn } from '../src/services/intel/media-cache.js'
 
 const tempDirs: string[] = []
 let db: Db
@@ -532,5 +545,321 @@ describe('JD 2026 PCList API normalization, risk detection & title preservation'
 
     expect(res.content.title).toBe(fullTitle)
     expect(res.content.author).toBe('雷神京东自营旗舰店')
+  })
+})
+
+describe('Comment images extraction, SQLite v26 persistence & count scaling', () => {
+  it('extracts JD 2026 pictureInfoList & afterComment.images and parses request body/maxPage metadata', () => {
+    expect(
+      parseJdRequestBodyMeta(
+        `functionId=getCommentListPage&body=${encodeURIComponent(
+          JSON.stringify({ pageNum: '3', isFirstRequest: false, isCurrentSku: true })
+        )}`
+      )
+    ).toEqual({ pageNum: 3, isFirstRequest: false, isCurrentSku: true })
+
+    expect(
+      parseJdRequestBodyMeta(JSON.stringify({ body: { pageNum: 5, isFirstRequest: true, isCurrentSku: false } }))
+    ).toEqual({ pageNum: 5, isFirstRequest: true, isCurrentSku: false })
+
+    const raw = {
+      code: '0',
+      result: {
+        pageInfo: { data: { maxPage: '8' } },
+        floors: [
+          {
+            mId: 'commentlist-list',
+            data: [
+              {
+                commentInfo: {
+                  commentId: 'img-jd-1',
+                  userNickName: '摄影买家',
+                  commentData: '机箱水冷走线干净',
+                  commentDate: '2026-12-07 10:00:00',
+                  pictureInfoList: [
+                    { largePicURL: '//img30.360buyimg.com/shaidan/large1.jpg', picURL: '//img30.360buyimg.com/shaidan/small1.jpg' },
+                    { picURL: 'https://img30.360buyimg.com/shaidan/pic2.jpg' },
+                    { largePicURL: 'https://img30.360buyimg.com/shaidan/large1.jpg' }
+                  ],
+                  afterComment: {
+                    textStatus: '1',
+                    timeText: '使用7天后追评',
+                    content: '拷机一晚很稳定',
+                    images: [{ picURL: '//img30.360buyimg.com/shaidan/after1.jpg' }]
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      }
+    }
+
+    expect(extractJdMaxPage(raw)).toBe(8)
+    const parsed = parseJdCommentPayload(normalizeJdCardPayload(raw), '100264417209')
+    expect(parsed.comments).toHaveLength(1)
+    expect(parsed.comments[0]!.images).toEqual([
+      'https://img30.360buyimg.com/shaidan/large1.jpg',
+      'https://img30.360buyimg.com/shaidan/pic2.jpg'
+    ])
+    expect(parsed.comments[0]!.replies[0]!.images).toEqual([
+      'https://img30.360buyimg.com/shaidan/after1.jpg'
+    ])
+  })
+
+  it('scales JD guarded_comments maxPages past 4 and strictly honors maxComments', async () => {
+    let captured100: Record<string, unknown> | null = null
+    const mockPages = Array.from({ length: 12 }, (_, pageIdx) => ({
+      comments: Array.from({ length: 10 }, (__, idx) => ({
+        id: `jd-${pageIdx}-${idx}`,
+        content: `第${pageIdx}页评论${idx}`,
+        nickname: `用户${pageIdx}_${idx}`,
+        creationTime: '2026-12-08 10:00:00',
+        score: 5
+      }))
+    }))
+
+    const limitedRes = await fetchJdProductReviews({
+      url: 'https://item.jd.com/100264417209.html',
+      mode: 'guarded_comments',
+      interactive: true,
+      maxComments: 25,
+      maxParentPages: 2,
+      signal: new AbortController().signal,
+      fetchFn: async () => new Response('', { status: 200 }),
+      browserCaptureFn: async (opts) => {
+        captured100 = opts as unknown as Record<string, unknown>
+        return { payloads: mockPages, domComments: [], title: '雷神主机', pagesCaptured: 12, riskTriggered: false }
+      }
+    })
+    expect(captured100!['maxPages']).toBeGreaterThanOrEqual(4)
+    expect(captured100!['maxComments']).toBe(25)
+    expect(limitedRes.comments).toHaveLength(25)
+
+    let capturedFull: Record<string, unknown> | null = null
+    const fullRes = await fetchJdProductReviews({
+      url: 'https://item.jd.com/100264417209.html',
+      mode: 'guarded_comments',
+      interactive: true,
+      maxComments: 50_000,
+      signal: new AbortController().signal,
+      fetchFn: async () => new Response('', { status: 200 }),
+      browserCaptureFn: async (opts) => {
+        capturedFull = opts as unknown as Record<string, unknown>
+        return { payloads: mockPages, domComments: [], title: '雷神主机', pagesCaptured: 12, riskTriggered: false }
+      }
+    })
+    expect(capturedFull!['maxPages']).toBe(25)
+    expect(fullRes.comments).toHaveLength(120)
+
+    // CommentService honors explicit low maxComments (15) even if maxParentPages is 3 (previously bumped to 60)
+    const repo = new ContentRepository(db)
+    const service = new CommentService(repo)
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const target = String(input)
+      if (target.includes('club.jd.com/comment/productPageComments.action')) {
+        const pageNo = Number(new URL(target).searchParams.get('page') ?? '0')
+        const pageComments = Array.from({ length: 10 }, (_, idx) => ({
+          id: `safe-${pageNo}-${idx}`,
+          content: `评价 ${pageNo}-${idx}`,
+          nickname: `买家${pageNo}_${idx}`,
+          creationTime: '2026-12-08 10:00:00',
+          score: 5
+        }))
+        return new Response(JSON.stringify({ comments: pageComments, productCommentSummary: { commentCount: 79 } }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' }
+        })
+      }
+      return new Response('<html><title>雷神主机</title></html>', {
+        status: 200,
+        headers: { 'content-type': 'text/html; charset=utf-8' }
+      })
+    })
+    try {
+      const preview = await service.fetchPreview({
+        url: 'https://item.jd.com/100264417209.html',
+        maxComments: 15,
+        includeReplies: true,
+        maxParentPages: 3,
+        ecomMode: 'safe_probe'
+      })
+      expect(preview.comments).toHaveLength(15)
+    } finally {
+      fetchSpy.mockRestore()
+    }
+  })
+
+  it('persists, reads, and backfills comment images via v26 migration in ContentRepository', () => {
+    const repo = new ContentRepository(db)
+    const stored = repo.upsertContent({
+      platform: 'jd',
+      contentId: 'sku-v26',
+      url: 'https://item.jd.com/999999.html',
+      title: '测试商品',
+      author: '测试店',
+      publishedAt: null,
+      raw: {}
+    })
+
+    repo.insertComments(stored.id, [
+      {
+        platformCommentId: 'c-img-1',
+        parentPlatformCommentId: null,
+        text: '先只入正文',
+        likeCount: 1,
+        replyCount: 0,
+        publishedAt: '2026-12-08T01:00:00.000Z',
+        depth: 1,
+        replies: []
+      }
+    ])
+    expect(repo.listComments(stored.id)[0]!.images).toEqual([])
+
+    // ON CONFLICT backfills images_json when images arrive on later collect
+    repo.insertComments(stored.id, [
+      {
+        platformCommentId: 'c-img-1',
+        parentPlatformCommentId: null,
+        text: '补全图片',
+        likeCount: 5,
+        replyCount: 0,
+        publishedAt: '2026-12-08T01:00:00.000Z',
+        depth: 1,
+        images: ['https://img30.360buyimg.com/test-a.jpg', 'https://img30.360buyimg.com/test-b.jpg'],
+        replies: []
+      }
+    ])
+
+    const listed = repo.listComments(stored.id)
+    expect(listed[0]!.images).toEqual([
+      'https://img30.360buyimg.com/test-a.jpg',
+      'https://img30.360buyimg.com/test-b.jpg'
+    ])
+    const queried = repo.queryComments(stored.id, { level: 'parent' })
+    expect(queried.comments[0]!.images).toEqual([
+      'https://img30.360buyimg.com/test-a.jpg',
+      'https://img30.360buyimg.com/test-b.jpg'
+    ])
+  })
+
+  it('extracts comment images across Taobao, Xiaohongshu, Douyin, and Bilibili', () => {
+    const tb = parseTaobaoRatePayload(
+      {
+        data: {
+          rateList: [
+            {
+              id: 'tb-1',
+              userNick: '淘***友',
+              feedback: '实物好看',
+              feedPicPathList: ['//img.alicdn.com/tb1.jpg', { thumbnail: 'https://img.alicdn.com/tb2.jpg' }],
+              appendedFeed: {
+                appendedFeedback: '用了一周追评',
+                pics: ['//img.alicdn.com/tb-append.jpg']
+              }
+            }
+          ]
+        }
+      },
+      '708968644492'
+    )
+    expect(tb.comments[0]!.images).toEqual(['https://img.alicdn.com/tb1.jpg', 'https://img.alicdn.com/tb2.jpg'])
+    expect(tb.comments[0]!.replies[0]!.images).toEqual(['https://img.alicdn.com/tb-append.jpg'])
+
+    const xhs = parseXiaohongshuComments(
+      [
+        {
+          data: {
+            comments: [
+              {
+                id: 'xhs-1',
+                content: '晒图参考',
+                like_count: 10,
+                pictures: [{ url_default: 'https://sns-img.xhscdn.com/xhs1.jpg' }, { url_pre: '//sns-img.xhscdn.com/xhs2.jpg' }]
+              }
+            ]
+          }
+        }
+      ],
+      20,
+      false
+    )
+    expect(xhs.comments[0]!.images).toEqual(['https://sns-img.xhscdn.com/xhs1.jpg', 'https://sns-img.xhscdn.com/xhs2.jpg'])
+
+    const dy = parseDouyinComment({
+      cid: 'dy-1',
+      text: '图在这',
+      digg_count: 5,
+      create_time: 1796700000,
+      user: { nickname: '抖友', uid: '123' },
+      image_list: [{ origin_url: { url_list: ['https://p3.douyinpic.com/dy1.webp'] } }]
+    })
+    expect(dy.images).toEqual(['https://p3.douyinpic.com/dy1.webp'])
+
+    const bili = parseCommentPage({
+      replies: [
+        {
+          rpid_str: 'bl-1',
+          ctime: 1796700000,
+          like: 9,
+          rcount: 0,
+          member: { uname: 'UP粉', mid_str: '456', level_info: { current_level: 6 } },
+          content: {
+            message: '截图',
+            pictures: [{ img_src: '//i0.hdslb.com/bfs/new_dyn/b1.jpg' }]
+          }
+        }
+      ],
+      cursor: { is_end: true }
+    })
+    expect(bili.comments[0]!.images).toEqual(['https://i0.hdslb.com/bfs/new_dyn/b1.jpg'])
+  })
+
+  it('decodes JD defaultGoodCountText Base64 and plain notes safely', () => {
+    expect(
+      extractJdDefaultGoodNote({
+        result: { pageInfo: { data: { defaultGoodCountText: 'NjXkuKrnlKjmiLfpu5jorqTor4Tku7fkuobor6XllYblk4E=' } } }
+      })
+    ).toBe('65个用户默认评价了该商品')
+
+    expect(
+      extractJdDefaultGoodNote({
+        pageInfo: { data: { defaultGoodCountText: '12个用户默认评价了该商品' } }
+      })
+    ).toBe('12个用户默认评价了该商品')
+
+    expect(extractJdDefaultGoodNote({ result: { pageInfo: { data: { defaultGoodCountText: '' } } } })).toBeNull()
+    expect(extractJdDefaultGoodNote({ result: { pageInfo: { data: { defaultGoodCountText: 'not!valid' } } } })).toBeNull()
+    expect(extractJdDefaultGoodNote({ result: { pageInfo: { data: { defaultGoodCountText: 'AAAA' } } } })).toBeNull()
+  })
+
+  it('injects platform-specific Referer headers in IntelMediaCache for comment CDN images', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'goodnews-media-referer-'))
+    tempDirs.push(dir)
+    const seenReferers: Record<string, string | undefined> = {}
+    const tinyJpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01])
+    const fetchImpl: MediaFetchFn = async (url, init) => {
+      seenReferers[url] = init?.headers?.referer
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: (name) => (name.toLowerCase() === 'content-type' ? 'image/jpeg' : null) },
+        arrayBuffer: async () => tinyJpeg.buffer.slice(tinyJpeg.byteOffset, tinyJpeg.byteOffset + tinyJpeg.byteLength)
+      }
+    }
+    const cache = new IntelMediaCache(dir, { fetchImpl })
+    const cases = [
+      { url: 'https://img30.360buyimg.com/shaidan/sample.jpg.dpg', expectedReferer: 'https://item.jd.com/' },
+      { url: 'https://i0.hdslb.com/bfs/new_dyn/sample.jpg', expectedReferer: 'https://www.bilibili.com/' },
+      { url: 'https://sns-webpic-qc.xhscdn.com/sample.jpg', expectedReferer: 'https://www.xiaohongshu.com/' },
+      { url: 'https://img.alicdn.com/imgextra/sample.jpg', expectedReferer: 'https://item.taobao.com/' },
+      { url: 'https://p3-sign.douyinpic.com/sample.jpg', expectedReferer: 'https://www.douyin.com/' }
+    ]
+    for (const item of cases) {
+      const res = await cache.cacheImage(item.url)
+      expect(res.ok).toBe(true)
+      if (res.ok) expect(res.mime).toBe('image/jpeg')
+      expect(seenReferers[item.url]).toBe(item.expectedReferer)
+    }
   })
 })

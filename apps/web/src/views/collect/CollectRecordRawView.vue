@@ -15,6 +15,8 @@ import {
   formatCompactCount,
   formatShortTime
 } from './composables/collect-record-context'
+import ImageLightboxModal from '@/components/ImageLightboxModal.vue'
+import CommentImageGrid from './components/CommentImageGrid.vue'
 import ExportCommentsPopover from './components/ExportCommentsPopover.vue'
 
 type LevelMode = 'all' | 'parent' | 'reply'
@@ -39,6 +41,7 @@ function loadSavedView(): ViewMode {
 const level = ref<LevelMode>('all')
 const sort = ref<SortMode>('likes')
 const search = ref('')
+const onlyWithImages = ref(false)
 const viewMode = ref<ViewMode>(loadSavedView())
 const page = ref(1)
 const summaryExpanded = ref(false)
@@ -46,6 +49,8 @@ const loading = ref(false)
 const error = ref<string | null>(null)
 const copiedUid = ref<string | null>(null)
 const expandedReplyThreads = ref<Record<string, boolean>>({})
+const lightboxImages = ref<string[]>([])
+const lightboxIndex = ref(0)
 
 const localAllRows = ref<StoredCommentRow[] | null>(null)
 const remoteRows = ref<StoredCommentRow[]>([])
@@ -138,6 +143,7 @@ watch(
       page.value = 1
       search.value = ''
       level.value = 'all'
+      onlyWithImages.value = false
       expandedReplyThreads.value = {}
       localAllRows.value = null
       if (nextId) void fetchComments()
@@ -153,6 +159,10 @@ watch(
 watch([level, sort], () => {
   page.value = 1
   if (!isLocalMode.value) void fetchComments()
+})
+
+watch(onlyWithImages, () => {
+  page.value = 1
 })
 
 watch(search, () => {
@@ -181,12 +191,17 @@ function matchesQuery(row: StoredCommentRow, q: string): boolean {
   return hay.includes(q)
 }
 
+const imageCommentCount = computed(() =>
+  (localAllRows.value ?? []).filter((row) => (row.images?.length ?? 0) > 0).length
+)
+
 const localFilteredRows = computed(() => {
   if (!localAllRows.value) return []
   const q = search.value.trim().toLowerCase()
   const filtered = localAllRows.value.filter((row) => {
     if (level.value === 'parent' && row.parentPlatformCommentId !== null) return false
     if (level.value === 'reply' && row.parentPlatformCommentId === null) return false
+    if (onlyWithImages.value && !(row.images && row.images.length > 0)) return false
     return matchesQuery(row, q)
   })
   return sortRows(filtered)
@@ -301,6 +316,16 @@ async function copyUid(uid: string) {
   }, 1500)
 }
 
+function openImagePreview(images: string[], index: number) {
+  lightboxImages.value = images
+  lightboxIndex.value = index
+}
+
+function closeImagePreview() {
+  lightboxImages.value = []
+  lightboxIndex.value = 0
+}
+
 function visibleReplies(group: TreeGroup): StoredCommentRow[] {
   if (expandedReplyThreads.value[group.root.platformCommentId]) return group.replies
   return group.replies.slice(0, 3)
@@ -375,6 +400,9 @@ onBeforeUnmount(() => {
           <button type="button" class="crr__pill" :class="{ 'is-active': level === 'reply' }" @click="level = 'reply'">
             仅{{ replyTerm }} ({{ record.replyCount }})
           </button>
+          <button v-if="isLocalMode && imageCommentCount > 0" type="button" class="crr__pill" :class="{ 'is-active': onlyWithImages }" @click="onlyWithImages = !onlyWithImages">
+            有图 ({{ imageCommentCount }})
+          </button>
         </div>
 
         <div class="crr__right">
@@ -423,30 +451,9 @@ onBeforeUnmount(() => {
         <p v-if="treeGroups.length === 0" class="crr__none">当前筛选条件下暂无评论</p>
         <article v-for="group in treeGroups" :key="group.root.id" class="crr__card">
           <header class="crr__user-line">
-            <a
-              v-if="group.root.authorUrl"
-              :href="group.root.authorUrl"
-              target="_blank"
-              rel="noreferrer"
-              class="crr__author-link"
-            >
-              {{ group.root.authorName || '未记录' }}
-            </a>
-            <strong
-              v-else
-              class="crr__author"
-              :class="{ 'is-missing': !group.root.authorName }"
-              :title="group.root.authorName ? undefined : '旧记录未保存评论者信息，点重新采集即可补全'"
-            >
-              {{ group.root.authorName || '未记录' }}
-            </strong>
-            <button
-              v-if="group.root.authorUid"
-              type="button"
-              class="crr__uid-btn"
-              title="点击复制用户 UID"
-              @click="void copyUid(group.root.authorUid)"
-            >
+            <a v-if="group.root.authorUrl" :href="group.root.authorUrl" target="_blank" rel="noreferrer" class="crr__author-link">{{ group.root.authorName || '未记录' }}</a>
+            <strong v-else class="crr__author" :class="{ 'is-missing': !group.root.authorName }" :title="group.root.authorName ? undefined : '旧记录未保存评论者信息，点重新采集即可补全'">{{ group.root.authorName || '未记录' }}</strong>
+            <button v-if="group.root.authorUid" type="button" class="crr__uid-btn" title="点击复制用户 UID" @click="void copyUid(group.root.authorUid)">
               {{ copiedUid === group.root.authorUid ? '已复制' : `UID:${group.root.authorUid}` }}
             </button>
             <span v-if="group.root.ipLocation" class="crr__chip">{{ group.root.ipLocation }}</span>
@@ -455,35 +462,15 @@ onBeforeUnmount(() => {
             <span class="crr__nums">{{ group.root.likeCount }} 赞 · {{ group.root.replyCount }} 评 · {{ formatShortTime(group.root.publishedAt) }}</span>
           </header>
           <p class="crr__text">{{ group.root.text }}</p>
+          <CommentImageGrid v-if="group.root.images?.length" :images="group.root.images" @preview="openImagePreview" />
 
           <div v-if="group.replies.length > 0" class="crr__replies">
             <div v-for="rep in visibleReplies(group)" :key="rep.id" class="crr__reply">
               <div class="crr__user-line">
                 <span class="crr__reply-arrow">↳</span>
-                <a
-                  v-if="rep.authorUrl"
-                  :href="rep.authorUrl"
-                  target="_blank"
-                  rel="noreferrer"
-                  class="crr__author-link"
-                >
-                  {{ rep.authorName || '未记录' }}
-                </a>
-                <strong
-                  v-else
-                  class="crr__author"
-                  :class="{ 'is-missing': !rep.authorName }"
-                  :title="rep.authorName ? undefined : '旧记录未保存评论者信息，点重新采集即可补全'"
-                >
-                  {{ rep.authorName || '未记录' }}
-                </strong>
-                <button
-                  v-if="rep.authorUid"
-                  type="button"
-                  class="crr__uid-btn"
-                  title="点击复制用户 UID"
-                  @click="void copyUid(rep.authorUid)"
-                >
+                <a v-if="rep.authorUrl" :href="rep.authorUrl" target="_blank" rel="noreferrer" class="crr__author-link">{{ rep.authorName || '未记录' }}</a>
+                <strong v-else class="crr__author" :class="{ 'is-missing': !rep.authorName }" :title="rep.authorName ? undefined : '旧记录未保存评论者信息，点重新采集即可补全'">{{ rep.authorName || '未记录' }}</strong>
+                <button v-if="rep.authorUid" type="button" class="crr__uid-btn" title="点击复制用户 UID" @click="void copyUid(rep.authorUid)">
                   {{ copiedUid === rep.authorUid ? '已复制' : `UID:${rep.authorUid}` }}
                 </button>
                 <span v-if="rep.ipLocation" class="crr__chip">{{ rep.ipLocation }}</span>
@@ -491,13 +478,9 @@ onBeforeUnmount(() => {
                 <span class="crr__nums">{{ rep.likeCount }} 赞 · {{ formatShortTime(rep.publishedAt) }}</span>
               </div>
               <p class="crr__reply-text">{{ rep.text }}</p>
+              <CommentImageGrid v-if="rep.images?.length" :images="rep.images" @preview="openImagePreview" />
             </div>
-            <button
-              v-if="group.replies.length > 3"
-              type="button"
-              class="crr__more-btn"
-              @click="expandedReplyThreads[group.root.platformCommentId] = !expandedReplyThreads[group.root.platformCommentId]"
-            >
+            <button v-if="group.replies.length > 3" type="button" class="crr__more-btn" @click="expandedReplyThreads[group.root.platformCommentId] = !expandedReplyThreads[group.root.platformCommentId]">
               {{ expandedReplyThreads[group.root.platformCommentId] ? '收起多余楼中楼' : `展开其余 ${group.replies.length - 3} 条楼中楼` }}
             </button>
           </div>
@@ -544,7 +527,10 @@ onBeforeUnmount(() => {
               <td class="is-nowrap">{{ formatAuthorMetaBadges(row.authorMeta).join(' / ') || '—' }}</td>
               <td class="is-nowrap">{{ row.likeCount }}</td>
               <td class="is-nowrap">{{ row.replyCount }}</td>
-              <td class="crr__td-text">{{ row.text }}</td>
+              <td class="crr__td-text">
+                <div>{{ row.text }}</div>
+                <CommentImageGrid v-if="row.images?.length" :images="row.images" compact @preview="openImagePreview" />
+              </td>
               <td class="is-nowrap">{{ formatShortTime(row.publishedAt) }}</td>
             </tr>
           </tbody>
@@ -557,6 +543,8 @@ onBeforeUnmount(() => {
         <button type="button" :disabled="page >= totalPages" @click="page += 1">下一页</button>
       </footer>
     </template>
+
+    <ImageLightboxModal v-model="lightboxIndex" :images="lightboxImages" @close="closeImagePreview" />
   </div>
 </template>
 

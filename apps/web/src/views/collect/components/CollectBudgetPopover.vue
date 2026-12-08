@@ -5,6 +5,8 @@ import type { CollectBudgetPreset } from '../composables/useCollect'
 
 const props = defineProps<{
   sortMode: CommentSortMode
+  maxComments: number
+  maxCommentsCap?: number
   maxParentPages: number
   includeReplies: boolean
   maxReplyRoots: number
@@ -16,6 +18,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (event: 'update:sortMode', value: CommentSortMode): void
+  (event: 'update:maxComments', value: number): void
   (event: 'update:maxParentPages', value: number): void
   (event: 'update:includeReplies', value: boolean): void
   (event: 'update:maxReplyRoots', value: number): void
@@ -27,11 +30,13 @@ const emit = defineEmits<{
 
 const open = ref(false)
 const rootRef = ref<HTMLElement | null>(null)
+const effectiveCap = computed(() => Math.max(1, props.maxCommentsCap ?? 2000))
+const countPresets = computed(() => [20, 50, 100, 200, 500].filter((n) => n <= effectiveCap.value))
 
 const triggerLabel = computed(() => {
   const modeText =
     props.sortMode === 'hot' ? (props.includeReplies ? '父+子热评' : '仅父热评') : '最新评论'
-  return `${modeText} · ≤${props.estimatedRequests}次请求 ▾`
+  return `${modeText} · ${props.maxComments}条 ▾`
 })
 
 const triggerTitle = computed(() => {
@@ -39,7 +44,7 @@ const triggerTitle = computed(() => {
   const replyText = props.includeReplies
     ? `展开 ${props.maxReplyRoots} 个高赞父楼（每楼 ${props.maxReplyPagesPerRoot} 次）`
     : '不抓楼中楼'
-  return `当前采集预算：${sortText}，父评 ${props.maxParentPages} 轮（约 ${props.maxParentPages * 20} 条），${replyText}，预计最多 ${props.estimatedRequests} 次请求`
+  return `当前采集预算：${sortText}，目标 ${props.maxComments} 条，父评 ${props.maxParentPages} 轮，${replyText}，预计最多 ${props.estimatedRequests} 次请求`
 })
 
 const activePreset = computed<CollectBudgetPreset | null>(() => {
@@ -111,6 +116,38 @@ onBeforeUnmount(() => {
           <button type="button" class="cbp-pill" :class="{ 'is-active': activePreset === 'deep' }" @click="emit('applyPreset', 'deep')">深度(16次)</button>
         </div>
         <button type="button" class="cbp-reset" @click="emit('resetDefaults')">恢复默认</button>
+      </div>
+
+      <div class="cbp-count-block">
+        <div class="cbp-slider__head">
+          <span class="cbp-label">采集数量</span>
+          <span class="cbp-val">上限 {{ effectiveCap }} 条</span>
+        </div>
+        <div class="cbp-count-row">
+          <div class="cbp-presets" role="group" aria-label="快捷数量">
+            <button
+              v-for="num in countPresets"
+              :key="num"
+              type="button"
+              class="cbp-pill"
+              :class="{ 'is-active': maxComments === num }"
+              @click="emit('update:maxComments', num)"
+            >
+              {{ num }}条
+            </button>
+          </div>
+          <label class="cbp-count-input" title="输入自定义采集条数">
+            <input
+              type="number"
+              min="1"
+              :max="effectiveCap"
+              :value="maxComments"
+              aria-label="自定义采集数量"
+              @input="onNumberInput($event, 1, effectiveCap, (v) => emit('update:maxComments', v))"
+            />
+            <span>条</span>
+          </label>
+        </div>
       </div>
 
       <div class="cbp-row">
@@ -238,4 +275,14 @@ onBeforeUnmount(() => {
   display: flex; flex-direction: column; gap: 8px;
 }
 .cbp-check--foot { padding-top: 6px; border-top: 1px solid var(--os-border-soft); }
+.cbp-count-block { display: flex; flex-direction: column; gap: 6px; }
+.cbp-count-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
+.cbp-count-input {
+  display: inline-flex; align-items: center; gap: 3px; height: 24px; padding: 0 6px;
+  border: 1px solid var(--os-border); border-radius: 6px; background: var(--gn-card); font-size: 11.5px; color: var(--os-text-3);
+}
+.cbp-count-input input {
+  width: 48px; border: none; background: transparent; color: var(--os-text); font-size: 11.5px;
+  text-align: right; outline: none; font-variant-numeric: tabular-nums;
+}
 </style>

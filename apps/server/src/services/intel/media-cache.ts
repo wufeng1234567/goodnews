@@ -142,6 +142,27 @@ function isRejectedContentType(rawContentType: string | null): boolean {
   return false
 }
 
+function inferImageReferer(rawUrl: string): string | undefined {
+  try {
+    const host = new URL(rawUrl).hostname.toLowerCase()
+    if (host === 'hdslb.com' || host.endsWith('.hdslb.com')) return 'https://www.bilibili.com/'
+    if (host === 'xhscdn.com' || host.endsWith('.xhscdn.com')) return 'https://www.xiaohongshu.com/'
+    if (host === '360buyimg.com' || host.endsWith('.360buyimg.com')) return 'https://item.jd.com/'
+    if (host === 'alicdn.com' || host.endsWith('.alicdn.com')) return 'https://item.taobao.com/'
+    if (
+      host === 'douyinpic.com' ||
+      host.endsWith('.douyinpic.com') ||
+      host === 'byteimg.com' ||
+      host.endsWith('.byteimg.com')
+    ) {
+      return 'https://www.douyin.com/'
+    }
+  } catch {
+    return undefined
+  }
+  return undefined
+}
+
 async function cancelBodyQuietly(res: { body?: ReadableStream<Uint8Array> | null }): Promise<void> {
   if (res.body && typeof res.body.cancel === 'function') {
     await res.body.cancel().catch(() => undefined)
@@ -333,12 +354,14 @@ export class IntelMediaCache {
         if (!isSafePublicHttpUrl(currentUrl)) {
           throw new Error('目标图片地址非公开公网地址，已拦截')
         }
+        const referer = inferImageReferer(currentUrl)
         const res = await this.fetchImpl(currentUrl, {
           redirect: 'manual',
           signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
           headers: {
             'user-agent': IMAGE_UA,
-            accept: 'image/avif,image/webp,image/png,image/jpeg,image/gif,*/*;q=0.8'
+            accept: 'image/avif,image/webp,image/png,image/jpeg,image/gif,*/*;q=0.8',
+            ...(referer ? { referer } : {})
           }
         })
 

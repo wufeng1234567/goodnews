@@ -30,6 +30,7 @@ const FIELD_LABELS: Record<ExportField, string> = {
   ipLocation: 'IP属地',
   authorMeta: '等级/规格标签',
   text: '评论内容',
+  images: '评论图片',
   likeCount: '点赞数',
   replyCount: '回复数',
   publishedAt: '发布时间'
@@ -81,6 +82,8 @@ function extractFieldCell(comment: StoredComment, field: ExportField): string | 
       return formatAuthorMetaLabel(comment.authorMeta)
     case 'text':
       return comment.text
+    case 'images':
+      return (comment.images ?? []).join('\n')
     case 'likeCount':
       return comment.likeCount
     case 'replyCount':
@@ -104,8 +107,9 @@ function buildTextLineMeta(comment: StoredComment, fieldSet: Set<ExportField>): 
   if (fieldSet.has('publishedAt') && comment.publishedAt) tags.push(comment.publishedAt.slice(0, 10))
   const prefix = tags.length > 0 ? `[${tags.join(' · ')}] ` : ''
   const body = fieldSet.has('text') ? comment.text : ''
+  const imgSuffix = fieldSet.has('images') && comment.images.length > 0 ? ` [图片: ${comment.images.join(' ')}]` : ''
   const linkSuffix = fieldSet.has('authorUrl') && comment.authorUrl ? ` (${comment.authorUrl})` : ''
-  return `${prefix}${body}${linkSuffix}`.trim()
+  return `${prefix}${body}${imgSuffix}${linkSuffix}`.trim()
 }
 
 const XLSX_MAX_CELL_CHARS = 32_767
@@ -253,6 +257,7 @@ function buildJsonExport(
     if (fieldSet.has('ipLocation')) out.ipLocation = c.ipLocation
     if (fieldSet.has('authorMeta')) out.authorMeta = c.authorMeta
     if (fieldSet.has('text')) out.text = c.text
+    if (fieldSet.has('images')) out.images = c.images
     if (fieldSet.has('likeCount')) out.likeCount = c.likeCount
     if (fieldSet.has('replyCount')) out.replyCount = c.replyCount
     if (fieldSet.has('publishedAt')) out.publishedAt = c.publishedAt

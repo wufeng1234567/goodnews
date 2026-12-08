@@ -172,6 +172,7 @@ export type ExportFormat = z.infer<typeof exportFormatSchema>
 
 export const exportFieldSchema = z.enum([
   'text',
+  'images',
   'authorName',
   'authorUid',
   'authorUrl',

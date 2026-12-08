@@ -11,6 +11,7 @@ import {
   captureJdReviewsInBrowser,
   cleanJdTitle,
   detectJdGate,
+  extractJdImages,
   unwrapJdJsonp,
   type JdBrowserCaptureOptions,
   type JdBrowserCaptureResult
@@ -163,19 +164,14 @@ function normalizeAvatarUrl(raw: unknown): string | null {
 }
 
 function extractJdBuyerInfo(rec: Record<string, unknown>): JdBuyerInfo {
-  const authorName =
-    (asString(rec.nickname) || asString(rec.nickName) || asString(rec.userNick)).trim() || null
+  const authorName = (asString(rec.nickname) || asString(rec.nickName) || asString(rec.userNick)).trim() || null
   const rawUid = rec.userId ?? rec.guid ?? rec.userPin ?? rec.pin
-  const authorUid =
-    rawUid !== undefined && rawUid !== null && String(rawUid).trim() ? String(rawUid).trim() : null
+  const authorUid = rawUid !== undefined && rawUid !== null && String(rawUid).trim() ? String(rawUid).trim() : null
   const authorAvatar = normalizeAvatarUrl(rec.userImageUrl ?? rec.userImgUrl ?? rec.userImage)
   const ipLocation = normalizeIpLocation(rec.location ?? rec.ipLocation)
   const sku = buildSkuText(rec)
   const rawLevel = rec.userLevelName ?? rec.userLevel
-  const userLevel =
-    typeof rawLevel === 'number' && Number.isFinite(rawLevel)
-      ? String(rawLevel)
-      : asString(rawLevel).trim()
+  const userLevel = typeof rawLevel === 'number' && Number.isFinite(rawLevel) ? String(rawLevel) : asString(rawLevel).trim()
   const isPlus = rec.plusAvailable === 201 || rec.plusAvailable === true || rec.isPlus === true
   const score = parseIntLike(rec.score)
   return { authorName, authorUid, authorAvatar, ipLocation, sku, userLevel, isPlus, score }
@@ -190,7 +186,8 @@ function extractJdAppendChild(
   if (Object.keys(after).length === 0) return null
   const hAfter = asRecord(after.hAfterUserComment)
   const content = (asString(hAfter.content) || asString(after.content)).trim()
-  if (!content || PLACEHOLDER_TEXT_RE.test(content)) return null
+  const images = extractJdImages(hAfter.images ?? after.images ?? after.pictureInfoList)
+  if ((!content || PLACEHOLDER_TEXT_RE.test(content)) && images.length === 0) return null
   const days = parseIntLike(rec.afterDays) || parseIntLike(after.afterDays) || parseIntLike(hAfter.afterDays)
   const meta: CommentAuthorMeta = {
     ...(buyer.sku ? { sku: buyer.sku } : {}),
@@ -199,18 +196,14 @@ function extractJdAppendChild(
     isAppend: true
   }
   return {
-    platformCommentId: `${rootId}:append`,
-    parentPlatformCommentId: rootId,
-    text: `[${days > 0 ? `${days}天后追评` : '买家追评'}] ${content}`,
+    platformCommentId: `${rootId}:append`, parentPlatformCommentId: rootId,
+    text: `[${days > 0 ? `${days}天后追评` : '买家追评'}] ${content || '（买家晒图追评）'}`,
     likeCount: parseIntLike(hAfter.usefulVoteCount ?? after.usefulVoteCount),
-    replyCount: 0,
-    publishedAt: parseJdDate(hAfter.created ?? after.created ?? after.creationTime),
-    depth: 2,
-    authorName: buyer.authorName,
-    authorUid: buyer.authorUid,
+    replyCount: 0, publishedAt: parseJdDate(hAfter.created ?? after.created ?? after.creationTime), depth: 2,
+    authorName: buyer.authorName, authorUid: buyer.authorUid,
     ...(buyer.authorAvatar ? { authorAvatar: buyer.authorAvatar } : {}),
-    ipLocation: buyer.ipLocation,
-    authorMeta: meta,
+    ipLocation: buyer.ipLocation, authorMeta: meta,
+    ...(images.length > 0 ? { images } : {}),
     replies: []
   }
 }
@@ -285,10 +278,11 @@ export function parseJdCommentPayload(
     if (seen.has(rootId)) return
 
     const bodyText = asString(rec.content).trim()
+    const images = extractJdImages(rec.images ?? rec.pictureInfoList)
     const buyer = extractJdBuyerInfo(rec)
     const appendChild = extractJdAppendChild(rec, rootId, buyer)
     const replyChildren = extractJdReplyChildren(rec, rootId)
-    if (!bodyText && !appendChild && replyChildren.length === 0) return
+    if (!bodyText && images.length === 0 && !appendChild && replyChildren.length === 0) return
 
     seen.add(rootId)
     const replies = [...(appendChild ? [appendChild] : []), ...replyChildren]
@@ -299,18 +293,15 @@ export function parseJdCommentPayload(
       ...(buyer.score > 0 ? { score: buyer.score } : {})
     }
     comments.push({
-      platformCommentId: rootId,
-      parentPlatformCommentId: null,
+      platformCommentId: rootId, parentPlatformCommentId: null,
       text: `${buildSkuPrefix(buyer.sku)}${bodyText || '（主评为空）'}`,
-      likeCount: parseIntLike(rec.usefulVoteCount),
-      replyCount: Math.max(parseIntLike(rec.replyCount), replies.length),
-      publishedAt: parseJdDate(rec.creationTime),
-      depth: 1,
-      authorName: buyer.authorName,
-      authorUid: buyer.authorUid,
+      likeCount: parseIntLike(rec.usefulVoteCount), replyCount: Math.max(parseIntLike(rec.replyCount), replies.length),
+      publishedAt: parseJdDate(rec.creationTime), depth: 1,
+      authorName: buyer.authorName, authorUid: buyer.authorUid,
       ...(buyer.authorAvatar ? { authorAvatar: buyer.authorAvatar } : {}),
       ipLocation: buyer.ipLocation,
       ...(Object.keys(commentMeta).length > 0 ? { authorMeta: commentMeta } : {}),
+      ...(images.length > 0 ? { images } : {}),
       replies
     })
   })
@@ -568,14 +559,18 @@ export async function fetchJdProductReviews(options: JdFetchOptions): Promise<Co
 
   if (mode === 'guarded_comments') {
     const captureFn = options.browserCaptureFn ?? captureJdReviewsInBrowser
-    const cap = Math.min(4, maxPages)
+    const cap =
+      options.maxParentPages !== undefined
+        ? Math.min(25, Math.max(1, Math.floor(options.maxParentPages), maxComments < 50_000 ? Math.ceil(maxComments / 10) + 1 : 25))
+        : Math.min(25, maxComments >= 50_000 ? 25 : Math.max(2, Math.ceil(maxComments / 10) + 1))
     let res: JdBrowserCaptureResult
     try {
       res = await captureFn({
-        url: canonicalUrl, skuId, maxPages: cap, cookie: options.cookie, profileDir: options.profileDir,
+        url: canonicalUrl, skuId, maxPages: cap, maxComments, cookie: options.cookie, profileDir: options.profileDir,
         sortMode, reviewFilter, signal: options.signal, onRisk: () => recordJdRiskCooldown(),
         ...(options.interactive !== undefined ? { interactive: options.interactive } : {}),
-        ...(options.onStatus ? { onStatus: options.onStatus } : {})
+        ...(options.onStatus ? { onStatus: options.onStatus } : {}),
+        ...(options.onProgress ? { onProgress: options.onProgress } : {})
       })
     } catch (err) {
       if (err && typeof err === 'object' && 'code' in err && err.code === 'PLATFORM_BLOCKED') recordJdRiskCooldown()
@@ -617,6 +612,7 @@ export async function fetchJdProductReviews(options: JdFetchOptions): Promise<Co
     const totalFetched = countComments(comments)
     options.onProgress?.(totalFetched)
     if (totalFetched === 0) warnings.push('jd_comments_empty')
+    if (res.defaultGoodNote) warnings.push(`jd_default_good:${res.defaultGoodNote}`)
     return {
       content, comments, totalFetched, warnings,
       fetchStats: buildStats(sortMode, res.pagesCaptured, cap, Math.max(1, res.pagesCaptured), cap, comments)

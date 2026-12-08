@@ -132,6 +132,7 @@ export type ExportFormat = 'xlsx' | 'csv' | 'json' | 'md' | 'txt'
 
 export type ExportField =
   | 'text'
+  | 'images'
   | 'authorName'
   | 'authorUid'
   | 'authorUrl'
@@ -191,6 +192,7 @@ export type CommentRow = {
   replyCount: number
   publishedAt: string | null
   depth: number
+  images?: string[]
   replies: CommentRow[]
 }
 
@@ -236,6 +238,7 @@ export type StoredCommentRow = {
   authorUrl: string | null
   ipLocation: string | null
   authorMeta: CommentAuthorMeta
+  images?: string[]
 }
 
 export type CommentQueryResult = {

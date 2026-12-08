@@ -327,6 +327,21 @@ onBeforeUnmount(() => {
         </template>
 
         <template v-else-if="isXhsMode">
+          <CollectBudgetPopover
+            v-if="xhsMode === 'guarded_comments'"
+            v-model:sort-mode="sortMode"
+            v-model:max-comments="maxComments"
+            v-model:max-parent-pages="maxParentPages"
+            v-model:include-replies="includeReplies"
+            v-model:max-reply-roots="maxReplyRoots"
+            v-model:max-reply-pages-per-root="maxReplyPagesPerRoot"
+            v-model:auto-analyze="autoAnalyze"
+            :max-comments-cap="60"
+            :estimated-requests="estimatedRequests"
+            :disabled="jobRunning"
+            @apply-preset="applyBudgetPreset"
+            @reset-defaults="resetBudgetDefaults"
+          />
           <button
             type="submit"
             class="stc-btn stc-btn--primary"
@@ -357,6 +372,7 @@ onBeforeUnmount(() => {
         <template v-else>
           <CollectBudgetPopover
             v-model:sort-mode="sortMode"
+            v-model:max-comments="maxComments"
             v-model:max-parent-pages="maxParentPages"
             v-model:include-replies="includeReplies"
             v-model:max-reply-roots="maxReplyRoots"

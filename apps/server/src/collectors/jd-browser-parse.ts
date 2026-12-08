@@ -10,6 +10,106 @@ export const RISK_MARKER_RE =
 
 export type JdGateCheck = { kind: 'ok' | 'risk' | 'auth'; reason?: string }
 
+/** 提取并归一化京东晒图 URL（支持字符串数组与 `{ largePicURL, picURL, imgUrl, picUrl, url }` 对象，去重并限制最多 12 张）。 */
+export function extractJdImages(raw: unknown): string[] {
+  const arr = asArray(raw)
+  const out: string[] = []
+  const seen = new Set<string>()
+  for (const entry of arr) {
+    let url = ''
+    if (typeof entry === 'string') {
+      url = entry.trim()
+    } else {
+      const rec = asRecord(entry)
+      url = (
+        asString(rec.largePicURL) ||
+        asString(rec.picURL) ||
+        asString(rec.imgUrl) ||
+        asString(rec.picUrl) ||
+        asString(rec.url)
+      ).trim()
+    }
+    if (!url) continue
+    if (url.startsWith('//')) url = `https:${url}`
+    if (!/^https?:\/\//i.test(url) || seen.has(url)) continue
+    seen.add(url)
+    out.push(url)
+    if (out.length >= 12) break
+  }
+  return out
+}
+
+/** 解析 2026 `POST /client.action` body 中的分页与请求标记（支持 URL 编码表单或纯 JSON）。 */
+export function parseJdRequestBodyMeta(postData: string): {
+  pageNum?: number
+  isFirstRequest?: boolean
+  isCurrentSku?: boolean
+} {
+  const trimmed = postData.trim()
+  if (!trimmed) return {}
+  let bodyRec: Record<string, unknown> = {}
+  try {
+    if (trimmed.startsWith('{')) {
+      const parsed = asRecord(JSON.parse(trimmed))
+      bodyRec =
+        typeof parsed.body === 'string'
+          ? asRecord(JSON.parse(parsed.body))
+          : Object.keys(asRecord(parsed.body)).length > 0
+            ? asRecord(parsed.body)
+            : parsed
+    } else {
+      const bodyStr = new URLSearchParams(trimmed).get('body')
+      if (bodyStr) bodyRec = asRecord(JSON.parse(bodyStr))
+    }
+  } catch {
+    return {}
+  }
+  const rawPage = Number(bodyRec.pageNum)
+  const pageNum = Number.isFinite(rawPage) && rawPage > 0 ? Math.floor(rawPage) : undefined
+  const isFirstRequest = typeof bodyRec.isFirstRequest === 'boolean' ? bodyRec.isFirstRequest : undefined
+  const isCurrentSku = typeof bodyRec.isCurrentSku === 'boolean' ? bodyRec.isCurrentSku : undefined
+  return {
+    ...(pageNum !== undefined ? { pageNum } : {}),
+    ...(isFirstRequest !== undefined ? { isFirstRequest } : {}),
+    ...(isCurrentSku !== undefined ? { isCurrentSku } : {})
+  }
+}
+
+/** 读取京东 2026 评价弹窗 `result.pageInfo.data.maxPage` 总页数。 */
+export function extractJdMaxPage(raw: unknown): number | null {
+  const root = asRecord(raw)
+  const result = Object.keys(asRecord(root.result)).length > 0 ? asRecord(root.result) : root
+  const maxPage = Number(asRecord(asRecord(result.pageInfo).data).maxPage)
+  return Number.isFinite(maxPage) && maxPage > 0 ? Math.floor(maxPage) : null
+}
+
+/** 解码京东 2026 评价弹窗 `defaultGoodCountText` 默认好评汇总文案（兼容 Base64 UTF-8 与纯文本）。 */
+export function extractJdDefaultGoodNote(raw: unknown): string | null {
+  const root = asRecord(raw)
+  const result = Object.keys(asRecord(root.result)).length > 0 ? asRecord(root.result) : root
+  const rawText = asString(asRecord(asRecord(result.pageInfo).data).defaultGoodCountText).trim()
+  if (!rawText) return null
+  const hasControlOrReplacement = (text: string) => {
+    for (const ch of text) {
+      const cp = ch.codePointAt(0) ?? 0
+      if (cp === 0xfffd || (cp < 0x20 && cp !== 0x09 && cp !== 0x0a && cp !== 0x0d)) return true
+    }
+    return false
+  }
+  if (/[\u4e00-\u9fff]/.test(rawText) && !hasControlOrReplacement(rawText)) return rawText
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(rawText) || rawText.length < 4 || rawText.length % 4 !== 0) return null
+  try {
+    const decoded = Buffer.from(rawText, 'base64').toString('utf8').trim()
+    if (!decoded || hasControlOrReplacement(decoded)) return null
+    if (Buffer.from(decoded, 'utf8').toString('base64').replace(/=+$/, '') !== rawText.replace(/=+$/, '')) {
+      return null
+    }
+    return /[\u4e00-\u9fff]/.test(decoded) ? decoded : null
+  } catch {
+    return null
+  }
+}
+
 /** 判断响应是否为京东评价接口（支持 URL 路径及 2026 新版 `POST /client.action` body 中的 functionId）。 */
 export function isJdCommentResponse(url: string, postData?: string | null): boolean {
   if (COMMENT_API_RE.test(url)) return true
@@ -117,14 +217,16 @@ function normalizeJdAfterComment(ci: Record<string, unknown>): Record<string, un
   if (String(afterComment.textStatus ?? '1') === '0') return {}
 
   const content = asString(afterComment.content).trim()
-  if (!content) return {}
+  const afterImages = extractJdImages(afterComment.images ?? afterComment.pictureInfoList)
+  if (!content && afterImages.length === 0) return {}
   const timeText = asString(afterComment.timeText).trim()
   const dayMatch = timeText.match(/(\d+)\s*天/)
   const afterDays = dayMatch?.[1] ? Number(dayMatch[1]) : undefined
   return {
     content,
     ...(timeText ? { created: timeText } : {}),
-    ...(afterDays && Number.isFinite(afterDays) ? { afterDays } : {})
+    ...(afterDays && Number.isFinite(afterDays) ? { afterDays } : {}),
+    ...(afterImages.length > 0 ? { images: afterImages } : {})
   }
 }
 
@@ -159,6 +261,7 @@ export function normalizeJdCardPayload(raw: unknown): unknown {
     const location = ci.location ?? ci.ipLocation ?? ci.publishArea
     const plusAvailable = ci.plusAvailable ?? (ci.plusUrl ? true : undefined)
     const id = ci.commentId ?? ci.id ?? ci.guid
+    const images = extractJdImages(ci.pictureInfoList ?? ci.images)
 
     comments.push({
       id,
@@ -176,6 +279,7 @@ export function normalizeJdCardPayload(raw: unknown): unknown {
       replyCount: ci.replyCnt ?? ci.replyCount,
       referenceName: ci.referenceName ?? ci.wareName,
       ...(skuText ? { productColor: skuText } : {}),
+      ...(images.length > 0 ? { images } : {}),
       ...(asArray(ci.wareAttribute).length > 0 ? { wareAttribute: ci.wareAttribute } : {}),
       ...(Object.keys(after).length > 0 ? { afterUserComment: after } : {}),
       ...(repliesRaw.length > 0
@@ -287,7 +391,7 @@ function parseDomDate(raw: string): string | null {
 export async function extractJdDomComments(page: Page, skuId: string): Promise<CollectedComment[]> {
   type DomRow = {
     id: string; text: string; sku: string; date: string; author: string
-    avatar: string; likes: string; ip: string; starClass: string; after: string; replies: string[]
+    avatar: string; likes: string; ip: string; starClass: string; after: string; replies: string[]; images: string[]
   }
   const items = await page
     .evaluate(() => {
@@ -301,6 +405,10 @@ export async function extractJdDomComments(page: Page, skuId: string): Promise<C
       if (!doc) return [] as DomRow[]
       const txt = (node: ElLike | null | undefined, sel: string) => (node?.querySelector?.(sel)?.textContent ?? '').replace(/\s+/g, ' ').trim()
       const attr = (node: ElLike | null | undefined, sel: string, name: string) => (node?.querySelector?.(sel)?.getAttribute?.(name) ?? '').trim()
+      const imgs = (node: ElLike | null | undefined, sel: string) =>
+        Array.from(node?.querySelectorAll?.(sel) ?? [])
+          .map((img) => (img.getAttribute?.('src') || img.getAttribute?.('data-src') || '').trim())
+          .filter(Boolean)
       const normImg = (raw: string) => (raw.startsWith('//') ? `https:${raw}` : raw)
       const rows: DomRow[] = []
 
@@ -312,7 +420,8 @@ export async function extractJdDomComments(page: Page, skuId: string): Promise<C
           const replies = Array.from(card.querySelectorAll?.('.jdc-pc-rate-card-reply') ?? [])
             .map((r) => (r.textContent ?? '').replace(/\s+/g, ' ').trim())
             .filter(Boolean)
-          if (!text && !after && replies.length === 0) continue
+          const cardImages = imgs(card, '.jdc-pc-rate-card-images img')
+          if (!text && !after && replies.length === 0 && cardImages.length === 0) continue
           const skuParts = Array.from(card.querySelectorAll?.('.jdc-pc-rate-card-user-info-size .buyed, .jdc-pc-rate-card-info .info') ?? [])
             .map((el) => (el.textContent ?? '').replace(/\s+/g, ' ').trim())
             .filter(Boolean)
@@ -321,7 +430,7 @@ export async function extractJdDomComments(page: Page, skuId: string): Promise<C
             date: txt(card, '.jdc-pc-rate-card-user-info-size .date') || txt(card, '.jdc-pc-rate-card-info .date'),
             author: txt(card, '.jdc-pc-rate-card-nick'),
             avatar: normImg(attr(card, '.jdc-pc-rate-card-user img', 'src')),
-            likes: '', ip: '', starClass: '', after, replies
+            likes: '', ip: '', starClass: '', after, replies, images: cardImages
           })
         }
         return rows
@@ -331,12 +440,13 @@ export async function extractJdDomComments(page: Page, skuId: string): Promise<C
       if (previewItems.length > 0) {
         for (const item of previewItems.slice(0, 40)) {
           const text = txt(item, '.info')
-          if (!text) continue
+          const previewImgs = imgs(item, '.imgs img')
+          if (!text && previewImgs.length === 0) continue
           rows.push({
             id: '', text, sku: '', date: '',
             author: txt(item, '.nickname'),
             avatar: normImg(attr(item, '.headimg', 'src')),
-            likes: '', ip: '', starClass: '', after: '', replies: []
+            likes: '', ip: '', starClass: '', after: '', replies: [], images: previewImgs
           })
         }
         return rows
@@ -344,7 +454,8 @@ export async function extractJdDomComments(page: Page, skuId: string): Promise<C
 
       for (const node of Array.from(doc.querySelectorAll('.comment-item, [data-guid]')).slice(0, 40)) {
         const text = txt(node, '.comment-con')
-        if (!text) continue
+        const legacyImgs = imgs(node, '.pic-list img')
+        if (!text && legacyImgs.length === 0) continue
         rows.push({
           id: node.getAttribute?.('data-guid') ?? '',
           text,
@@ -355,7 +466,7 @@ export async function extractJdDomComments(page: Page, skuId: string): Promise<C
           likes: txt(node, '.J-nice, .agree, .btn-agree, [class*="useful"]'),
           ip: txt(node, '.ip-location, [class*="location"]'),
           starClass: node.querySelector?.('.comment-star, [class*="star"]')?.getAttribute?.('class') ?? '',
-          after: '', replies: []
+          after: '', replies: [], images: legacyImgs
         })
       }
       return rows
@@ -368,6 +479,7 @@ export async function extractJdDomComments(page: Page, skuId: string): Promise<C
     const starMatch = item.starClass.match(/star(\d)/i)
     const ipClean = item.ip.replace(/^(?:IP\s*属地|来自|属地)\s*[:：]?\s*/i, '').trim() || null
     const score = starMatch?.[1] ? Number(starMatch[1]) : 0
+    const images = extractJdImages(item.images)
     const children: CollectedComment[] = []
     if (item.after) {
       children.push({
@@ -394,6 +506,7 @@ export async function extractJdDomComments(page: Page, skuId: string): Promise<C
       ...(item.avatar ? { authorAvatar: item.avatar } : {}),
       ...(ipClean ? { ipLocation: ipClean } : {}),
       ...(item.sku || score > 0 ? { authorMeta: { ...(item.sku ? { sku: item.sku } : {}), ...(score > 0 ? { score } : {}) } } : {}),
+      ...(images.length > 0 ? { images } : {}),
       replies: children
     }
   })

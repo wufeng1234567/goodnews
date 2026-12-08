@@ -24,6 +24,7 @@ export type StoredComment = {
   authorUrl: string | null
   ipLocation: string | null
   authorMeta: CommentAuthorMeta
+  images: string[]
 }
 
 export type StoredContent = {
@@ -76,6 +77,7 @@ type CommentRowDb = {
   author_url: string | null
   ip_location: string | null
   author_meta_json: string | null
+  images_json?: string | null
 }
 
 function safeParseJson<T>(raw: string | null | undefined, fallback: T): T {
@@ -88,6 +90,10 @@ function safeParseJson<T>(raw: string | null | undefined, fallback: T): T {
 }
 
 function mapCommentRow(row: CommentRowDb): StoredComment {
+  const rawImages = safeParseJson<unknown>(row.images_json, [])
+  const images = Array.isArray(rawImages)
+    ? rawImages.filter((item): item is string => typeof item === 'string' && item.trim().length > 0).map((s) => s.trim())
+    : []
   return {
     id: row.id,
     platformCommentId: row.platform_comment_id,
@@ -102,7 +108,8 @@ function mapCommentRow(row: CommentRowDb): StoredComment {
     authorAvatar: row.author_avatar ?? null,
     authorUrl: row.author_url ?? null,
     ipLocation: row.ip_location ?? null,
-    authorMeta: safeParseJson<CommentAuthorMeta>(row.author_meta_json, {})
+    authorMeta: safeParseJson<CommentAuthorMeta>(row.author_meta_json, {}),
+    images
   }
 }
 
@@ -296,8 +303,8 @@ export class ContentRepository {
       `INSERT INTO comments (
         id, content_id, platform_comment_id, parent_platform_id, text,
         like_count, reply_count, published_at, depth, collected_at,
-        author_name, author_uid, author_avatar, author_url, ip_location, author_meta_json
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        author_name, author_uid, author_avatar, author_url, ip_location, author_meta_json, images_json
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(content_id, platform_comment_id) DO UPDATE SET
         like_count = MAX(comments.like_count, excluded.like_count),
         reply_count = MAX(comments.reply_count, excluded.reply_count),
@@ -309,6 +316,10 @@ export class ContentRepository {
         author_meta_json = CASE
           WHEN excluded.author_meta_json <> '{}' THEN excluded.author_meta_json
           ELSE comments.author_meta_json
+        END,
+        images_json = CASE
+          WHEN excluded.images_json <> '[]' THEN excluded.images_json
+          ELSE comments.images_json
         END`
     )
 
@@ -318,6 +329,10 @@ export class ContentRepository {
         comment.authorMeta && Object.keys(comment.authorMeta).length > 0
           ? JSON.stringify(comment.authorMeta)
           : '{}'
+      const imagesJson =
+        Array.isArray(comment.images) && comment.images.length > 0
+          ? JSON.stringify(comment.images.filter((u) => typeof u === 'string' && u.trim().length > 0))
+          : '[]'
       const result = upsert.run(
         randomUUID(),
         contentLocalId,
@@ -334,7 +349,8 @@ export class ContentRepository {
         comment.authorAvatar ?? null,
         comment.authorUrl ?? null,
         comment.ipLocation ?? null,
-        metaJson
+        metaJson,
+        imagesJson
       )
       return result.changes
     }
@@ -472,7 +488,7 @@ export class ContentRepository {
         `SELECT
           id, platform_comment_id, parent_platform_id, text, like_count, reply_count,
           published_at, depth, author_name, author_uid, author_avatar, author_url,
-          ip_location, author_meta_json
+          ip_location, author_meta_json, images_json
          FROM comments WHERE content_id = ?
          ORDER BY depth ASC, like_count DESC
          LIMIT ?`
@@ -540,7 +556,7 @@ export class ContentRepository {
         `SELECT
           id, platform_comment_id, parent_platform_id, text, like_count, reply_count,
           published_at, depth, author_name, author_uid, author_avatar, author_url,
-          ip_location, author_meta_json
+          ip_location, author_meta_json, images_json
          FROM comments
          WHERE ${where}
          ORDER BY ${orderBy}

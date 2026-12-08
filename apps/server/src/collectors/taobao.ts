@@ -164,6 +164,29 @@ function extractTaobaoBuyerInfo(rec: Record<string, unknown>, sku: string): Taob
   return { authorName, authorUid, authorAvatar, ipLocation, sku, vipLevel }
 }
 
+function extractTaobaoImages(rec: Record<string, unknown>): string[] {
+  const out: string[] = []
+  const seen = new Set<string>()
+  for (const field of [rec.feedPicPathList, rec.pics, rec.images, rec.picList]) {
+    for (const entry of asArray(field)) {
+      let url = ''
+      if (typeof entry === 'string') {
+        url = entry.trim()
+      } else {
+        const obj = asRecord(entry)
+        url = (asString(obj.url) || asString(obj.picUrl) || asString(obj.thumbnail) || asString(obj.path)).trim()
+      }
+      if (!url) continue
+      if (url.startsWith('//')) url = `https:${url}`
+      if (!/^https?:\/\//i.test(url) || seen.has(url)) continue
+      seen.add(url)
+      out.push(url)
+      if (out.length >= 12) return out
+    }
+  }
+  return out
+}
+
 function extractAppendChild(
   rec: Record<string, unknown>,
   rootId: string,
@@ -186,7 +209,8 @@ function extractAppendChild(
     asString(obj.appendedFeedback) || asString(obj.appendContent) ||
     asString(obj.content) || asString(obj.feedback) || asString(obj.text) || directText
   ).trim()
-  if (!appendText || PLACEHOLDER_APPEND_RE.test(appendText)) return null
+  const appendImages = extractTaobaoImages(obj)
+  if ((!appendText || PLACEHOLDER_APPEND_RE.test(appendText)) && appendImages.length === 0) return null
 
   let days =
     parseIntLike(obj.intervalDay) || parseIntLike(obj.intervalDays) ||
@@ -203,7 +227,7 @@ function extractAppendChild(
   return {
     platformCommentId: `${rootId}:append`,
     parentPlatformCommentId: rootId,
-    text: `[${days > 0 ? `${days}天后追评` : '买家追评'}] ${appendText}`,
+    text: `[${days > 0 ? `${days}天后追评` : '买家追评'}] ${appendText || '（买家晒图追评）'}`,
     likeCount: parseIntLike(obj.likeCount ?? obj.useful),
     replyCount: 0,
     publishedAt: parseTaobaoDate(obj.feedbackDate ?? obj.gmtCreate ?? obj.replyDate ?? obj.date),
@@ -213,6 +237,7 @@ function extractAppendChild(
     ...(buyer.authorAvatar ? { authorAvatar: buyer.authorAvatar } : {}),
     ipLocation: buyer.ipLocation,
     authorMeta: meta,
+    ...(appendImages.length > 0 ? { images: appendImages } : {}),
     replies: []
   }
 }
@@ -309,11 +334,12 @@ export function parseTaobaoRatePayload(
     if (seen.has(rootId)) return
 
     const bodyText = (asString(rec.feedback) || asString(rec.rateContent) || asString(rec.content)).trim()
+    const images = extractTaobaoImages(rec)
     const sku = (asString(rec.skuValueStr) || asString(rec.auctionSku) || asString(rec.skuMapText)).trim()
     const buyer = extractTaobaoBuyerInfo(rec, sku)
     const appendChild = extractAppendChild(rec, rootId, buyer)
     const replyChildren = extractSellerReplies(rec, rootId, shopName)
-    if (!bodyText && !appendChild && replyChildren.length === 0) return
+    if (!bodyText && images.length === 0 && !appendChild && replyChildren.length === 0) return
 
     seen.add(rootId)
     const replies = [...(appendChild ? [appendChild] : []), ...replyChildren]
@@ -338,6 +364,7 @@ export function parseTaobaoRatePayload(
       ...(buyer.authorAvatar ? { authorAvatar: buyer.authorAvatar } : {}),
       ipLocation: buyer.ipLocation,
       ...(Object.keys(rootMeta).length > 0 ? { authorMeta: rootMeta } : {}),
+      ...(images.length > 0 ? { images } : {}),
       replies
     })
   })
@@ -518,14 +545,18 @@ export async function fetchTaobaoProductReviews(options: TaobaoFetchOptions): Pr
 
   if (mode === 'guarded_comments') {
     const captureFn = options.browserCaptureFn ?? captureTaobaoReviewsInBrowser
-    const cap = Math.min(4, maxPages)
+    const cap =
+      options.maxParentPages !== undefined
+        ? Math.min(20, Math.max(1, Math.floor(options.maxParentPages), maxComments < 50_000 ? Math.ceil(maxComments / 20) + 1 : 20))
+        : Math.min(20, maxComments >= 50_000 ? 20 : Math.max(2, Math.ceil(maxComments / 20) + 1))
     let res: TaobaoBrowserCaptureResult
     try {
       res = await captureFn({
-        url: canonicalUrl, itemId, maxPages: cap, cookie: options.cookie, profileDir: options.profileDir,
+        url: canonicalUrl, itemId, maxPages: cap, maxComments, cookie: options.cookie, profileDir: options.profileDir,
         sortMode, reviewFilter, signal: options.signal, onRisk: () => recordTaobaoRiskCooldown(),
         ...(options.interactive !== undefined ? { interactive: options.interactive } : {}),
-        ...(options.onStatus ? { onStatus: options.onStatus } : {})
+        ...(options.onStatus ? { onStatus: options.onStatus } : {}),
+        ...(options.onProgress ? { onProgress: options.onProgress } : {})
       })
     } catch (err) {
       if (err && typeof err === 'object' && 'code' in err && err.code === 'PLATFORM_BLOCKED') recordTaobaoRiskCooldown()

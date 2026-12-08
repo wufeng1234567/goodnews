@@ -27,6 +27,7 @@ export type CollectedComment = {
   authorUrl?: string | null
   ipLocation?: string | null
   authorMeta?: CommentAuthorMeta | null
+  images?: string[]
   replies: CollectedComment[]
 }
 

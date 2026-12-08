@@ -45,7 +45,9 @@ export const COLLECT_WARNING_TEXT: Record<string, string> = {
   taobao_auth_or_paste_required: '未绑定淘宝/天猫小号：默认安全探测不发全量评接口，可在设置页小号登录或改用零风控「评价文本导入」',
   taobao_risk_cooldown: '淘宝/天猫触发风控验证，已立即熔断保护并进入 6 小时冷却；请直接粘贴页面评价或 Network JSON 分析',
   jd_auth_or_paste_required: '京东匿名态受限未拉取全量评价，可在设置页登录小号、勾选小号低频取评，或改用零风控「评价文本导入」',
-  jd_risk_cooldown: '京东触发频率/安全限制，已熔断冷却 2 小时保护账号'
+  jd_risk_cooldown: '京东触发频率/安全限制，已熔断冷却 2 小时保护账号',
+  jd_comments_empty: '未捕获到京东文字评价（请确认登录状态或改用「评价文本导入」）',
+  jd_dom_fallback: '京东接口未直接返回评价，已回退从页面可见评价提取'
 }
 
 export function formatPlatformLabel(platform: string | undefined): string {
@@ -54,6 +56,10 @@ export function formatPlatformLabel(platform: string | undefined): string {
 }
 
 export function formatCollectWarning(key: string): string {
+  if (key.startsWith('jd_default_good:')) {
+    const note = key.slice('jd_default_good:'.length).trim()
+    return note ? `另含系统默认好评：${note}（无文字正文）` : '另含系统默认好评（无文字正文）'
+  }
   return COLLECT_WARNING_TEXT[key] ?? key
 }
 

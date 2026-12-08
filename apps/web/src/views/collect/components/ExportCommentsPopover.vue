@@ -34,6 +34,7 @@ const FORMAT_OPTIONS: Array<{ id: ExportFormat; label: string }> = [
 
 const FIELD_OPTIONS: Array<{ id: ExportField; label: string }> = [
   { id: 'text', label: '评论正文' },
+  { id: 'images', label: '评论图片' },
   { id: 'authorName', label: '评论者昵称' },
   { id: 'authorUid', label: '用户 UID' },
   { id: 'authorUrl', label: '用户主页' },

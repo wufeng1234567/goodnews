@@ -126,6 +126,19 @@ function parseCommentRecord(
   const id = asString(raw.id) || asString(raw.comment_id) || asString(raw.commentId)
   if (!id) return null
 
+  const images = Array.from(
+    new Set(
+      asArray(raw.pictures)
+        .map((pic) => {
+          const r = asRecord(pic)
+          let url = (asString(r.url_default) || asString(r.url_pre) || asString(r.url)).trim()
+          if (url.startsWith('//')) url = `https:${url}`
+          return /^https?:\/\//i.test(url) ? url : ''
+        })
+        .filter(Boolean)
+    )
+  ).slice(0, 12)
+
   return {
     platformCommentId: id,
     parentPlatformCommentId: parentId,
@@ -135,6 +148,7 @@ function parseCommentRecord(
     publishedAt: toXhsIso(raw.create_time ?? raw.createTime, 'auto'),
     depth,
     ...extractXhsCommentAuthor(raw),
+    ...(images.length > 0 ? { images } : {}),
     replies: []
   }
 }

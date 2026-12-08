@@ -20,12 +20,13 @@ const RISK_URL_RE = /punish|x5sec|baxia|verify\.taobao|sec\.taobao/i
 const ASSET_URL_RE = /\.(?:js|css|png|jpg|jpeg|webp|gif|svg|woff2?)(?:$|\?)/i
 const RISK_TEXT_RE = /RGV587|USER_VALIDATE|FAIL_SYS_ACCESS_DENIED|x5sec|baxia-dialog-content|nc_1_wrapper|nocaptcha/i
 const AUTH_URL_RE = /login\.taobao\.com|login\.tmall\.com|passport\.taobao|\/member\/login/i
-const GUARDED_MAX_PAGES = 4
+const GUARDED_MAX_PAGES = 20
 
 export type TaobaoBrowserCaptureOptions = {
   url: string
   itemId: string
   maxPages?: number
+  maxComments?: number
   cookie?: string
   profileDir?: string
   sortMode?: CommentSortMode
@@ -34,6 +35,7 @@ export type TaobaoBrowserCaptureOptions = {
   signal: AbortSignal
   onRisk?: (reason: string) => void
   onStatus?: (event: BrowserStageEvent) => void
+  onProgress?: (fetched: number) => void
 }
 
 export type TaobaoBrowserCaptureResult = {
@@ -278,6 +280,7 @@ export async function captureTaobaoReviewsInBrowser(
     ? await acquireBrowserProfileLock(options.profileDir ?? 'taobao-interactive', options.signal)
     : null
   const maxPages = Math.min(GUARDED_MAX_PAGES, Math.max(1, Math.floor(options.maxPages ?? 3)))
+  const targetComments = options.maxComments && options.maxComments > 0 ? options.maxComments : 50_000
 
   let context: BrowserContext | null = null
   let browser: Browser | null = null
@@ -286,6 +289,7 @@ export async function captureTaobaoReviewsInBrowser(
   let authHintFromApi = false
   let didAutoAuthRedirect = false
   const payloads: unknown[] = []
+  const seenRateIds = new Set<string>()
   const pendingParses: Promise<void>[] = []
   let riskTriggered = false
   let riskReason = ''
@@ -316,7 +320,23 @@ export async function captureTaobaoReviewsInBrowser(
         return
       }
       if (hasTaobaoRates(parsed)) {
-        payloads.push(parsed)
+        const rec = asRecord(parsed)
+        const v6 = asArray(asRecord(rec.data).rateList)
+        const list = v6.length > 0 ? v6 : asArray(asRecord(rec.rateDetail).rateList)
+        let added = 0
+        list.forEach((entry, idx) => {
+          const item = asRecord(entry)
+          const rawId = item.id ?? item.rateId ?? item.feedId
+          const key = rawId !== undefined && rawId !== null && String(rawId).trim() ? String(rawId).trim() : `p${payloads.length}-${idx}`
+          if (!seenRateIds.has(key)) {
+            seenRateIds.add(key)
+            added += 1
+          }
+        })
+        if (added > 0 || list.length === 0) {
+          payloads.push(parsed)
+          if (added > 0) options.onProgress?.(seenRateIds.size)
+        }
       }
     }).catch(() => undefined)
     pendingParses.push(task)
@@ -437,7 +457,7 @@ export async function captureTaobaoReviewsInBrowser(
     }
 
     let step = 0
-    while (!options.signal.aborted && !riskTriggered && payloads.length < maxPages && step < maxPages) {
+    while (!options.signal.aborted && !riskTriggered && seenRateIds.size < targetComments && payloads.length < maxPages && step < maxPages) {
       let gate = await inspectPageGate(page)
       if (gate.kind !== 'ok' && options.interactive && payloads.length < maxPages) {
         gate = await resolveGate(gate, true)

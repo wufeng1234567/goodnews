@@ -46,6 +46,7 @@ function clearPollTimer() {
 
 function readSavedBudget(): {
   sortMode: CommentSortMode
+  maxComments: number
   maxParentPages: number
   includeReplies: boolean
   maxReplyRoots: number
@@ -59,15 +60,18 @@ function readSavedBudget(): {
     const raw = localStorage.getItem(BUDGET_STORAGE_KEY)
     if (!raw) throw new Error('empty')
     const parsed = JSON.parse(raw) as Record<string, unknown>
+    const maxParentPages = clamp(parsed.maxParentPages, 1, 25, 3)
+    const fallbackMax = clamp(maxParentPages * 20, 1, 2000, 60)
     return {
       sortMode: parsed.sortMode === 'latest' ? 'latest' : 'hot',
-      maxParentPages: clamp(parsed.maxParentPages, 1, 25, 3),
+      maxComments: clamp(parsed.maxComments, 1, 2000, fallbackMax),
+      maxParentPages,
       includeReplies: typeof parsed.includeReplies === 'boolean' ? parsed.includeReplies : true,
       maxReplyRoots: clamp(parsed.maxReplyRoots, 0, 30, 5),
       maxReplyPagesPerRoot: clamp(parsed.maxReplyPagesPerRoot, 1, 5, 1)
     }
   } catch {
-    return { sortMode: 'hot', maxParentPages: 3, includeReplies: true, maxReplyRoots: 5, maxReplyPagesPerRoot: 1 }
+    return { sortMode: 'hot', maxComments: 60, maxParentPages: 3, includeReplies: true, maxReplyRoots: 5, maxReplyPagesPerRoot: 1 }
   }
 }
 
@@ -167,15 +171,17 @@ async function recollect() {
   try {
     const budget = readSavedBudget()
     const isGuarded = GUARDED_PLATFORMS.has(rec.platform)
+    const targetMax = rec.platform === 'xiaohongshu' ? Math.min(60, budget.maxComments) : budget.maxComments
+    const pagesNeeded =
+      rec.platform === 'xiaohongshu'
+        ? Math.min(10, Math.max(1, Math.ceil(targetMax / 10)))
+        : Math.min(25, Math.max(budget.maxParentPages, Math.ceil(targetMax / 10) + 1))
     const created = await createCommentJob({
       url: rec.url,
-      maxComments:
-        rec.platform === 'xiaohongshu'
-          ? Math.min(60, Math.max(20, budget.maxParentPages * 20))
-          : Math.max(60, budget.maxParentPages * 20),
+      maxComments: targetMax,
       includeReplies: budget.includeReplies,
       sortMode: budget.sortMode,
-      maxParentPages: isGuarded ? Math.min(4, budget.maxParentPages) : budget.maxParentPages,
+      maxParentPages: isGuarded ? pagesNeeded : budget.maxParentPages,
       maxReplyRoots: budget.maxReplyRoots,
       maxReplyPagesPerRoot: budget.maxReplyPagesPerRoot,
       ...(rec.platform === 'xiaohongshu' ? { xhsMode: 'guarded_comments' as const, interactive: true } : {}),

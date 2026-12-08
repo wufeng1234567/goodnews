@@ -22,6 +22,7 @@ export type CollectBudgetPreset = 'light' | 'standard' | 'deep'
 
 export type CollectBudgetConfig = {
   sortMode: CommentSortMode
+  maxComments: number
   maxParentPages: number
   includeReplies: boolean
   maxReplyRoots: number
@@ -33,11 +34,12 @@ export type CollectBudgetConfig = {
 
 export type SuggestedCollectBudget = Omit<
   CollectBudgetConfig,
-  'autoAnalyze' | 'ecomMode' | 'reviewFilter'
+  'autoAnalyze' | 'ecomMode' | 'reviewFilter' | 'maxComments'
 >
 
 const DEFAULT_BUDGET: CollectBudgetConfig = {
   sortMode: 'hot',
+  maxComments: 60,
   maxParentPages: 3,
   includeReplies: true,
   maxReplyRoots: 5,
@@ -59,9 +61,13 @@ function normalizeBudget(raw: Partial<CollectBudgetConfig> | null | undefined): 
   const reviewFilter = VALID_REVIEW_FILTERS.has(raw?.reviewFilter as ReviewFilter)
     ? (raw?.reviewFilter as ReviewFilter)
     : DEFAULT_BUDGET.reviewFilter
+  const maxParentPages = clampInt(raw?.maxParentPages, 1, 25, DEFAULT_BUDGET.maxParentPages)
+  const fallbackComments =
+    typeof raw?.maxParentPages === 'number' ? clampInt(raw.maxParentPages * 20, 1, 2000, DEFAULT_BUDGET.maxComments) : DEFAULT_BUDGET.maxComments
   return {
     sortMode: raw?.sortMode === 'latest' ? 'latest' : 'hot',
-    maxParentPages: clampInt(raw?.maxParentPages, 1, 25, DEFAULT_BUDGET.maxParentPages),
+    maxComments: clampInt(raw?.maxComments, 1, 2000, fallbackComments),
+    maxParentPages,
     includeReplies: typeof raw?.includeReplies === 'boolean' ? raw.includeReplies : DEFAULT_BUDGET.includeReplies,
     maxReplyRoots: clampInt(raw?.maxReplyRoots, 0, 30, DEFAULT_BUDGET.maxReplyRoots),
     maxReplyPagesPerRoot: clampInt(raw?.maxReplyPagesPerRoot, 1, 5, DEFAULT_BUDGET.maxReplyPagesPerRoot),
@@ -114,7 +120,7 @@ export function useCollect() {
   const url = ref('')
   const sortMode = ref<CommentSortMode>(initialBudget.sortMode)
   const maxParentPages = ref(initialBudget.maxParentPages)
-  const maxComments = ref(initialBudget.maxParentPages * 20)
+  const maxComments = ref(initialBudget.maxComments)
   const includeReplies = ref(initialBudget.includeReplies)
   const maxReplyRoots = ref(initialBudget.maxReplyRoots)
   const maxReplyPagesPerRoot = ref(initialBudget.maxReplyPagesPerRoot)
@@ -149,10 +155,16 @@ export function useCollect() {
       (includeReplies.value ? maxReplyRoots.value * maxReplyPagesPerRoot.value : 0)
   )
 
+  watch(maxComments, (val) => {
+    const clamped = clampInt(val, 1, 2000, DEFAULT_BUDGET.maxComments)
+    if (clamped !== val) maxComments.value = clamped
+    const minPages = Math.min(25, Math.max(1, Math.ceil(clamped / 10)))
+    if (maxParentPages.value * 10 < clamped) maxParentPages.value = minPages
+  })
+
   watch(maxParentPages, (val) => {
     const clamped = clampInt(val, 1, 25, DEFAULT_BUDGET.maxParentPages)
     if (clamped !== val) maxParentPages.value = clamped
-    maxComments.value = clamped * 20
   })
 
   watch(maxReplyRoots, (val) => {
@@ -168,6 +180,7 @@ export function useCollect() {
   watch(
     [
       sortMode,
+      maxComments,
       maxParentPages,
       includeReplies,
       maxReplyRoots,
@@ -176,10 +189,11 @@ export function useCollect() {
       ecomMode,
       reviewFilter
     ],
-    ([sort, pages, replies, roots, rpages, analyze, ecom, rfilter]) => {
+    ([sort, count, pages, replies, roots, rpages, analyze, ecom, rfilter]) => {
       saveBudget(
         normalizeBudget({
           sortMode: sort,
+          maxComments: count,
           maxParentPages: pages,
           includeReplies: replies,
           maxReplyRoots: roots,
@@ -195,13 +209,14 @@ export function useCollect() {
   function applySuggestedBudget(b: SuggestedCollectBudget) {
     const next = normalizeBudget({
       ...b,
+      maxComments: b.maxParentPages * 20,
       autoAnalyze: autoAnalyze.value,
       ecomMode: ecomMode.value,
       reviewFilter: reviewFilter.value
     })
     sortMode.value = next.sortMode
+    maxComments.value = next.maxComments
     maxParentPages.value = next.maxParentPages
-    maxComments.value = next.maxParentPages * 20
     includeReplies.value = next.includeReplies
     maxReplyRoots.value = next.maxReplyRoots
     maxReplyPagesPerRoot.value = next.maxReplyPagesPerRoot
@@ -239,6 +254,7 @@ export function useCollect() {
 
   function resetBudgetDefaults() {
     applySuggestedBudget({ ...DEFAULT_BUDGET })
+    maxComments.value = DEFAULT_BUDGET.maxComments
     autoAnalyze.value = DEFAULT_BUDGET.autoAnalyze
     ecomMode.value = DEFAULT_BUDGET.ecomMode
     reviewFilter.value = DEFAULT_BUDGET.reviewFilter
@@ -293,12 +309,17 @@ export function useCollect() {
       (platform === 'xiaohongshu' && xhsMode.value === 'guarded_comments')
 
     if (useInteractiveJob) {
+      const targetMax = platform === 'xiaohongshu' ? Math.min(60, maxComments.value) : maxComments.value
+      const targetPages =
+        platform === 'xiaohongshu'
+          ? Math.min(10, Math.max(1, Math.ceil(targetMax / 10)))
+          : Math.min(25, Math.max(maxParentPages.value, Math.ceil(targetMax / 10) + 1))
       await launchInteractiveJob({
         url: url.value.trim(),
-        maxComments: platform === 'xiaohongshu' ? Math.min(60, maxComments.value) : maxComments.value,
+        maxComments: targetMax,
         includeReplies: includeReplies.value,
         sortMode: sortMode.value,
-        maxParentPages: Math.min(4, maxParentPages.value),
+        maxParentPages: targetPages,
         interactive: true,
         ...(selectedAccountId.value ? { accountId: selectedAccountId.value } : {}),
         ...(platform === 'xiaohongshu' ? { xhsMode: xhsMode.value, maxReplyRoots: maxReplyRoots.value } : {}),

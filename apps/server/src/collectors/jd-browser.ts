@@ -6,7 +6,7 @@ import {
   findBrowserExecutable,
   launchNativeBrowserCdp
 } from '../infra/net/native-browser.js'
-import { collectorError } from './base.js'
+import { asArray, asRecord, asString, collectorError } from './base.js'
 import {
   acquireBrowserProfileLock,
   prepareInteractiveProfileDir,
@@ -17,12 +17,16 @@ import {
 import {
   cleanJdTitle,
   detectJdGate,
+  extractJdDefaultGoodNote,
   extractJdDomComments,
+  extractJdImages,
+  extractJdMaxPage,
   hasJdComments,
   isJdAuthPayload,
   isJdCommentResponse,
   isJdPreviewOnlyResponse,
   normalizeJdCardPayload,
+  parseJdRequestBodyMeta,
   RISK_MARKER_RE,
   toJdPlaywrightCookies,
   unwrapJdJsonp,
@@ -33,20 +37,25 @@ import type { CollectedComment } from './types.js'
 export {
   cleanJdTitle,
   detectJdGate,
+  extractJdDefaultGoodNote,
+  extractJdImages,
+  extractJdMaxPage,
   hasJdComments,
   isJdCommentResponse,
   normalizeJdCardPayload,
+  parseJdRequestBodyMeta,
   toJdPlaywrightCookies,
   unwrapJdJsonp,
   type JdGateCheck
 }
 
-const GUARDED_MAX_PAGES = 4
+const GUARDED_MAX_PAGES = 25
 
 export type JdBrowserCaptureOptions = {
   url: string
   skuId: string
   maxPages?: number
+  maxComments?: number
   cookie?: string
   profileDir?: string
   sortMode?: CommentSortMode
@@ -55,12 +64,14 @@ export type JdBrowserCaptureOptions = {
   signal: AbortSignal
   onRisk?: (reason: string) => void
   onStatus?: (event: BrowserStageEvent) => void
+  onProgress?: (fetched: number) => void
 }
 
 export type JdBrowserCaptureResult = {
   payloads: unknown[]
   domComments: CollectedComment[]
   title?: string
+  defaultGoodNote?: string
   pagesCaptured: number
   riskTriggered: boolean
   riskReason?: string
@@ -68,6 +79,19 @@ export type JdBrowserCaptureResult = {
 
 const randomInt = (min: number, max: number): number =>
   min + Math.floor(Math.random() * Math.max(1, max - min + 1))
+
+function extractNormalizedKeys(normalized: unknown): string[] {
+  const rec = asRecord(normalized)
+  const arr = asArray(rec.comments).length > 0 ? asArray(rec.comments) : asArray(asRecord(rec.result).comments)
+  return arr.map((item, idx) => {
+    const c = asRecord(item)
+    const rawId = c.id ?? c.guid
+    if (rawId !== undefined && rawId !== null && String(rawId).trim()) return `id:${String(rawId).trim()}`
+    const content = asString(c.content).trim()
+    const nick = asString(c.nickname).trim()
+    return content || nick ? `txt:${nick}::${content.slice(0, 60)}` : `idx:${idx}`
+  })
+}
 
 async function applyStealth(context: BrowserContext): Promise<void> {
   await context.addInitScript(() => {
@@ -203,36 +227,63 @@ async function clickFirstVisible(
   return false
 }
 
-async function scrollJdRateModal(page: Page, delta: number): Promise<{ moved: boolean; atBottom: boolean }> {
+type ModalScrollResult = { moved: boolean; atBottom: boolean; hasFoldBtn: boolean; hasListEnd: boolean }
+
+async function scrollJdRateModal(page: Page): Promise<ModalScrollResult> {
   const modalBox = await page.locator('#rateList').first().boundingBox().catch(() => null)
+  const stepScroll = async (ratio: number) =>
+    page
+      .evaluate((r) => {
+        type ElScroll = { scrollTop: number; scrollHeight: number; clientHeight: number; dispatchEvent: (ev: Event) => boolean; offsetParent?: unknown; textContent?: string | null }
+        type DocLike = { querySelector: (s: string) => ElScroll | null; querySelectorAll: (s: string) => Iterable<ElScroll> }
+        const doc = (globalThis as unknown as { document?: DocLike }).document
+        if (!doc) return { moved: false, atBottom: true, hasFoldBtn: false, hasListEnd: false }
+        let container = doc.querySelector('#rateList [class*="rateListContainer"]')
+        if (!container) {
+          for (const el of Array.from(doc.querySelectorAll('#rateList *'))) {
+            if (el.scrollHeight > el.clientHeight + 40) { container = el; break }
+          }
+        }
+        const foldBtn = doc.querySelector('#rateList [class*="foldComment"] [class*="hoverContent"]')
+        const listEndNode = doc.querySelector('#rateList [class*="foldComment"] [class*="content"]')
+        const hasFoldBtn = Boolean(foldBtn && foldBtn.offsetParent !== null)
+        const hasListEnd = !hasFoldBtn && Boolean(listEndNode && listEndNode.offsetParent !== null)
+        if (!container) return { moved: false, atBottom: true, hasFoldBtn, hasListEnd }
+        const before = container.scrollTop
+        const maxTop = Math.max(0, container.scrollHeight - container.clientHeight)
+        const target = r >= 1 ? container.scrollHeight : Math.min(maxTop, Math.max(before + 400, Math.round(maxTop * r)))
+        container.scrollTop = target
+        container.dispatchEvent(new Event('scroll', { bubbles: true }))
+        return {
+          moved: container.scrollTop > before,
+          atBottom: container.scrollTop + container.clientHeight >= container.scrollHeight - 24,
+          hasFoldBtn,
+          hasListEnd
+        }
+      }, ratio)
+      .catch(() => ({ moved: false, atBottom: false, hasFoldBtn: false, hasListEnd: false }))
+
+  await stepScroll(0.55)
+  await page.waitForTimeout(220)
+  await stepScroll(0.85)
+  await page.waitForTimeout(220)
+  const finalState = await stepScroll(1)
   if (modalBox) {
     await page.mouse.move(modalBox.x + modalBox.width / 2, modalBox.y + modalBox.height / 2).catch(() => undefined)
-    await page.mouse.wheel(0, Math.min(delta, 950)).catch(() => undefined)
+    await page.mouse.wheel(0, 750).catch(() => undefined)
   }
-  return page
-    .evaluate((scrollDelta) => {
-      type ElScroll = { scrollTop: number; scrollHeight: number; clientHeight: number }
-      type DocLike = { querySelector: (s: string) => ElScroll | null; querySelectorAll: (s: string) => Iterable<ElScroll> }
-      const doc = (globalThis as unknown as { document?: DocLike }).document
-      if (!doc) return { moved: false, atBottom: true }
-      let container = doc.querySelector('#rateList [class*="rateListContainer"]')
-      if (!container) {
-        for (const el of Array.from(doc.querySelectorAll('#rateList *'))) {
-          if (el.scrollHeight > el.clientHeight + 40) { container = el; break }
-        }
-      }
-      if (!container) return { moved: false, atBottom: true }
-      const before = container.scrollTop
-      container.scrollTop = Math.min(container.scrollHeight, before + scrollDelta)
-      return {
-        moved: container.scrollTop > before,
-        atBottom: container.scrollTop + container.clientHeight >= container.scrollHeight - 20
-      }
-    }, delta)
-    .catch(() => ({ moved: false, atBottom: false }))
+  return finalState
 }
 
-/** 京东受限评论浏览器被动抓包器：支持 2026 新版评价弹窗 `getCommentListPage`、旧版 JSONP 与可视化人机协作用窗 */
+function getResponsePostData(response: Response): string {
+  try {
+    return typeof response.request === 'function' ? (response.request()?.postData() ?? '') : ''
+  } catch {
+    return ''
+  }
+}
+
+/** 京东受限评论浏览器被动抓包器：支持 2026 新版评价弹窗 `getCommentListPage` 分页滚动、旧版 JSONP 与可视化人机协作用窗 */
 export async function captureJdReviewsInBrowser(
   options: JdBrowserCaptureOptions
 ): Promise<JdBrowserCaptureResult> {
@@ -242,6 +293,7 @@ export async function captureJdReviewsInBrowser(
     ? await acquireBrowserProfileLock(options.profileDir ?? 'jd-interactive', options.signal)
     : null
   const maxPages = Math.min(GUARDED_MAX_PAGES, Math.max(1, Math.floor(options.maxPages ?? 3)))
+  const targetComments = options.maxComments && options.maxComments > 0 ? options.maxComments : 50_000
 
   let context: BrowserContext | null = null
   let browser: Browser | null = null
@@ -250,7 +302,10 @@ export async function captureJdReviewsInBrowser(
   let authHintFromApi = false
   let didAutoAuthRedirect = false
   const payloads: unknown[] = []
+  const seenCommentIds = new Set<string>()
   let fullListPayloads = 0
+  let knownMaxPage: number | null = null
+  let defaultGoodNote: string | null = null
   const pendingParses: Promise<void>[] = []
   let riskTriggered = false
   let riskReason = ''
@@ -265,10 +320,7 @@ export async function captureJdReviewsInBrowser(
   const onResponse = (response: Response) => {
     const url = response.url()
     if (RISK_MARKER_RE.test(url)) { triggerRisk('京东响应跳转风控/频控页'); return }
-    let postData = ''
-    try {
-      postData = typeof response.request === 'function' ? (response.request()?.postData() ?? '') : ''
-    } catch { postData = '' }
+    const postData = getResponsePostData(response)
     if (!isJdCommentResponse(url, postData)) return
     if (response.status() === 403 || response.status() === 429) {
       triggerRisk(`京东评价接口返回 HTTP ${response.status()}`)
@@ -279,14 +331,35 @@ export async function captureJdReviewsInBrowser(
       if (RISK_MARKER_RE.test(text)) { triggerRisk('京东评价响应包含安全验证/风控提示'); return }
       const parsed = unwrapJdJsonp(text)
       if (!parsed) return
+      const parsedMaxPage = extractJdMaxPage(parsed)
+      if (parsedMaxPage !== null && (knownMaxPage === null || parsedMaxPage > knownMaxPage)) {
+        knownMaxPage = parsedMaxPage
+      }
+      if (!defaultGoodNote) {
+        defaultGoodNote = extractJdDefaultGoodNote(parsed)
+      }
       const normalized = normalizeJdCardPayload(parsed)
       if (isJdAuthPayload(parsed, text)) {
         authHintFromApi = true
         return
       }
       if (hasJdComments(normalized)) {
-        payloads.push(normalized)
-        if (!previewOnly) fullListPayloads += 1
+        let added = 0
+        for (const key of extractNormalizedKeys(normalized)) {
+          if (!seenCommentIds.has(key)) {
+            seenCommentIds.add(key)
+            added += 1
+          }
+        }
+        if (added > 0) {
+          payloads.push(normalized)
+          if (!previewOnly) fullListPayloads += 1
+          options.onProgress?.(seenCommentIds.size)
+          options.onStatus?.({
+            message: `正在抓取京东评价（已捕获 ${seenCommentIds.size} 条）…`,
+            needsHuman: false
+          })
+        }
       }
     }).catch(() => undefined)
     pendingParses.push(task)
@@ -315,6 +388,11 @@ export async function captureJdReviewsInBrowser(
     const page = context.pages()[0] ?? (await context.newPage())
     page.on('response', onResponse)
 
+    const waitNextCommentResponse = (timeoutMs = 4_500) =>
+      page
+        .waitForResponse((res) => isJdCommentResponse(res.url(), getResponsePostData(res)), { timeout: timeoutMs })
+        .catch(() => null)
+
     const openReviewSection = async () => {
       for (let i = 0; i < 3; i += 1) {
         const allBtnVisible = await page.locator('.comment-root .all-btn').first().isVisible().catch(() => false)
@@ -330,15 +408,17 @@ export async function captureJdReviewsInBrowser(
       }
       const allBtn = page.locator('.comment-root .all-btn').first()
       if ((await allBtn.count().catch(() => 0)) > 0) {
+        const firstModalRes = waitNextCommentResponse(4_500)
         await allBtn.scrollIntoViewIfNeeded().catch(() => undefined)
         await allBtn.click({ timeout: 3_000 }).catch(() => undefined)
         await page.locator('#rateList').first().waitFor({ state: 'visible', timeout: 2_500 }).catch(() => undefined)
+        await firstModalRes
       }
       const modalVisible = await page.locator('#rateList').first().isVisible().catch(() => false)
       if (!modalVisible) {
         await clickFirstVisible(page, [/^全部评价/, /^商品评价/, /^评价\s*\d*/], false)
       }
-      await page.waitForTimeout(randomInt(1_300, 1_800))
+      await page.waitForTimeout(randomInt(900, 1_400))
     }
 
     const resolveGate = async (initialGate: JdGateCheck, reopenReviewTab = false): Promise<JdGateCheck> => {
@@ -417,30 +497,62 @@ export async function captureJdReviewsInBrowser(
           throw collectorError('PLATFORM_BLOCKED', `京东触发安全验证（${riskReason}），已立即停机并进入 2 小时冷却`)
         }
         await openReviewSection()
+        await Promise.allSettled(pendingParses)
       }
     }
 
     const rateModal = page.locator('#rateList').first()
     const controlScope: Page | Locator = (await rateModal.isVisible().catch(() => false)) ? rateModal : page
+    const applyViewSwitch = async (patterns: RegExp[]) => {
+      const prevPayloads = [...payloads]
+      const prevIds = [...seenCommentIds]
+      const prevFull = fullListPayloads
+      payloads.length = 0
+      seenCommentIds.clear()
+      fullListPayloads = 0
+      const pendingRes = waitNextCommentResponse(4_000)
+      const clicked = await clickFirstVisible(controlScope, patterns)
+      if (!clicked) {
+        payloads.push(...prevPayloads)
+        for (const id of prevIds) seenCommentIds.add(id)
+        fullListPayloads = prevFull
+        return
+      }
+      await pendingRes
+      await page.waitForTimeout(randomInt(800, 1_300))
+      await Promise.allSettled(pendingParses)
+      if (payloads.length === 0 && prevPayloads.length > 0) {
+        payloads.push(...prevPayloads)
+        for (const id of prevIds) seenCommentIds.add(id)
+        fullListPayloads = prevFull
+      }
+    }
+
     const filterClicks: Partial<Record<ReviewFilter, RegExp[]>> = {
       negative: [/差评/],
       append: [/追评/],
       with_media: [/图\/视频/, /晒图|视频晒单|有图/]
     }
     if (options.reviewFilter && filterClicks[options.reviewFilter]) {
-      await clickFirstVisible(controlScope, filterClicks[options.reviewFilter]!)
-      await page.waitForTimeout(randomInt(1_200, 1_800))
+      await applyViewSwitch(filterClicks[options.reviewFilter]!)
     }
     if (options.sortMode === 'latest') {
-      await clickFirstVisible(controlScope, [/^最新$/, /时间排序/])
-      await page.waitForTimeout(randomInt(1_200, 1_800))
+      await applyViewSwitch([/^最新$/, /时间排序/])
     }
 
+    const effectivePageCap = knownMaxPage ? Math.min(GUARDED_MAX_PAGES, Math.max(maxPages, knownMaxPage)) : maxPages
+    const maxScrollRounds = Math.min(50, Math.max(effectivePageCap * 2 + 8, 18))
     let step = 0
     let idleScrolls = 0
-    while (!options.signal.aborted && !riskTriggered && fullListPayloads < maxPages && step < maxPages + 2) {
+    while (
+      !options.signal.aborted &&
+      !riskTriggered &&
+      seenCommentIds.size < targetComments &&
+      fullListPayloads < effectivePageCap &&
+      step < maxScrollRounds
+    ) {
       let gate = await inspectJdPageGate(page)
-      if (gate.kind !== 'ok' && options.interactive && fullListPayloads < maxPages) {
+      if (gate.kind !== 'ok' && options.interactive && fullListPayloads < effectivePageCap) {
         gate = await resolveGate(gate, true)
         if (gate.kind === 'ok') continue
       }
@@ -450,14 +562,14 @@ export async function captureJdReviewsInBrowser(
         break
       }
 
-      const beforeCount = payloads.length
+      const beforeUnique = seenCommentIds.size
       const inModal = await rateModal.isVisible().catch(() => false)
-      let atModalBottom = false
+      let scrolled: ModalScrollResult = { moved: false, atBottom: false, hasFoldBtn: false, hasListEnd: false }
       let nextClicked = false
 
+      const nextResPromise = waitNextCommentResponse(4_500)
       if (inModal) {
-        const scrolled = await scrollJdRateModal(page, randomInt(750, 1_150))
-        atModalBottom = scrolled.atBottom
+        scrolled = await scrollJdRateModal(page)
       } else {
         nextClicked = await clickFirstVisible(page, [/下一页/, /加载更多/, /查看更多评价/])
         if (!nextClicked) {
@@ -466,15 +578,29 @@ export async function captureJdReviewsInBrowser(
         }
       }
 
-      await page.waitForTimeout(randomInt(2_000, 3_400))
+      await nextResPromise
+      await page.waitForTimeout(randomInt(600, 1_100))
       await Promise.allSettled(pendingParses)
+
+      if (inModal && seenCommentIds.size === beforeUnique && scrolled.hasFoldBtn && seenCommentIds.size < targetComments) {
+        const foldBtn = page.locator('#rateList [class*="foldComment"] [class*="hoverContent"]').first()
+        if ((await foldBtn.count().catch(() => 0)) > 0) {
+          const foldResPromise = waitNextCommentResponse(4_000)
+          await foldBtn.click({ timeout: 2_500 }).catch(() => undefined)
+          await foldResPromise
+          await page.waitForTimeout(randomInt(600, 1_000))
+          await Promise.allSettled(pendingParses)
+        }
+      }
+
       step += 1
+      if (seenCommentIds.size > beforeUnique) idleScrolls = 0
+      else idleScrolls += 1
 
-      if (payloads.length === beforeCount) idleScrolls += 1
-      else idleScrolls = 0
-
-      if (inModal && idleScrolls >= 2 && atModalBottom) break
-      if (!inModal && payloads.length === beforeCount && !nextClicked) break
+      if (inModal && ((scrolled.hasListEnd && idleScrolls >= 1) || (idleScrolls >= 2 && scrolled.atBottom && !scrolled.hasFoldBtn))) {
+        break
+      }
+      if (!inModal && seenCommentIds.size === beforeUnique && !nextClicked) break
     }
 
     if (options.signal.aborted) throw collectorError('CANCELLED', '任务已取消')
@@ -487,6 +613,7 @@ export async function captureJdReviewsInBrowser(
       payloads,
       domComments,
       ...(title ? { title } : {}),
+      ...(defaultGoodNote ? { defaultGoodNote } : {}),
       pagesCaptured: payloads.length,
       riskTriggered,
       ...(riskReason ? { riskReason } : {})
