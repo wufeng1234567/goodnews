@@ -7,6 +7,59 @@ import { COLLECT_RECORD_CTX_KEY } from './composables/collect-record-context'
 
 type PerspectiveMode = 'auto' | 'discussion' | 'commerce' | 'daily_care'
 
+const PERSPECTIVE_STORAGE_KEY = 'goodnews:collect:perspective:v1'
+const MAX_SAVED_PERSPECTIVES = 50
+const VALID_PERSPECTIVES = new Set<PerspectiveMode>(['auto', 'discussion', 'commerce', 'daily_care'])
+
+function readPerspectiveMap(): Record<string, PerspectiveMode> {
+  try {
+    const raw = localStorage.getItem(PERSPECTIVE_STORAGE_KEY)
+    if (!raw) return {}
+    const parsed = JSON.parse(raw)
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
+    const map: Record<string, PerspectiveMode> = {}
+    for (const [k, v] of Object.entries(parsed)) {
+      if (typeof v === 'string' && VALID_PERSPECTIVES.has(v as PerspectiveMode)) {
+        map[k] = v as PerspectiveMode
+      }
+    }
+    return map
+  } catch {
+    return {}
+  }
+}
+
+function readSavedPerspective(id: string): PerspectiveMode {
+  if (!id) return 'auto'
+  return readPerspectiveMap()[id] ?? 'auto'
+}
+
+function savePerspective(id: string, mode: PerspectiveMode): void {
+  if (!id) return
+  try {
+    const map = readPerspectiveMap()
+    delete map[id]
+    if (mode !== 'auto') map[id] = mode
+    const entries = Object.entries(map)
+    const trimmed =
+      entries.length > MAX_SAVED_PERSPECTIVES
+        ? Object.fromEntries(entries.slice(entries.length - MAX_SAVED_PERSPECTIVES))
+        : map
+    localStorage.setItem(PERSPECTIVE_STORAGE_KEY, JSON.stringify(trimmed))
+  } catch {
+    // 忽略浏览器存储配额异常
+  }
+}
+
+function doesCachedMatchPerspective(insights: CommentInsightsResult, mode: PerspectiveMode): boolean {
+  if (mode === 'auto') return true
+  if (mode === 'daily_care') return insights.source.category === 'daily_care'
+  if (mode === 'discussion') {
+    return insights.source.scene === 'discussion' && insights.source.category !== 'daily_care'
+  }
+  return insights.source.scene === 'commerce' && insights.source.category !== 'daily_care'
+}
+
 const ctx = inject(COLLECT_RECORD_CTX_KEY)!
 const router = useRouter()
 
@@ -18,12 +71,12 @@ let controller: AbortController | null = null
 
 const record = computed(() => ctx.detail.value?.record ?? null)
 
-function syncPerspectiveFromResult(res: CommentInsightsResult | null) {
-  if (!res) return
-  if (res.source.category === 'daily_care') perspective.value = 'daily_care'
-  else if (res.source.scene === 'discussion') perspective.value = 'discussion'
-  else if (res.source.scene === 'commerce') perspective.value = 'commerce'
-}
+const detectedSceneLabel = computed(() => {
+  const src = result.value?.source
+  if (!src) return ''
+  if (src.category === 'daily_care') return '日化洗护'
+  return src.scene === 'discussion' ? '通用讨论' : '通用消费'
+})
 
 async function runAnalysis(force = false) {
   const rec = record.value
@@ -52,7 +105,6 @@ async function runAnalysis(force = false) {
     if (ac.signal.aborted) return
     result.value = res
     ctx.setCachedInsights(res)
-    if (selected === 'auto') syncPerspectiveFromResult(res)
   } catch (cause) {
     if (cause instanceof Error && cause.name === 'AbortError') return
     error.value = cause instanceof Error ? cause.message : '评论分析失败'
@@ -65,24 +117,37 @@ async function runAnalysis(force = false) {
 }
 
 watch(
-  () => ctx.detail.value,
-  (next) => {
+  () => [ctx.detail.value?.record.id ?? '', ctx.detail.value?.record.collectedAt ?? ''] as const,
+  ([nextId, nextCollectedAt], prev) => {
+    const [prevId, prevCollectedAt] = prev ?? ['', '']
     controller?.abort()
     controller = null
     error.value = null
-    if (!next) {
+    const detail = ctx.detail.value
+    if (!nextId || !detail) {
       result.value = null
       return
     }
-    if (next.insights) {
-      result.value = next.insights
-      syncPerspectiveFromResult(next.insights)
+
+    // 同一条记录完成重新采集后，保留当前视角并立即刷新洞察
+    if (nextId === prevId && prevCollectedAt && nextCollectedAt !== prevCollectedAt) {
+      if (detail.record.commentCount > 0) {
+        void runAnalysis(true)
+      } else {
+        result.value = null
+      }
+      return
+    }
+
+    const savedMode = readSavedPerspective(nextId)
+    perspective.value = savedMode
+    if (detail.insights && doesCachedMatchPerspective(detail.insights, savedMode)) {
+      result.value = detail.insights
       return
     }
     result.value = null
-    if (next.record.commentCount > 0) {
-      perspective.value = 'auto'
-      void runAnalysis(false)
+    if (detail.record.commentCount > 0) {
+      void runAnalysis(savedMode !== 'auto')
     }
   },
   { immediate: true }
@@ -91,6 +156,7 @@ watch(
 function onChangePerspective(next: PerspectiveMode) {
   if (perspective.value === next || loading.value) return
   perspective.value = next
+  if (record.value?.id) savePerspective(record.value.id, next)
   void runAnalysis(true)
 }
 
@@ -122,6 +188,7 @@ onBeforeUnmount(() => {
             class="cra__pill"
             :class="{ 'is-active': perspective === 'auto' }"
             :disabled="loading"
+            title="按标题与评论内容自动判断适用场景"
             @click="onChangePerspective('auto')"
           >
             自动识别
@@ -131,6 +198,7 @@ onBeforeUnmount(() => {
             class="cra__pill"
             :class="{ 'is-active': perspective === 'discussion' }"
             :disabled="loading"
+            title="适用于科普、时政、影视等非消费讨论"
             @click="onChangePerspective('discussion')"
           >
             通用讨论
@@ -140,6 +208,7 @@ onBeforeUnmount(() => {
             class="cra__pill"
             :class="{ 'is-active': perspective === 'commerce' }"
             :disabled="loading"
+            title="适用于数码、家电等商品口碑分析"
             @click="onChangePerspective('commerce')"
           >
             通用消费
@@ -149,10 +218,14 @@ onBeforeUnmount(() => {
             class="cra__pill"
             :class="{ 'is-active': perspective === 'daily_care' }"
             :disabled="loading"
+            title="套用洗护留香、去渍、成分安全维度"
             @click="onChangePerspective('daily_care')"
           >
             日化洗护
           </button>
+          <span v-if="perspective === 'auto' && detectedSceneLabel" class="cra__detected">
+            当前：{{ detectedSceneLabel }}
+          </span>
         </div>
 
         <button
@@ -193,6 +266,10 @@ onBeforeUnmount(() => {
 .cra__pill:hover:not(:disabled) { border-color: var(--os-primary); color: var(--os-primary); }
 .cra__pill.is-active { border-color: transparent; background: var(--os-text); color: var(--gn-card); font-weight: 500; }
 .cra__pill:disabled { opacity: 0.5; cursor: not-allowed; }
+.cra__detected {
+  padding: 2px 8px; border-radius: 999px; background: var(--os-bg-subtle);
+  color: var(--os-text-3); font-size: 11px; white-space: nowrap;
+}
 .cra__rerun {
   height: 27px; padding: 0 11px; border: 1px solid var(--os-border); border-radius: 7px;
   background: var(--gn-card); color: var(--os-text-2); font-size: 12px; cursor: pointer; white-space: nowrap;

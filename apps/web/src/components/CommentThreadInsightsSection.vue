@@ -16,19 +16,46 @@ const isDiscussion = computed(() => props.scene === 'discussion')
 
 const stanceLabelMap = computed<Record<CommentThreadDebateItem['rootStance'], string>>(() =>
   isDiscussion.value
-    ? { praise: '正向', complaint: '质疑', question: '提问', neutral: '中立' }
+    ? { praise: '认同', complaint: '质疑', question: '提问', neutral: '中立' }
     : { praise: '夸赞', complaint: '吐槽', question: '提问', neutral: '中立' }
 )
 
 const expandedMap = ref<Record<string, boolean>>({})
 const debates = computed(() => props.threadDebates ?? [])
-const hasContent = computed(() => Boolean(props.hotVoice) || debates.value.length > 0)
 
-const isNeutralDiscussion = computed(() => {
+const hasStanceSignal = computed(() => {
   const hv = props.hotVoice
-  if (!hv || !isDiscussion.value) return false
-  return hv.likeWeightedPraisePct + hv.likeWeightedComplaintPct < 5
+  if (!hv) return false
+  return (
+    hv.sentimentInverted ||
+    hv.likeWeightedPraisePct + hv.likeWeightedComplaintPct >= 10 ||
+    hv.countPraisePct + hv.countComplaintPct >= 10
+  )
 })
+
+const neutralPct = computed(() => {
+  const hv = props.hotVoice
+  if (!hv) return 0
+  return Math.max(0, 100 - hv.likeWeightedPraisePct - hv.likeWeightedComplaintPct)
+})
+
+const debatesHeading = computed(() => {
+  if (
+    isDiscussion.value &&
+    debates.value.length > 0 &&
+    debates.value.every((d) => d.kind === 'hot_discussion' || d.kind === 'answered_qa')
+  ) {
+    return '高赞父评与楼中楼'
+  }
+  return '父评 × 楼中楼交锋'
+})
+
+const hasContent = computed(() => (Boolean(props.hotVoice) && hasStanceSignal.value) || debates.value.length > 0)
+
+function formatCompact(n: number): string {
+  if (n >= 10000) return `${(n / 10000).toFixed(1).replace(/\.0$/, '')}万`
+  return String(n)
+}
 
 watch(
   () => props.threadDebates,
@@ -73,11 +100,24 @@ function formatCardText(text: string, expanded: boolean): string {
 
 <template>
   <div v-if="hasContent" class="cti">
-    <section v-if="hotVoice" class="cti-voice" aria-label="热度加权声量对比">
+    <section
+      v-if="hotVoice && hasStanceSignal"
+      class="cti-voice"
+      :aria-label="isDiscussion ? '高赞立场分布' : '高赞口碑风向'"
+    >
       <div class="cti-voice__head">
-        <strong class="cti-title">热度加权声量</strong>
+        <strong
+          class="cti-title"
+          :title="
+            isDiscussion
+              ? '按点赞数加权统计支持认同与质疑反驳占比，对比高赞区与整体风向'
+              : '按点赞数加权统计好评与吐槽占比，用于发现高赞与表层评价倒挂'
+          "
+        >
+          {{ isDiscussion ? '高赞立场分布' : '高赞口碑风向' }}
+        </strong>
         <span class="cti-meta">
-          总赞 {{ hotVoice.totalLikes }} · 父评 {{ hotVoice.parentEffectiveCount }} · 楼中楼
+          总赞 {{ formatCompact(hotVoice.totalLikes) }} · 父评 {{ hotVoice.parentEffectiveCount }} · 楼中楼
           {{ hotVoice.replyEffectiveCount }}
         </span>
       </div>
@@ -85,37 +125,37 @@ function formatCardText(text: string, expanded: boolean): string {
       <div class="cti-bar" aria-hidden="true">
         <span class="is-praise" :style="{ width: pctWidth(hotVoice.likeWeightedPraisePct) }" />
         <span class="is-complaint" :style="{ width: pctWidth(hotVoice.likeWeightedComplaintPct) }" />
+        <span v-if="neutralPct > 0" class="is-neutral" :style="{ width: pctWidth(neutralPct) }" />
       </div>
 
       <div class="cti-voice__nums">
         <span class="cti-num is-praise">
-          {{ isDiscussion ? '点赞加权正向' : '点赞加权好评' }}
+          {{ isDiscussion ? '高赞认同' : '高赞好评' }}
           <strong>{{ hotVoice.likeWeightedPraisePct }}%</strong>
         </span>
         <span class="cti-num is-complaint">
-          {{ isDiscussion ? '点赞加权质疑' : '点赞加权吐槽' }}
+          {{ isDiscussion ? '高赞质疑' : '高赞吐槽' }}
           <strong>{{ hotVoice.likeWeightedComplaintPct }}%</strong>
         </span>
+        <span v-if="neutralPct > 0" class="cti-num is-neutral">
+          中立/其他 <strong>{{ neutralPct }}%</strong>
+        </span>
         <span class="cti-num is-raw">
-          原始条数：{{ isDiscussion ? '正向' : '好评' }} {{ hotVoice.countPraisePct }}% /
+          按条数：{{ isDiscussion ? '认同' : '好评' }} {{ hotVoice.countPraisePct }}% /
           {{ isDiscussion ? '质疑' : '吐槽' }} {{ hotVoice.countComplaintPct }}%
         </span>
       </div>
 
-      <p v-if="isNeutralDiscussion" class="cti-neutral-hint">
-        当前讨论以事实阐述、观点探讨或提问互动为主，消费类褒贬词较少，建议重点查看下方高赞交锋与楼中楼。
-      </p>
-
       <div v-if="hotVoice.sentimentInverted" class="cti-alert" role="alert">
-        ⚠️ 声量倒挂预警：{{
-          hotVoice.inversionNote || '表面评论条数与高赞声量存在明显倒挂，请重点核查高赞讨论与楼中楼反转'
+        ⚠️ 高赞与表层风向倒挂：{{
+          hotVoice.inversionNote || '表面评论条数与高赞风向存在明显差异，建议查看下方高赞讨论'
         }}
       </div>
     </section>
 
-    <section v-if="debates.length > 0" class="cti-debates" aria-label="父评与楼中楼交锋">
+    <section v-if="debates.length > 0" class="cti-debates" :aria-label="debatesHeading">
       <header class="cti-debates__head">
-        <strong class="cti-title">父评 × 楼中楼交锋</strong>
+        <strong class="cti-title">{{ debatesHeading }}</strong>
         <span class="cti-count">{{ debates.length }}</span>
       </header>
 
@@ -126,7 +166,11 @@ function formatCardText(text: string, expanded: boolean): string {
         <article v-for="item in debates" :key="item.rootId" class="cti-card">
           <div class="cti-card__top">
             <span class="cti-kind" :class="`is-${item.kind}`">{{ item.kindLabel }}</span>
-            <span class="cti-stance" :class="`is-${item.rootStance}`">
+            <span
+              v-if="item.rootStance !== 'neutral' || item.kind !== 'hot_discussion'"
+              class="cti-stance"
+              :class="`is-${item.rootStance}`"
+            >
               父评·{{ stanceLabelMap[item.rootStance] }}
             </span>
             <span class="cti-meta cti-meta--right">
@@ -146,7 +190,11 @@ function formatCardText(text: string, expanded: boolean): string {
           <div v-if="item.topReplies.length > 0" class="cti-replies">
             <div v-for="rep in item.topReplies.slice(0, 2)" :key="rep.id" class="cti-reply">
               <span class="cti-arrow" aria-hidden="true">↳</span>
-              <span class="cti-stance is-mini" :class="`is-${rep.stance}`">
+              <span
+                v-if="rep.stance !== 'neutral'"
+                class="cti-stance is-mini"
+                :class="`is-${rep.stance}`"
+              >
                 {{ stanceLabelMap[rep.stance] }}
               </span>
               <div class="cti-reply__body">
@@ -197,11 +245,12 @@ function formatCardText(text: string, expanded: boolean): string {
 .cti-bar span { display: block; height: 100%; }
 .cti-bar .is-praise { background: var(--os-success); }
 .cti-bar .is-complaint { background: var(--os-danger); }
+.cti-bar .is-neutral { background: rgba(148, 163, 184, 0.28); }
 .cti-voice__nums { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; font-size: 11.5px; }
 .cti-num.is-praise { color: var(--os-success); }
 .cti-num.is-complaint { color: var(--os-danger); }
+.cti-num.is-neutral { color: var(--os-text-3); }
 .cti-num.is-raw { color: var(--os-text-3); margin-left: auto; font-size: 11px; }
-.cti-neutral-hint { margin: 0; font-size: 11.5px; color: var(--os-text-3); line-height: 1.45; }
 .cti-alert {
   padding: 7px 10px; border-radius: 7px;
   border: 1px solid color-mix(in srgb, var(--os-danger) 35%, transparent);

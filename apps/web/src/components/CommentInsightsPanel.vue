@@ -48,6 +48,11 @@ onBeforeUnmount(() => {
   for (const id of timers) window.clearTimeout(id)
 })
 
+function formatCompact(n: number): string {
+  if (n >= 10000) return `${(n / 10000).toFixed(1).replace(/\.0$/, '')}万`
+  return String(n)
+}
+
 const isDiscussion = computed(() => props.result?.source.scene === 'discussion')
 const sourceLabel = computed(() => {
   const src = props.result?.source
@@ -63,8 +68,17 @@ const categoryLabel = computed(() => {
   return isDiscussion.value ? '通用讨论' : '通用消费'
 })
 
+const hasHotVoiceSignal = computed(() => {
+  const hv = props.result?.hotVoice
+  if (!hv) return false
+  return (
+    hv.sentimentInverted ||
+    hv.likeWeightedPraisePct + hv.likeWeightedComplaintPct >= 10 ||
+    hv.countPraisePct + hv.countComplaintPct >= 10
+  )
+})
 const hasDebatesSection = computed(
-  () => Boolean(props.result?.hotVoice) || (props.result?.threadDebates?.length ?? 0) > 0
+  () => hasHotVoiceSignal.value || (props.result?.threadDebates?.length ?? 0) > 0
 )
 const sentimentTotal = computed(() => {
   const s = props.result?.stats
@@ -116,8 +130,8 @@ watch(
     const firstDim = next.dimensions.find((d) => d.sampleQuotes.length > 0)
     if (firstDim) openDims.value = { [firstDim.key]: true }
 
-    if (next.hotVoice || (next.threadDebates?.length ?? 0) > 0) activeSection.value = 'debates'
-    else if (next.topParentHot?.length || next.topComplaints.length || next.topPraises.length) {
+    if (hasDebatesSection.value) activeSection.value = 'debates'
+    else if (next.topParentHot?.length || next.topComplaints.length || next.topPraises.length || next.topQuestions.length) {
       activeSection.value = 'quotes'
     } else if (next.topicIdeas.length > 0 || next.faqItems.length > 0) {
       activeSection.value = 'topics'
@@ -217,7 +231,7 @@ async function copyHookTitle(title: string, index: number) {
     <template v-else-if="result">
       <header class="cip-head">
         <div class="cip-head__info">
-          <strong class="cip-head__title">{{ isDiscussion ? '舆情洞察' : '口碑洞察' }}</strong>
+          <strong class="cip-head__title">{{ isDiscussion ? '讨论洞察' : '口碑洞察' }}</strong>
           <span v-if="sourceLabel" class="cip-tag">{{ sourceLabel }}</span>
           <span v-if="platformLabel && platformLabel !== sourceLabel" class="cip-tag is-soft">{{ platformLabel }}</span>
           <span class="cip-tag is-soft" title="当前分析所采用的场景模板">{{ categoryLabel }}</span>
@@ -239,24 +253,38 @@ async function copyHookTitle(title: string, index: number) {
             <span class="cip-metric__label">有效评论</span>
             <strong class="cip-metric__num">{{ result.stats.effectiveCount }}</strong>
           </div>
-          <div class="cip-metric">
-            <span class="cip-metric__label">折叠水评</span>
+          <div v-if="result.stats.collapsedWaterCount > 0" class="cip-metric">
+            <span class="cip-metric__label">已折水评</span>
             <strong class="cip-metric__num is-muted">{{ result.stats.collapsedWaterCount }}</strong>
           </div>
-          <div class="cip-metric">
-            <span class="cip-metric__label">{{ isDiscussion ? '正向认同' : '正向夸赞' }}</span>
+          <div v-if="result.hotVoice" class="cip-metric">
+            <span class="cip-metric__label">父评 / 楼中楼</span>
+            <strong class="cip-metric__num">
+              {{ result.hotVoice.parentEffectiveCount }} / {{ result.hotVoice.replyEffectiveCount }}
+            </strong>
+          </div>
+          <div v-if="result.hotVoice && result.hotVoice.totalLikes > 0" class="cip-metric">
+            <span class="cip-metric__label">累计获赞</span>
+            <strong class="cip-metric__num">{{ formatCompact(result.hotVoice.totalLikes) }}</strong>
+          </div>
+          <div v-if="!isDiscussion || result.stats.praiseCount > 0" class="cip-metric">
+            <span class="cip-metric__label">{{ isDiscussion ? '认同' : '好评' }}</span>
             <strong class="cip-metric__num is-praise">{{ result.stats.praiseCount }}</strong>
           </div>
-          <div class="cip-metric">
-            <span class="cip-metric__label">{{ isDiscussion ? '质疑吐槽' : '负面吐槽' }}</span>
+          <div v-if="!isDiscussion || result.stats.complaintCount > 0" class="cip-metric">
+            <span class="cip-metric__label">{{ isDiscussion ? '质疑' : '吐槽' }}</span>
             <strong class="cip-metric__num is-complaint">{{ result.stats.complaintCount }}</strong>
           </div>
-          <div class="cip-metric">
-            <span class="cip-metric__label">高频疑问</span>
+          <div v-if="!isDiscussion || result.stats.questionCount > 0" class="cip-metric">
+            <span class="cip-metric__label">提问</span>
             <strong class="cip-metric__num is-question">{{ result.stats.questionCount }}</strong>
           </div>
         </div>
-        <div v-if="sentimentTotal > 0" class="cip-ratio" aria-hidden="true">
+        <div
+          v-if="sentimentTotal > 0 && (!isDiscussion || result.stats.praiseCount + result.stats.complaintCount >= 3)"
+          class="cip-ratio"
+          aria-hidden="true"
+        >
           <span class="is-praise" :style="{ width: barPct(result.stats.praiseCount, sentimentTotal) }" />
           <span class="is-complaint" :style="{ width: barPct(result.stats.complaintCount, sentimentTotal) }" />
           <span class="is-question" :style="{ width: barPct(result.stats.questionCount, sentimentTotal) }" />
@@ -282,7 +310,8 @@ async function copyHookTitle(title: string, index: number) {
           :class="{ 'is-active': activeSection === 'debates' }"
           @click="activeSection = 'debates'"
         >
-          交锋与声量 <span v-if="result.threadDebates?.length" class="cip-tab__n">{{ result.threadDebates.length }}</span>
+          {{ isDiscussion ? '热议楼层' : '楼层交锋' }}
+          <span v-if="result.threadDebates?.length" class="cip-tab__n">{{ result.threadDebates.length }}</span>
         </button>
         <button
           type="button"
@@ -291,7 +320,7 @@ async function copyHookTitle(title: string, index: number) {
           :class="{ 'is-active': activeSection === 'quotes' }"
           @click="activeSection = 'quotes'"
         >
-          热评与原话 <span class="cip-tab__n">{{ totalSignalQuotes }}</span>
+          高赞原话 <span class="cip-tab__n">{{ totalSignalQuotes }}</span>
         </button>
         <button
           type="button"
@@ -300,7 +329,7 @@ async function copyHookTitle(title: string, index: number) {
           :class="{ 'is-active': activeSection === 'topics' }"
           @click="activeSection = 'topics'"
         >
-          {{ isDiscussion ? '选题与提问' : '宣推与 FAQ' }}
+          {{ isDiscussion ? '提问与选题' : '选题与 FAQ' }}
           <span class="cip-tab__n">{{ result.topicIdeas.length + result.faqItems.length }}</span>
         </button>
         <button
@@ -311,7 +340,8 @@ async function copyHookTitle(title: string, index: number) {
           :class="{ 'is-active': activeSection === 'dims' }"
           @click="activeSection = 'dims'"
         >
-          维度拆解 <span class="cip-tab__n">{{ result.dimensions.length }}</span>
+          {{ isDiscussion ? '话题分布' : '维度拆解' }}
+          <span class="cip-tab__n">{{ result.dimensions.length }}</span>
         </button>
       </nav>
 
@@ -330,14 +360,32 @@ async function copyHookTitle(title: string, index: number) {
           <button v-if="result.topReplyHot?.length" type="button" class="cip-subtab is-hot" :class="{ 'is-active': quoteTab === 'replyHot' }" @click="quoteTab = 'replyHot'">
             楼中楼热评 ({{ result.topReplyHot.length }})
           </button>
-          <button type="button" class="cip-subtab is-complaint" :class="{ 'is-active': quoteTab === 'complaint' }" @click="quoteTab = 'complaint'">
-            {{ isDiscussion ? '质疑吐槽' : '负面吐槽' }} ({{ result.topComplaints.length }})
+          <button
+            v-if="!isDiscussion || result.topComplaints.length > 0"
+            type="button"
+            class="cip-subtab is-complaint"
+            :class="{ 'is-active': quoteTab === 'complaint' }"
+            @click="quoteTab = 'complaint'"
+          >
+            {{ isDiscussion ? '质疑反驳' : '负面吐槽' }} ({{ result.topComplaints.length }})
           </button>
-          <button type="button" class="cip-subtab is-praise" :class="{ 'is-active': quoteTab === 'praise' }" @click="quoteTab = 'praise'">
-            {{ isDiscussion ? '正向认同' : '正向夸赞' }} ({{ result.topPraises.length }})
+          <button
+            v-if="!isDiscussion || result.topPraises.length > 0"
+            type="button"
+            class="cip-subtab is-praise"
+            :class="{ 'is-active': quoteTab === 'praise' }"
+            @click="quoteTab = 'praise'"
+          >
+            {{ isDiscussion ? '支持认同' : '正向夸赞' }} ({{ result.topPraises.length }})
           </button>
-          <button type="button" class="cip-subtab is-question" :class="{ 'is-active': quoteTab === 'question' }" @click="quoteTab = 'question'">
-            高频疑问 ({{ result.topQuestions.length }})
+          <button
+            v-if="!isDiscussion || result.topQuestions.length > 0"
+            type="button"
+            class="cip-subtab is-question"
+            :class="{ 'is-active': quoteTab === 'question' }"
+            @click="quoteTab = 'question'"
+          >
+            高频提问 ({{ result.topQuestions.length }})
           </button>
         </div>
 
