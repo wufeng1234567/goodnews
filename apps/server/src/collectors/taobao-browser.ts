@@ -1,6 +1,11 @@
 import { existsSync } from 'node:fs'
 import type { CommentSortMode, ReviewFilter } from '@goodnews/contracts'
 import type { Browser, BrowserContext, Page, Response, chromium as PlaywrightChromium } from 'playwright-core'
+import {
+  buildPlaywrightFallbackOptions,
+  findBrowserExecutable,
+  launchNativeBrowserCdp
+} from '../infra/net/native-browser.js'
 import { asArray, asRecord, collectorError } from './base.js'
 import {
   acquireBrowserProfileLock,
@@ -10,8 +15,6 @@ import {
   type BrowserStageEvent
 } from './browser-human-gate.js'
 
-const DEFAULT_UA =
-  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
 const RATE_URL_MARKERS = ['mtop.taobao.rate.detaillist.get', 'list_detail_rate.htm']
 const RISK_URL_RE = /punish|x5sec|baxia|verify\.taobao|sec\.taobao/i
 const ASSET_URL_RE = /\.(?:js|css|png|jpg|jpeg|webp|gif|svg|woff2?)(?:$|\?)/i
@@ -132,27 +135,46 @@ async function applyStealth(context: BrowserContext): Promise<void> {
 async function openTaobaoContext(
   chromium: typeof PlaywrightChromium,
   options: TaobaoBrowserCaptureOptions
-): Promise<{ context: BrowserContext; browser: Browser | null }> {
+): Promise<{ context: BrowserContext; browser: Browser | null; close: () => Promise<void> }> {
   const channels = ['chrome', 'msedge'] as const
-  const launchOpts = {
-    headless: options.interactive ? false : process.env.TB_HEADLESS !== '0',
-    viewport: { width: 1280, height: 900 },
-    userAgent: DEFAULT_UA,
-    args: ['--disable-blink-features=AutomationControlled']
-  }
-
+  const headless = options.interactive ? false : process.env.TB_HEADLESS !== '0'
   const persistentDir = options.interactive
     ? prepareInteractiveProfileDir(options.profileDir)
     : options.profileDir && existsSync(options.profileDir)
       ? options.profileDir
       : undefined
 
+  if (
+    options.interactive &&
+    persistentDir &&
+    process.env.NODE_ENV !== 'test' &&
+    typeof chromium.connectOverCDP === 'function' &&
+    findBrowserExecutable()
+  ) {
+    try {
+      const session = await launchNativeBrowserCdp(chromium, {
+        profileDir: persistentDir,
+        windowSize: '1280,900',
+        headless: false,
+        useProxy: false
+      })
+      await applyStealth(session.context)
+      return { context: session.context, browser: session.browser, close: session.close }
+    } catch { /* 回退到 Playwright 内核通道 */ }
+  }
+
+  const launchOpts = buildPlaywrightFallbackOptions({
+    headless,
+    windowSize: { width: 1280, height: 900 },
+    profileMode: Boolean(persistentDir)
+  })
+
   if (persistentDir) {
     for (const channel of channels) {
       try {
         const context = await chromium.launchPersistentContext(persistentDir, { ...launchOpts, channel })
         await applyStealth(context)
-        return { context, browser: null }
+        return { context, browser: null, close: async () => { await context.close().catch(() => undefined) } }
       } catch { /* next channel */ }
     }
     if (options.interactive && !options.cookie) {
@@ -170,12 +192,19 @@ async function openTaobaoContext(
   for (const channel of channels) {
     try {
       const browser = await chromium.launch({ ...launchOpts, channel })
-      const context = await browser.newContext({ userAgent: DEFAULT_UA })
+      const context = await browser.newContext(headless ? { viewport: { width: 1280, height: 900 } } : { viewport: null })
       if (options.cookie) {
         await context.addCookies(toTaobaoPlaywrightCookies(options.cookie))
       }
       await applyStealth(context)
-      return { context, browser }
+      return {
+        context,
+        browser,
+        close: async () => {
+          await context.close().catch(() => undefined)
+          await browser.close().catch(() => undefined)
+        }
+      }
     } catch { /* next channel */ }
   }
 
@@ -253,6 +282,7 @@ export async function captureTaobaoReviewsInBrowser(
 
   let context: BrowserContext | null = null
   let browser: Browser | null = null
+  let closeSession: (() => Promise<void>) | null = null
   let gateWaiting = false
   let authHintFromApi = false
   let didAutoAuthRedirect = false
@@ -294,6 +324,11 @@ export async function captureTaobaoReviewsInBrowser(
   }
 
   const closeAll = async () => {
+    if (closeSession) {
+      await closeSession().catch(() => undefined)
+      closeSession = null
+      return
+    }
     await context?.close().catch(() => undefined)
     if (browser) await browser.close().catch(() => undefined)
   }
@@ -304,6 +339,7 @@ export async function captureTaobaoReviewsInBrowser(
     const opened = await openTaobaoContext(chromium, options)
     context = opened.context
     browser = opened.browser
+    closeSession = opened.close
     context.on('page', (newPage) => { newPage.on('response', onResponse) })
     options.signal.addEventListener('abort', onAbort, { once: true })
 

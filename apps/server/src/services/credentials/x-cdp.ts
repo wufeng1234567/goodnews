@@ -1,9 +1,18 @@
 import { spawn, type ChildProcess } from 'node:child_process'
-import { existsSync, mkdirSync } from 'node:fs'
-import { createServer } from 'node:net'
+import { mkdirSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { chromium, type Browser, type BrowserContext } from 'playwright-core'
-import { getPlaywrightProxy } from '../../infra/net/proxy.js'
+import {
+  allocateFreePort,
+  buildNativeChromeArgs,
+  findBrowserExecutable,
+  gracefulCloseCdpBrowser,
+  isCdpAlive,
+  killChildSafely,
+  waitForCdpReady
+} from '../../infra/net/native-browser.js'
+
+export { allocateFreePort }
 
 export const DEFAULT_X_CDP_PORT = 18630
 export const DEFAULT_X_CAPTURE_CDP_PORT = 18631
@@ -41,19 +50,6 @@ export type PlaywrightXCookie = {
   sameSite: 'None'
 }
 
-function delay(ms: number): Promise<void> {
-  return new Promise((resolveDelay) => setTimeout(resolveDelay, ms))
-}
-
-function resolveXCdpPort(overridePort?: number, defaultPort = DEFAULT_X_CDP_PORT): number {
-  if (overridePort && overridePort > 0) return overridePort
-  if (defaultPort === DEFAULT_X_CDP_PORT) {
-    const fromEnv = Number(process.env.X_CDP_PORT)
-    if (Number.isFinite(fromEnv) && fromEnv > 0) return fromEnv
-  }
-  return defaultPort
-}
-
 function sanitizeAccountSegment(accountId: string): string {
   return accountId.replace(/[^a-zA-Z0-9_-]/g, '_') || 'default'
 }
@@ -65,28 +61,13 @@ export function xProfileLockKey(accountId?: string): string {
   return `x:${sanitizeAccountSegment(normalized)}`
 }
 
-/** 分配本机临时空闲回环端口，供多账号并发无头抓取与辅助登录互不冲突。 */
-export function allocateFreePort(): Promise<number> {
-  return new Promise((resolvePort, rejectPort) => {
-    const srv = createServer()
-    srv.unref()
-    srv.on('error', rejectPort)
-    srv.listen(0, '127.0.0.1', () => {
-      const address = srv.address()
-      const port = typeof address === 'object' && address ? address.port : 0
-      srv.close((err) => {
-        if (err) {
-          rejectPort(err)
-          return
-        }
-        if (port <= 0) {
-          rejectPort(new Error('无法分配可用回环端口'))
-          return
-        }
-        resolvePort(port)
-      })
-    })
-  })
+function resolveXCdpPort(overridePort?: number, defaultPort = DEFAULT_X_CDP_PORT): number {
+  if (overridePort && overridePort > 0) return overridePort
+  if (defaultPort === DEFAULT_X_CDP_PORT) {
+    const fromEnv = Number(process.env.X_CDP_PORT)
+    if (Number.isFinite(fromEnv) && fromEnv > 0) return fromEnv
+  }
+  return defaultPort
 }
 
 /** 解析并确保 X 独立 Chrome Profile 绝对路径存在；不同账号隔离目录，默认账号兼容旧路径。 */
@@ -123,88 +104,6 @@ export function parseXCookieHeader(cookieHeader: string): PlaywrightXCookie[] {
   return [...deduped.values()]
 }
 
-function findBrowserExecutable(): string | null {
-  const fromEnv = process.env.X_CHROME_PATH?.trim()
-  if (fromEnv && existsSync(fromEnv)) return fromEnv
-
-  if (process.platform === 'win32') {
-    const localAppData = process.env.LOCALAPPDATA ?? ''
-    const candidates = [
-      'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
-      'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
-      localAppData ? resolve(localAppData, 'Google', 'Chrome', 'Application', 'chrome.exe') : '',
-      'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
-      'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe'
-    ].filter(Boolean)
-
-    for (const candidate of candidates) {
-      if (existsSync(candidate)) return candidate
-    }
-    return null
-  }
-
-  const unixCandidates = [
-    '/usr/bin/google-chrome',
-    '/usr/bin/chromium',
-    '/usr/bin/chromium-browser',
-    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-    '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge'
-  ]
-  for (const candidate of unixCandidates) {
-    if (existsSync(candidate)) return candidate
-  }
-  return null
-}
-
-function buildChromeArgs(profileDir: string, port: number, extraArgs: string[] = []): string[] {
-  const args = [
-    ...extraArgs,
-    `--remote-debugging-port=${port}`,
-    `--user-data-dir=${profileDir}`,
-    '--profile-directory=Default',
-    '--disable-features=ProfilePickerOnStartup',
-    '--no-first-run',
-    '--no-default-browser-check'
-  ]
-  const proxy = getPlaywrightProxy({ includeBypass: true })
-  if (proxy) {
-    args.push(`--proxy-server=${proxy.server}`)
-    if (proxy.bypass) {
-      args.push(`--proxy-bypass-list=${proxy.bypass}`)
-    }
-  }
-  return args
-}
-
-async function isXCdpAlive(cdpUrl: string): Promise<boolean> {
-  try {
-    const res = await fetch(`${cdpUrl}/json/version`, {
-      signal: AbortSignal.timeout(1500)
-    })
-    return res.ok
-  } catch {
-    return false
-  }
-}
-
-async function waitForCdpReady(cdpUrl: string, timeoutMs: number): Promise<boolean> {
-  const deadline = Date.now() + timeoutMs
-  while (Date.now() < deadline) {
-    await delay(350)
-    if (await isXCdpAlive(cdpUrl)) return true
-  }
-  return false
-}
-
-function killChildSafely(child: ChildProcess | null): void {
-  if (!child || child.killed) return
-  try {
-    child.kill()
-  } catch {
-    // 忽略已退出的子进程
-  }
-}
-
 /** 连接已运行的 X 交互登录 Chrome CDP；若未运行则以独立绝对路径拉起有头登录窗。 */
 export async function connectOrLaunchXCdp(
   dataDir: string,
@@ -221,15 +120,21 @@ export async function connectOrLaunchXCdp(
 
   let owned = false
   let launchedChild: ChildProcess | null = null
+  let childExitPromise: Promise<void> | undefined
 
-  if (!((isDefault || Boolean(options?.port)) && (await isXCdpAlive(cdpUrl)))) {
+  if (!((isDefault || Boolean(options?.port)) && (await isCdpAlive(cdpUrl)))) {
     const executablePath = findBrowserExecutable()
     if (!executablePath) {
       throw new Error('未找到可用的 Chrome 或 Edge 浏览器，无法启动 X 会话窗口')
     }
 
     const profileDir = resolveXProfileDir(dataDir, accountId)
-    const args = buildChromeArgs(profileDir, port, ['--window-size=1280,860'])
+    const args = buildNativeChromeArgs({
+      profileDir,
+      port,
+      windowSize: '1280,860',
+      useProxy: true
+    })
 
     launchedChild = spawn(executablePath, args, {
       detached: true,
@@ -239,7 +144,17 @@ export async function connectOrLaunchXCdp(
     launchedChild.unref()
     owned = true
 
-    const ready = await waitForCdpReady(cdpUrl, options?.timeoutMs ?? 20_000)
+    let childExited = false
+    childExitPromise = new Promise<void>((resolveExit) => {
+      const markExited = () => {
+        childExited = true
+        resolveExit()
+      }
+      launchedChild?.once('exit', markExited)
+      launchedChild?.once('error', markExited)
+    })
+
+    const ready = await waitForCdpReady(cdpUrl, options?.timeoutMs ?? 20_000, () => childExited)
     if (!ready) {
       killChildSafely(launchedChild)
       throw new Error(
@@ -251,8 +166,13 @@ export async function connectOrLaunchXCdp(
   const browser = await chromium.connectOverCDP(cdpUrl)
   const context = browser.contexts()[0] ?? (await browser.newContext())
   const closeWindow = async () => {
+    if (owned) {
+      await gracefulCloseCdpBrowser(browser, launchedChild, {
+        ...(childExitPromise ? { childExitPromise } : {})
+      })
+      return
+    }
     await disconnectXCdp(browser)
-    if (owned) killChildSafely(launchedChild)
   }
 
   return { browser, context, owned, cdpUrl, closeWindow }
@@ -271,20 +191,32 @@ export async function launchSilentXCaptureSession(
   const port = options?.port && options.port > 0 ? options.port : await allocateFreePort()
   const cdpUrl = `http://127.0.0.1:${port}`
   const profileDir = resolveXProfileDir(dataDir, options?.accountId)
-  const args = buildChromeArgs(profileDir, port, [
-    '--headless=new',
-    '--window-size=1440,900',
-    '--disable-blink-features=AutomationControlled'
-  ])
+  const args = buildNativeChromeArgs({
+    profileDir,
+    port,
+    headless: true,
+    windowSize: '1440,900',
+    useProxy: true,
+    extraArgs: ['--disable-blink-features=AutomationControlled']
+  })
 
   const child = spawn(executablePath, args, {
     detached: false,
     stdio: 'ignore',
     windowsHide: true
   })
+  let childExited = false
+  const childExitPromise = new Promise<void>((resolveExit) => {
+    const markExited = () => {
+      childExited = true
+      resolveExit()
+    }
+    child.once('exit', markExited)
+    child.once('error', markExited)
+  })
 
   try {
-    const ready = await waitForCdpReady(cdpUrl, options?.timeoutMs ?? 20_000)
+    const ready = await waitForCdpReady(cdpUrl, options?.timeoutMs ?? 20_000, () => childExited)
     if (!ready) {
       throw new Error(`后台无头 Chrome CDP (${port}) 启动超时`)
     }
@@ -295,8 +227,7 @@ export async function launchSilentXCaptureSession(
       context,
       cdpUrl,
       close: async () => {
-        await disconnectXCdp(browser)
-        killChildSafely(child)
+        await gracefulCloseCdpBrowser(browser, child, { childExitPromise })
       }
     }
   } catch (error) {

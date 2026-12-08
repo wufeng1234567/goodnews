@@ -1,12 +1,11 @@
 import { existsSync } from 'node:fs'
 import type { CommentSortMode } from '@goodnews/contracts'
 import type { Browser, BrowserContext, Page, Response } from 'playwright-core'
+import { buildPlaywrightFallbackOptions } from '../infra/net/native-browser.js'
 import { asArray, asRecord, asString, collectorError } from './base.js'
 import { findAwemeMeta, parseDouyinComment, type DouyinShareMeta } from './douyin.js'
 import type { CollectedComment } from './types.js'
 
-const DEFAULT_UA =
-  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
 const COMMENT_LIST_PATH = '/aweme/v1/web/comment/list/'
 const COMMENT_REPLY_PATH = '/aweme/v1/web/comment/list/reply/'
 const AWEME_DETAIL_PATH = '/aweme/v1/web/aweme/detail/'
@@ -68,18 +67,20 @@ async function openDouyinBrowserContext(
 ): Promise<{ context: BrowserContext; browser: Browser | null }> {
   const { chromium } = await import('playwright-core')
   const channels = ['chrome', 'msedge'] as const
-  const launchOpts = {
-    headless: process.env.DOUYIN_HEADLESS !== '0',
-    viewport: { width: 1280, height: 900 },
-    userAgent: DEFAULT_UA,
-    args: ['--disable-blink-features=AutomationControlled']
-  }
+  const headless = process.env.DOUYIN_HEADLESS !== '0'
+  const persistentDir =
+    options.profileDir && options.cookie && existsSync(options.profileDir) ? options.profileDir : undefined
+  const launchOpts = buildPlaywrightFallbackOptions({
+    headless,
+    windowSize: { width: 1280, height: 900 },
+    profileMode: Boolean(persistentDir)
+  })
 
   // 仅在显式提供凭证/登录态时复用持久化 profile，避免访客态意外携带本地用户 Cookie
-  if (options.profileDir && options.cookie && existsSync(options.profileDir)) {
+  if (persistentDir) {
     for (const channel of channels) {
       try {
-        const context = await chromium.launchPersistentContext(options.profileDir, { ...launchOpts, channel })
+        const context = await chromium.launchPersistentContext(persistentDir, { ...launchOpts, channel })
         await applyStealth(context)
         return { context, browser: null }
       } catch { /* 尝试下一个内核 */ }
@@ -89,7 +90,7 @@ async function openDouyinBrowserContext(
   for (const channel of channels) {
     try {
       const browser = await chromium.launch({ ...launchOpts, channel })
-      const context = await browser.newContext({ userAgent: DEFAULT_UA })
+      const context = await browser.newContext(headless ? { viewport: { width: 1280, height: 900 } } : { viewport: null })
       if (options.cookie) {
         const cookies = toDouyinPlaywrightCookies(options.cookie)
         if (cookies.length > 0) await context.addCookies(cookies)

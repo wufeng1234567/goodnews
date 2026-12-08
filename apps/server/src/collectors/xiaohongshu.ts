@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs'
 import type { CommentFetchStats, CommentSortMode, XhsCollectMode } from '@goodnews/contracts'
 import type { Browser, BrowserContext, Page, Response, chromium as PlaywrightChromium } from 'playwright-core'
+import { buildPlaywrightFallbackOptions, findBrowserExecutable, launchNativeBrowserCdp } from '../infra/net/native-browser.js'
 import type { CollectedComment, CollectedContent } from './types.js'
 import { asArray, asRecord, asString, collectorError } from './base.js'
 import {
@@ -40,9 +41,6 @@ const SUB_COMMENT_ENDPOINTS = [
 ]
 const LOGIN_MARKERS = ['/login', 'website-login', 'passport', 'captcha', 'verify']
 
-const DEFAULT_UA =
-  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
-
 const GUARDED_MAX_COMMENTS = 60
 const GUARDED_MAX_SCROLL_LOOPS = 6
 const GUARDED_MAX_REPLY_CLICKS = 6
@@ -79,21 +77,10 @@ export function parseXiaohongshuContent(payloads: unknown[], sourceUrl: string):
   const user = asRecord(note.user)
   const desc = asString(note.desc)
   const firstLine = desc.split(/\r?\n/).map((line) => line.trim()).find(Boolean) ?? ''
-  const title =
-    asString(note.display_title) ||
-    asString(note.displayTitle) ||
-    asString(note.title) ||
-    firstLine ||
-    `小红书笔记 ${noteId}`
-  const authorUid =
-    asString(user.user_id).trim() ||
-    asString(user.userId).trim() ||
-    asString(user.userid).trim() ||
-    null
+  const title = asString(note.display_title) || asString(note.displayTitle) || asString(note.title) || firstLine || `小红书笔记 ${noteId}`
+  const authorUid = asString(user.user_id).trim() || asString(user.userId).trim() || asString(user.userid).trim() || null
 
-  const tags = asArray(note.tagList ?? note.tag_list)
-    .map((t) => asString(asRecord(t).name).trim())
-    .filter(Boolean)
+  const tags = asArray(note.tagList ?? note.tag_list).map((t) => asString(asRecord(t).name).trim()).filter(Boolean)
   const images = asArray(note.imageList ?? note.image_list)
     .map((img) => {
       const rec = asRecord(img)
@@ -189,11 +176,7 @@ export function parseXiaohongshuComments(
           repliesIncomplete = true
         }
         for (const subEntry of asArray(record.sub_comments ?? record.subComments)) {
-          const reply = parseCommentRecord(
-            asRecord(subEntry),
-            1,
-            primary.platformCommentId
-          )
+          const reply = parseCommentRecord(asRecord(subEntry), 1, primary.platformCommentId)
           if (!reply || seen.has(reply.platformCommentId)) continue
           if (total >= maxComments) {
             truncated = true
@@ -398,30 +381,31 @@ async function inspectXhsPageGate(page: Page, interactive?: boolean): Promise<Br
 async function openContext(
   chromium: typeof PlaywrightChromium,
   options: XiaohongshuFetchOptions
-): Promise<{ context: BrowserContext; browser: Browser | null }> {
+): Promise<{ context: BrowserContext; browser: Browser | null; close: () => Promise<void> }> {
   const channels = ['chrome', 'msedge'] as const
-  const launchOptions = {
-    headless: options.interactive ? false : process.env.XHS_HEADLESS !== '0',
-    viewport: { width: 1280, height: 900 },
-    userAgent: DEFAULT_UA,
-    args: ['--disable-blink-features=AutomationControlled']
-  }
-
+  const headless = options.interactive ? false : process.env.XHS_HEADLESS !== '0'
   const persistentDir = options.interactive
     ? prepareInteractiveProfileDir(options.profileDir)
     : options.profileDir && existsSync(options.profileDir)
       ? options.profileDir
       : undefined
 
+  if (options.interactive && persistentDir && process.env.NODE_ENV !== 'test' && typeof chromium.connectOverCDP === 'function' && findBrowserExecutable()) {
+    try {
+      const session = await launchNativeBrowserCdp(chromium, { profileDir: persistentDir, windowSize: '1280,900', headless: false, useProxy: false })
+      await applyAntiDetectStealth(session.context)
+      return { context: session.context, browser: session.browser, close: session.close }
+    } catch { /* 回退到 Playwright 内核通道 */ }
+  }
+
+  const launchOptions = buildPlaywrightFallbackOptions({ headless, windowSize: { width: 1280, height: 900 }, profileMode: Boolean(persistentDir) })
   if (persistentDir) {
     for (const channel of channels) {
       try {
         const context = await chromium.launchPersistentContext(persistentDir, { ...launchOptions, channel })
         await applyAntiDetectStealth(context)
-        return { context, browser: null }
-      } catch {
-        // 尝试下一个内核
-      }
+        return { context, browser: null, close: async () => { await context.close().catch(() => undefined) } }
+      } catch { /* 尝试下一个内核 */ }
     }
     if (options.interactive && !options.cookie) {
       throw collectorError('CAPABILITY_UNAVAILABLE', '未能启动 Chrome/Edge 持久化窗口，请关闭占用目录的其他采集窗口后重试')
@@ -435,15 +419,12 @@ async function openContext(
   for (const channel of channels) {
     try {
       const browser = await chromium.launch({ ...launchOptions, channel })
-      const context = await browser.newContext({ userAgent: DEFAULT_UA })
+      const context = await browser.newContext(headless ? { viewport: { width: 1280, height: 900 } } : { viewport: null })
       if (options.cookie) await context.addCookies(toXhsPlaywrightCookies(options.cookie))
       await applyAntiDetectStealth(context)
-      return { context, browser }
-    } catch {
-      // 尝试下一个内核
-    }
+      return { context, browser, close: async () => { await context.close().catch(() => undefined); await browser.close().catch(() => undefined) } }
+    } catch { /* 尝试下一个内核 */ }
   }
-
   throw collectorError('CAPABILITY_UNAVAILABLE', '未找到可用的 Chrome 或 Edge，无法启动小红书采集浏览器')
 }
 
@@ -500,7 +481,7 @@ export async function fetchXiaohongshuNote(options: XiaohongshuFetchOptions): Pr
     ? await acquireBrowserProfileLock(options.profileDir ?? 'xhs-interactive', options.signal)
     : null
   let context: BrowserContext | null = null
-  let browser: Browser | null = null
+  let closeSession: (() => Promise<void>) | null = null
   let gateWaiting = false
   const feedPayloads: unknown[] = []
   const commentPayloads: unknown[] = []
@@ -541,8 +522,12 @@ export async function fetchXiaohongshuNote(options: XiaohongshuFetchOptions): Pr
   }
 
   const closeAll = async () => {
+    if (closeSession) {
+      await closeSession().catch(() => undefined)
+      closeSession = null
+      return
+    }
     await context?.close().catch(() => undefined)
-    if (browser) await browser.close().catch(() => undefined)
   }
   const closeOnAbort = () => { void closeAll() }
 
@@ -550,7 +535,7 @@ export async function fetchXiaohongshuNote(options: XiaohongshuFetchOptions): Pr
     const { chromium } = await import('playwright-core')
     const opened = await openContext(chromium, options)
     context = opened.context
-    browser = opened.browser
+    closeSession = opened.close
     options.signal.addEventListener('abort', closeOnAbort, { once: true })
 
     const page: Page = context.pages()[0] ?? (await context.newPage())

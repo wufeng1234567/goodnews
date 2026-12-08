@@ -2,6 +2,12 @@ import { randomUUID } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import { resolve } from 'node:path'
 import type { BrowserContext, Page, chromium as PlaywrightChromium } from 'playwright-core'
+import {
+  buildPlaywrightFallbackOptions,
+  findBrowserExecutable,
+  launchNativeBrowserCdp,
+  type NativeBrowserCdpSession
+} from '../../infra/net/native-browser.js'
 import type { PlatformCredentialService, PlatformName } from './platform-credentials.js'
 import type { PlatformAccountService } from './platform-accounts.js'
 import {
@@ -58,8 +64,8 @@ const LOGIN_URLS: Record<PlatformName, string> = {
   bilibili: 'https://passport.bilibili.com/login',
   douyin: 'https://www.douyin.com/',
   xiaohongshu: 'https://www.xiaohongshu.com/login',
-  taobao: 'https://login.taobao.com/member/login.jhtml?style=mini&newMini2=true',
-  jd: 'https://passport.jd.com/new/login.aspx',
+  taobao: 'https://login.taobao.com/member/login.jhtml?redirectURL=https%3A%2F%2Fwww.taobao.com%2F',
+  jd: 'https://passport.jd.com/new/login.aspx?ReturnUrl=https%3A%2F%2Fwww.jd.com%2F',
   x: 'https://x.com/i/flow/login'
 }
 
@@ -102,8 +108,31 @@ function cookieHeader(cookies: Array<{ name: string; value: string }>): string {
   return cookies.map((cookie) => `${cookie.name}=${cookie.value}`).join('; ')
 }
 
+function mergeIdentitySnapshots(
+  fromCookie: PlatformIdentitySnapshot,
+  fromCheck?: PlatformIdentitySnapshot,
+  fromVerify?: PlatformIdentitySnapshot
+): PlatformIdentitySnapshot {
+  const nickname = fromVerify?.nickname || fromCheck?.nickname || fromCookie.nickname
+  const handle = fromVerify?.handle || fromCheck?.handle || fromCookie.handle
+  const accountUid = fromVerify?.accountUid || fromCheck?.accountUid || fromCookie.accountUid
+  const avatarUrl = fromVerify?.avatarUrl || fromCheck?.avatarUrl
+  return {
+    ...(nickname ? { nickname } : {}),
+    ...(handle ? { handle } : {}),
+    ...(accountUid ? { accountUid } : {}),
+    ...(avatarUrl ? { avatarUrl } : {}),
+    loginMeta: {
+      ...(fromCookie.loginMeta ?? {}),
+      ...(fromCheck?.loginMeta ?? {}),
+      ...(fromVerify?.loginMeta ?? {})
+    }
+  }
+}
+
 export class PlatformLoginService {
   private readonly tasks = new Map<string, LoginTask>()
+  private readonly cdpSessions = new WeakMap<BrowserContext, NativeBrowserCdpSession>()
 
   constructor(
     private readonly credentials: PlatformCredentialService,
@@ -157,7 +186,7 @@ export class PlatformLoginService {
           ? '请在弹出的浏览器中登录；只有确认账号登录成功才会保存，游客会话不会保存'
           : platform === 'x'
             ? '正在连接 Chrome 并尝试登录 X，如遇人机校验将提示人工接管…'
-            : '请在弹出的浏览器中完成登录，成功后自动保存登录态',
+            : '请在弹出的浏览器中完成登录（推荐手机 APP 扫码），成功后自动保存',
       createdAt: Date.now(),
       abortController: new AbortController()
     }
@@ -221,8 +250,19 @@ export class PlatformLoginService {
     task.abortController?.abort()
     task.wakeWaiter?.()
     task.onPollCompleted?.()
-    void task.context?.close().catch(() => undefined)
+    void this.closeContext(task.context)
     return true
+  }
+
+  private async closeContext(context: BrowserContext | undefined): Promise<void> {
+    if (!context) return
+    const cdp = this.cdpSessions.get(context)
+    if (cdp) {
+      this.cdpSessions.delete(context)
+      await cdp.close().catch(() => undefined)
+      return
+    }
+    await context.close().catch(() => undefined)
   }
 
   private prune(): void {
@@ -321,14 +361,33 @@ export class PlatformLoginService {
 
       const page = context.pages()[0] ?? (await context.newPage())
       task.page = page
-      await page
-        .goto(LOGIN_URLS[task.platform], { waitUntil: 'domcontentloaded', timeout: 30_000 })
-        .catch(() => undefined)
+      if (task.platform === 'jd') {
+        const existingJd = await context.cookies(COOKIE_URLS.jd).catch(() => [])
+        const hasWarmSession = existingJd.some((c) => c.name === '__jda' || c.name === 'pt_key' || c.name === 'thor')
+        if (!hasWarmSession) {
+          await page.goto('https://www.jd.com/', { waitUntil: 'domcontentloaded', timeout: 10_000 }).catch(() => undefined)
+          await delay(600)
+          if (task.status === 'cancelled' || page.isClosed() || this.cdpSessions.get(context)?.isClosed()) {
+            if (task.status !== 'cancelled') {
+              task.status = 'cancelled'
+              task.message = '已关闭登录窗口，登录已取消'
+            }
+            return
+          }
+        }
+        await page
+          .goto(LOGIN_URLS.jd, { waitUntil: 'domcontentloaded', timeout: 30_000, referer: 'https://www.jd.com/' })
+          .catch(() => undefined)
+      } else {
+        await page
+          .goto(LOGIN_URLS[task.platform], { waitUntil: 'domcontentloaded', timeout: 30_000 })
+          .catch(() => undefined)
+      }
 
       const started = Date.now()
       while (Date.now() - started < LOGIN_TIMEOUT_MS) {
         if (task.status === 'cancelled') return
-        if (page.isClosed()) {
+        if (page.isClosed() || this.cdpSessions.get(context)?.isClosed()) {
           task.status = 'cancelled'
           task.message = '已关闭登录窗口，登录已取消'
           return
@@ -346,25 +405,7 @@ export class PlatformLoginService {
               }).catch(() => null)
               fromVerify = verified?.identity
             }
-            identity = {
-              ...(fromCookie.nickname || result.identity?.nickname || fromVerify?.nickname
-                ? { nickname: fromVerify?.nickname || result.identity?.nickname || fromCookie.nickname }
-                : {}),
-              ...(fromCookie.handle || result.identity?.handle || fromVerify?.handle
-                ? { handle: fromVerify?.handle || result.identity?.handle || fromCookie.handle }
-                : {}),
-              ...(fromCookie.accountUid || result.identity?.accountUid || fromVerify?.accountUid
-                ? { accountUid: fromVerify?.accountUid || result.identity?.accountUid || fromCookie.accountUid }
-                : {}),
-              ...(result.identity?.avatarUrl || fromVerify?.avatarUrl
-                ? { avatarUrl: fromVerify?.avatarUrl || result.identity?.avatarUrl }
-                : {}),
-              loginMeta: {
-                ...(fromCookie.loginMeta ?? {}),
-                ...(result.identity?.loginMeta ?? {}),
-                ...(fromVerify?.loginMeta ?? {})
-              }
-            }
+            identity = mergeIdentitySnapshots(fromCookie, result.identity, fromVerify)
           }
           if (
             isSocialAccountPlatform(task.platform) &&
@@ -405,7 +446,7 @@ export class PlatformLoginService {
       task.status = 'failed'
       task.message = error instanceof Error ? error.message : '登录窗口启动失败'
     } finally {
-      await task.context?.close().catch(() => undefined)
+      await this.closeContext(task.context)
       task.context = undefined
       task.page = undefined
     }
@@ -420,22 +461,36 @@ export class PlatformLoginService {
       ? resolvePlatformProfileDir(this.dataDir, platform, accountId)
       : resolve(this.dataDir, 'browser-profiles', platform)
     mkdirSync(userDataDir, { recursive: true })
-    const channels = ['chrome', 'msedge'] as const
     let lastError: unknown = null
 
+    if (
+      process.env.NODE_ENV !== 'test' &&
+      typeof chromium.connectOverCDP === 'function' &&
+      findBrowserExecutable()
+    ) {
+      try {
+        const session = await launchNativeBrowserCdp(chromium, {
+          profileDir: userDataDir,
+          windowSize: '1280,860',
+          headless: false,
+          useProxy: false
+        })
+        this.cdpSessions.set(session.context, session)
+        return session.context
+      } catch (error) {
+        lastError = error
+      }
+    }
+
+    const channels = ['chrome', 'msedge'] as const
+    const fallbackOpts = buildPlaywrightFallbackOptions({
+      headless: false,
+      windowSize: { width: 1280, height: 860 },
+      profileMode: true
+    })
     for (const channel of channels) {
       try {
-        return await chromium.launchPersistentContext(userDataDir, {
-          headless: false,
-          channel,
-          viewport: { width: 1280, height: 860 },
-          args: [
-            '--profile-directory=Default',
-            '--disable-features=ProfilePickerOnStartup',
-            '--no-first-run',
-            '--no-default-browser-check'
-          ]
-        })
+        return await chromium.launchPersistentContext(userDataDir, { ...fallbackOpts, channel })
       } catch (error) {
         lastError = error
       }
@@ -462,77 +517,60 @@ export class PlatformLoginService {
     }
     const cookies = [...map.entries()].map(([name, value]) => ({ name, value }))
 
+    const hasVal = (keys: string[], minLen = 1) =>
+      keys.some((k) => (map.get(k)?.trim().length ?? 0) >= minLen)
+
     if (task.platform === 'bilibili') {
       const sess = map.get('SESSDATA')
-      const uid = map.get('DedeUserID')
-      if (sess && sess.length > 10 && uid) {
-        return { confirmed: true, cookie: cookieHeader(cookies) }
-      }
+      if (sess && sess.length > 10 && map.get('DedeUserID')) return { confirmed: true, cookie: cookieHeader(cookies) }
       return { confirmed: false }
     }
 
     if (task.platform === 'douyin') {
       const session = map.get('sessionid') ?? map.get('sessionid_ss')
       // 游客只有 ttwid/msToken，没有 sessionid
-      if (session && session.length > 10) {
-        const info = await task.page
-          ?.evaluate(async () => {
-            try {
-              const r = await fetch('/passport/web/account/info/?aid=6383', { credentials: 'include' })
-              return r.ok ? ((await r.json()) as { message?: string; data?: Record<string, unknown> }) : null
-            } catch {
-              return null
-            }
-          })
-          .catch(() => null)
-        const data = info?.message === 'success' ? info.data : undefined
-        const nickname =
-          typeof data?.screen_name === 'string' && data.screen_name
-            ? data.screen_name
-            : typeof data?.name === 'string' && data.name
-              ? data.name
-              : null
-        const uidRaw = data?.user_id_str ?? data?.user_id ?? data?.uid
-        const accountUid = uidRaw !== undefined && uidRaw !== null && String(uidRaw) ? String(uidRaw) : null
-        const secUid = typeof data?.sec_user_id === 'string' && data.sec_user_id ? data.sec_user_id : null
-        const avatar = typeof data?.avatar_url === 'string' && data.avatar_url ? data.avatar_url : null
-        const mobile = typeof data?.mobile === 'string' && data.mobile ? data.mobile : undefined
-        return {
-          confirmed: true,
-          cookie: cookieHeader(cookies),
-          identity: {
-            ...(nickname ? { nickname } : {}),
-            ...(accountUid ? { accountUid } : {}),
-            ...(secUid ? { handle: secUid } : {}),
-            ...(avatar ? { avatarUrl: avatar } : {}),
-            ...(mobile ? { loginMeta: { mobile } } : {})
+      if (!session || session.length <= 10) return { confirmed: false }
+      const info = await task.page
+        ?.evaluate(async () => {
+          try {
+            const r = await fetch('/passport/web/account/info/?aid=6383', { credentials: 'include' })
+            return r.ok ? ((await r.json()) as { message?: string; data?: Record<string, unknown> }) : null
+          } catch {
+            return null
           }
+        })
+        .catch(() => null)
+      const data = info?.message === 'success' ? info.data : undefined
+      const pick = (...vals: unknown[]) => vals.find((v): v is string => typeof v === 'string' && v.length > 0) ?? null
+      const nickname = pick(data?.screen_name, data?.name)
+      const uidRaw = data?.user_id_str ?? data?.user_id ?? data?.uid
+      const accountUid = uidRaw !== undefined && uidRaw !== null && String(uidRaw) ? String(uidRaw) : null
+      const secUid = pick(data?.sec_user_id)
+      const avatar = pick(data?.avatar_url)
+      const mobile = pick(data?.mobile)
+      return {
+        confirmed: true,
+        cookie: cookieHeader(cookies),
+        identity: {
+          ...(nickname ? { nickname } : {}),
+          ...(accountUid ? { accountUid } : {}),
+          ...(secUid ? { handle: secUid } : {}),
+          ...(avatar ? { avatarUrl: avatar } : {}),
+          ...(mobile ? { loginMeta: { mobile } } : {})
         }
       }
-      return { confirmed: false }
     }
 
     if (task.platform === 'taobao') {
-      const hasUser = [map.get('unb'), map.get('lgc'), map.get('_nk_'), map.get('tracknick')].some(
-        (v) => Boolean(v && v.trim().length > 0)
-      )
-      const hasSession = [map.get('cookie2'), map.get('_tb_token_'), map.get('sgcookie')].some(
-        (v) => Boolean(v && v.trim().length >= 6)
-      )
-      if (hasUser && hasSession) {
+      if (hasVal(['unb', 'lgc', '_nk_', 'tracknick']) && hasVal(['cookie2', '_tb_token_', 'sgcookie'], 6)) {
         return { confirmed: true, cookie: cookieHeader(cookies) }
       }
       return { confirmed: false }
     }
 
     if (task.platform === 'jd') {
-      const ptKey = map.get('pt_key')?.trim() ?? ''
-      const ptPin = map.get('pt_pin')?.trim() ?? ''
-      const thor = map.get('thor')?.trim() ?? ''
-      const hasJdUser = [map.get('pin'), map.get('unick'), map.get('pt_pin')].some((v) =>
-        Boolean(v && v.trim().length > 0)
-      )
-      if ((ptKey.length >= 10 && ptPin.length > 0) || (thor.length > 0 && hasJdUser)) {
+      const ptKeyOk = (map.get('pt_key')?.trim().length ?? 0) >= 10 && (map.get('pt_pin')?.trim().length ?? 0) > 0
+      if (ptKeyOk || (hasVal(['thor']) && hasVal(['pin', 'unick', 'pt_pin']))) {
         return { confirmed: true, cookie: cookieHeader(cookies) }
       }
       return { confirmed: false }
@@ -600,55 +638,19 @@ export class PlatformLoginService {
   private async readXhsState(task: LoginTask): Promise<XhsState> {
     const probe = await task.page
       ?.evaluate(() => {
-        type Info = {
-          guest?: unknown
-          userId?: unknown
-          user_id?: unknown
-          redId?: unknown
-          red_id?: unknown
-          nickname?: unknown
-          images?: unknown
-          imageb?: unknown
-          __v_isRef?: unknown
-          _rawValue?: unknown
-          _value?: unknown
-        }
-        const scope = globalThis as unknown as {
-          __INITIAL_STATE__?: { user?: { userInfo?: Info } }
-        }
+        type Info = Record<string, unknown>
+        const scope = globalThis as unknown as { __INITIAL_STATE__?: { user?: { userInfo?: Info } } }
         const info = scope.__INITIAL_STATE__?.user?.userInfo
         // 小红书可能把 userInfo 包成 Vue ref，真实数据在 _rawValue/_value
-        const source = (info?.__v_isRef ? (info._rawValue ?? info._value) : info) as
-          | Info
-          | undefined
-
-        const userId =
-          typeof source?.userId === 'string' && source.userId
-            ? source.userId
-            : typeof source?.user_id === 'string' && source.user_id
-              ? source.user_id
-              : null
-        const redId =
-          typeof source?.redId === 'string' && source.redId
-            ? source.redId
-            : typeof source?.red_id === 'string' && source.red_id
-              ? source.red_id
-              : null
-        const avatar =
-          typeof source?.images === 'string' && source.images
-            ? source.images
-            : typeof source?.imageb === 'string' && source.imageb
-              ? source.imageb
-              : null
-
+        const source = (info?.__v_isRef ? (info._rawValue ?? info._value) : info) as Info | undefined
+        const pickStr = (...vals: unknown[]) => vals.find((v): v is string => typeof v === 'string' && v.length > 0) ?? null
         return {
           hasInfo: Boolean(source) && typeof source === 'object' && Object.keys(source).length > 0,
           guest: typeof source?.guest === 'boolean' ? source.guest : null,
-          userId,
-          redId,
-          avatar,
-          nickname:
-            typeof source?.nickname === 'string' && source.nickname ? source.nickname : null
+          userId: pickStr(source?.userId, source?.user_id),
+          redId: pickStr(source?.redId, source?.red_id),
+          avatar: pickStr(source?.images, source?.imageb),
+          nickname: pickStr(source?.nickname)
         }
       })
       .catch(() => null)

@@ -158,4 +158,44 @@ describe('graceful browser-closed cancellation', () => {
     expect(t2.status).toBe('cancelled')
     expect(t2.message).toBe('已关闭登录窗口，登录已取消')
   })
+
+  it('marks login as cancelled and closes CDP session when cdpSessions reports window closed', async () => {
+    const svc = new PlatformLoginService({ save: vi.fn() } as unknown as PlatformCredentialService, tmpdir())
+    const internal = svc as unknown as {
+      cdpSessions: WeakMap<object, unknown>
+      launch: () => Promise<unknown>
+      run: (t: unknown) => Promise<void>
+    }
+
+    const openPage = {
+      url: () => 'https://passport.jd.com/new/login.aspx',
+      isClosed: () => false,
+      goto: async () => undefined
+    }
+    const fakeContext = {
+      pages: () => [openPage],
+      cookies: async () => [{ name: '__jda', value: '123456' }],
+      close: vi.fn(async () => undefined)
+    }
+    const cdpClose = vi.fn(async () => undefined)
+    internal.cdpSessions.set(fakeContext, {
+      close: cdpClose,
+      isClosed: () => true
+    })
+    internal.launch = async () => fakeContext
+
+    const task: Record<string, unknown> = {
+      loginId: 'cdp-close-1',
+      platform: 'jd',
+      status: 'pending',
+      message: 'pending',
+      createdAt: Date.now()
+    }
+    await internal.run(task)
+
+    expect(task.status).toBe('cancelled')
+    expect(task.message).toBe('已关闭登录窗口，登录已取消')
+    expect(cdpClose).toHaveBeenCalledTimes(1)
+    expect(fakeContext.close).not.toHaveBeenCalled()
+  })
 })
