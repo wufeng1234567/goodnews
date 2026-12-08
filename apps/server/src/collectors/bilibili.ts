@@ -1,12 +1,21 @@
 import type {
   BilibiliCreatorFeedResult,
   BilibiliCreatorVideoItem,
+  CommentAuthorMeta,
   CommentFetchStats,
   CommentSortMode
 } from '@goodnews/contracts'
 import { fetch } from 'undici'
 import type { CollectedComment, CollectedContent } from './types.js'
-import { asArray, asNumber, asRecord, asString, collectorError, unixToIso } from './base.js'
+import {
+  asArray,
+  asNumber,
+  asRecord,
+  asString,
+  collectorError,
+  normalizeIpLocation,
+  unixToIso
+} from './base.js'
 import {
   encodeWbiParams,
   ensureBilibiliGuestBuvid,
@@ -107,12 +116,18 @@ export async function fetchBilibiliVideo(
   }
 
   const owner = asRecord(data.owner)
+  const ownerMidRaw = owner.mid
+  const ownerUid =
+    typeof ownerMidRaw === 'number' && Number.isFinite(ownerMidRaw) && ownerMidRaw > 0
+      ? String(ownerMidRaw)
+      : asString(ownerMidRaw).trim() || null
   return {
     platform: 'bilibili',
     contentId: bvid,
     url: `https://www.bilibili.com/video/${bvid}`,
     title: asString(data.title, '未命名视频'),
     author: asString(owner.name, '') || null,
+    authorUid: ownerUid,
     publishedAt: unixToIso(data.pubdate),
     raw: data,
     aid
@@ -126,11 +141,49 @@ export type ParsedCommentPage = {
   cursorAllCount?: number
 }
 
+function extractBiliMemberInfo(
+  reply: Record<string, unknown>,
+  ownerMid?: string
+): Pick<
+  CollectedComment,
+  'authorName' | 'authorUid' | 'authorAvatar' | 'authorUrl' | 'ipLocation' | 'authorMeta'
+> {
+  const member = asRecord(reply.member)
+  const rawMid = member.mid_str ?? member.mid
+  const authorUid =
+    typeof rawMid === 'number' && Number.isFinite(rawMid) && rawMid > 0
+      ? String(rawMid)
+      : asString(rawMid).trim() || null
+  const authorName = asString(member.uname).trim() || null
+  const authorAvatar = asString(member.avatar).trim() || null
+  const authorUrl = authorUid ? `https://space.bilibili.com/${authorUid}` : null
+  const ipLocation = normalizeIpLocation(asRecord(reply.reply_control).location)
+
+  const meta: CommentAuthorMeta = {}
+  const level = asNumber(asRecord(member.level_info).current_level, -1)
+  if (level >= 0) meta.level = level
+  const vipLabel = asString(asRecord(asRecord(member.vip).label).text).trim()
+  if (vipLabel) meta.vipLabel = vipLabel
+  const sex = asString(member.sex).trim()
+  if (sex && sex !== '保密') meta.sex = sex
+  if (ownerMid && authorUid && authorUid === ownerMid) meta.isUp = true
+
+  return {
+    authorName,
+    authorUid,
+    authorAvatar,
+    authorUrl,
+    ipLocation,
+    ...(Object.keys(meta).length > 0 ? { authorMeta: meta } : {})
+  }
+}
+
 function parseBilibiliReplyRecord(
   raw: unknown,
   parentId: string | null,
   depth: number,
-  includeInline: boolean
+  includeInline: boolean,
+  ownerMid?: string
 ): CollectedComment | null {
   const reply = asRecord(raw)
   const rpidNum = asNumber(reply.rpid)
@@ -141,7 +194,7 @@ function parseBilibiliReplyRecord(
   if (includeInline) {
     const seenInline = new Set<string>()
     for (const subRaw of asArray(reply.replies)) {
-      const sub = parseBilibiliReplyRecord(subRaw, rpidStr, 2, false)
+      const sub = parseBilibiliReplyRecord(subRaw, rpidStr, 2, false, ownerMid)
       if (!sub || seenInline.has(sub.platformCommentId)) continue
       seenInline.add(sub.platformCommentId)
       inlineReplies.push(sub)
@@ -156,11 +209,12 @@ function parseBilibiliReplyRecord(
     replyCount: asNumber(reply.rcount),
     publishedAt: unixToIso(reply.ctime),
     depth,
+    ...extractBiliMemberInfo(reply, ownerMid),
     replies: inlineReplies
   }
 }
 
-export function parseCommentPage(payload: unknown): ParsedCommentPage {
+export function parseCommentPage(payload: unknown, ownerMid?: string): ParsedCommentPage {
   const data = asRecord(payload)
   const cursor = asRecord(data.cursor)
   const upperTop = asRecord(asRecord(data.upper).top)
@@ -174,7 +228,7 @@ export function parseCommentPage(payload: unknown): ParsedCommentPage {
   const comments: CollectedComment[] = []
   const byId = new Map<string, CollectedComment>()
   for (const item of rawSources) {
-    const parsed = parseBilibiliReplyRecord(item, null, 1, true)
+    const parsed = parseBilibiliReplyRecord(item, null, 1, true, ownerMid)
     if (!parsed) continue
     const existing = byId.get(parsed.platformCommentId)
     if (existing) {
@@ -211,11 +265,11 @@ export function parseCommentPage(payload: unknown): ParsedCommentPage {
   }
 }
 
-export function parseReplyPage(payload: unknown, rootId: string): CollectedComment[] {
+export function parseReplyPage(payload: unknown, rootId: string, ownerMid?: string): CollectedComment[] {
   const data = asRecord(payload)
   const out: CollectedComment[] = []
   for (const item of asArray(data.replies)) {
-    const parsed = parseBilibiliReplyRecord(item, rootId, 2, false)
+    const parsed = parseBilibiliReplyRecord(item, rootId, 2, false, ownerMid)
     if (parsed) out.push(parsed)
   }
   return out
@@ -223,6 +277,7 @@ export function parseReplyPage(payload: unknown, rootId: string): CollectedComme
 
 export type FetchCommentsOptions = {
   aid: number
+  ownerMid?: string
   maxComments: number
   includeReplies: boolean
   signal: AbortSignal
@@ -336,7 +391,7 @@ export async function fetchBilibiliComments(options: FetchCommentsOptions): Prom
     }
 
     parentPagesFetched += 1
-    const page = parseCommentPage(rawPage)
+    const page = parseCommentPage(rawPage, options.ownerMid)
     if (parentPagesFetched === 1 && page.cursorAllCount !== undefined) {
       firstPageCursorAllCount = page.cursorAllCount
     }
@@ -431,7 +486,8 @@ export async function fetchBilibiliComments(options: FetchCommentsOptions): Prom
           const url = `${API}/x/v2/reply/reply?type=1&oid=${options.aid}&root=${comment.platformCommentId}&ps=20&pn=${pn}&sort=${replySort}`
           const batch = parseReplyPage(
             await getJson(url, options.signal, effectiveCookie),
-            comment.platformCommentId
+            comment.platformCommentId,
+            options.ownerMid
           )
           replyRequestsFetched += 1
           expandedThisRoot = true

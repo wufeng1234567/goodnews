@@ -127,6 +127,18 @@ export async function extractRenderedXhsDomComments(page: Page): Promise<Collect
       const pickText = (el: DomEl): string => (el.querySelector('.content, .note-text, [class*="content"]')?.textContent ?? '').trim()
       const pickLikes = (el: DomEl): number =>
         parseCount(el.querySelector('.like-wrapper .count, [class*="like"] [class*="count"], .like-count, [class*="likeCount"]')?.textContent ?? '')
+      const pickAuthor = (el: DomEl) => {
+        const anchor = el.querySelector('.author-wrapper a, a.name, a[href*="/user/profile/"]')
+        const nameEl = anchor ?? el.querySelector('.author-wrapper .name, .author-name, .name')
+        const authorName = (nameEl?.textContent ?? '').trim() || null
+        const href = anchor?.getAttribute('href') ?? ''
+        const uidMatch = href.match(/\/user\/profile\/([0-9a-zA-Z]+)/)
+        const authorUid = uidMatch?.[1] ?? null
+        const authorUrl = authorUid ? `https://www.xiaohongshu.com/user/profile/${authorUid}` : null
+        const locRaw = (el.querySelector('.info .date .location, .location, [class*="location"]')?.textContent ?? '').trim()
+        const ipLocation = locRaw.replace(/^(?:IP\s*属地|属地)\s*[:：]?\s*/i, '').trim() || null
+        return { authorName, authorUid, authorUrl, ipLocation }
+      }
 
       const containers = Array.from(doc.querySelectorAll('.parent-comment, [class*="parent-comment"], .comment-item')).filter((el) => {
         const parentReply = el.closest('.reply-container, [class*="reply-list"], .sub-comment')
@@ -150,13 +162,30 @@ export async function extractRenderedXhsDomComments(page: Page): Promise<Collect
           const subText = pickText(subEl)
           if (!subText || subText === rootText || seenSub.has(subId)) return
           seenSub.add(subId)
-          replies.push({ platformCommentId: subId, parentPlatformCommentId: rootId, text: subText, likeCount: pickLikes(subEl), replyCount: 0, publishedAt: null, depth: 1, replies: [] })
+          replies.push({
+            platformCommentId: subId,
+            parentPlatformCommentId: rootId,
+            text: subText,
+            likeCount: pickLikes(subEl),
+            replyCount: 0,
+            publishedAt: null,
+            depth: 1,
+            ...pickAuthor(subEl),
+            replies: []
+          })
         })
 
         const hint = (rootEl.textContent ?? '').match(/展开\s*(\d+)\s*条回复/)
         out.push({
-          platformCommentId: rootId, parentPlatformCommentId: null, text: rootText, likeCount: pickLikes(rootEl),
-          replyCount: Math.max(replies.length, hint?.[1] ? Number(hint[1]) || 0 : 0), publishedAt: null, depth: 0, replies
+          platformCommentId: rootId,
+          parentPlatformCommentId: null,
+          text: rootText,
+          likeCount: pickLikes(rootEl),
+          replyCount: Math.max(replies.length, hint?.[1] ? Number(hint[1]) || 0 : 0),
+          publishedAt: null,
+          depth: 0,
+          ...pickAuthor(rootEl),
+          replies
         })
       })
       return out

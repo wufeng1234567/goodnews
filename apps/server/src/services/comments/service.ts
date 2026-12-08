@@ -98,6 +98,7 @@ export class CommentService {
 
       const fetched = await fetchBilibiliComments({
         aid,
+        ...(content.authorUid ? { ownerMid: content.authorUid } : {}),
         maxComments: effectiveMaxComments,
         includeReplies: input.includeReplies,
         signal,
@@ -115,7 +116,10 @@ export class CommentService {
         ...(onProgress ? { onProgress: (count: number) => onProgress(count, null) } : {})
       })
 
-      const stored = this.repo.upsertContent(content)
+      const stored = this.repo.upsertContent(content, {
+        fetchStats: fetched.fetchStats,
+        warnings: fetched.warnings
+      })
       this.repo.insertComments(stored.id, fetched.comments)
 
       return {
@@ -171,6 +175,7 @@ export class CommentService {
         url: `https://www.douyin.com/video/${awemeId}`,
         title: share?.title ?? `抖音视频 ${awemeId}`,
         author: share?.author ?? null,
+        ...(share?.authorUid ? { authorUid: share.authorUid } : {}),
         publishedAt: share?.publishedAt ?? null,
         raw: share
           ? {
@@ -179,15 +184,18 @@ export class CommentService {
             }
           : {}
       }
-
-      const stored = this.repo.upsertContent(content)
+      const allWarnings = [...fetched.warnings, ...(share ? [] : ['douyin_detail_unavailable'])]
+      const stored = this.repo.upsertContent(content, {
+        fetchStats: fetched.fetchStats,
+        warnings: allWarnings
+      })
       this.repo.insertComments(stored.id, fetched.comments)
 
       return {
         content,
         comments: fetched.comments,
         totalFetched: countTree(fetched.comments),
-        warnings: [...fetched.warnings, ...(share ? [] : ['douyin_detail_unavailable'])],
+        warnings: allWarnings,
         fetchStats: fetched.fetchStats,
         localContentId: stored.id,
         nextCursor: fetched.nextCursor
@@ -230,7 +238,10 @@ export class CommentService {
               ...(onProgress ? { onProgress: (count: number) => onProgress(count, null) } : {})
             })
 
-      const stored = this.repo.upsertContent(fetched.content)
+      const stored = this.repo.upsertContent(fetched.content, {
+        fetchStats: fetched.fetchStats,
+        warnings: fetched.warnings
+      })
       if (fetched.comments.length > 0) {
         this.repo.insertComments(stored.id, fetched.comments)
       }
@@ -264,7 +275,10 @@ export class CommentService {
       ...(onProgress ? { onProgress: (count: number) => onProgress(count, null) } : {})
     })
 
-    const stored = this.repo.upsertContent(fetched.content)
+    const stored = this.repo.upsertContent(fetched.content, {
+      fetchStats: fetched.fetchStats,
+      warnings: fetched.warnings
+    })
     if (fetched.comments.length > 0) {
       this.repo.insertComments(stored.id, fetched.comments)
     }

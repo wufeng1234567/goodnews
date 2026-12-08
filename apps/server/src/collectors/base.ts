@@ -28,6 +28,14 @@ export function unixToIso(value: unknown): string | null {
   return new Date(seconds * 1000).toISOString()
 }
 
+/** 清理各平台返回的地址文本（去除 `IP属地：` / `属地：` 前缀与多余空白） */
+export function normalizeIpLocation(value: unknown): string | null {
+  const raw = asString(value).replace(/\u200b/g, '').trim()
+  if (!raw) return null
+  const clean = raw.replace(/^(?:IP\s*属地|ip\s*属地|属地|来自)\s*[:：]?\s*/i, '').trim()
+  return clean || null
+}
+
 export function uniqueDomains(urls: string[]): string[] {
   const domains = new Set<string>()
   for (const url of urls) {

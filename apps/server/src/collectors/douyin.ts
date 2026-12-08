@@ -1,7 +1,7 @@
-import type { CommentFetchStats, CommentSortMode } from '@goodnews/contracts'
+import type { CommentAuthorMeta, CommentFetchStats, CommentSortMode } from '@goodnews/contracts'
 import { fetch } from 'undici'
 import type { CollectedComment, CollectedContent } from './types.js'
-import { asArray, asRecord, asString, collectorError, unixToIso } from './base.js'
+import { asArray, asRecord, asString, collectorError, normalizeIpLocation, unixToIso } from './base.js'
 import { fetchDouyinCommentsViaBrowser } from './douyin-browser.js'
 
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
@@ -148,6 +148,41 @@ function parseCount(value: unknown): number {
   return Number.isFinite(parsed) ? parsed : 0
 }
 
+function extractDouyinCommentUser(comment: Record<string, unknown>): Pick<
+  CollectedComment,
+  'authorName' | 'authorUid' | 'authorAvatar' | 'authorUrl' | 'ipLocation' | 'authorMeta'
+> {
+  const user = asRecord(comment.user)
+  const authorName = asString(user.nickname).trim() || null
+  const uid =
+    typeof user.uid === 'number' && Number.isFinite(user.uid)
+      ? String(user.uid)
+      : asString(user.uid).trim()
+  const secUid = asString(user.sec_uid).trim()
+  const uniqueId = asString(user.unique_id).trim() || asString(user.short_id).trim()
+  const authorUid = uid || secUid || uniqueId || null
+  const avatarUrls = asArray(asRecord(user.avatar_thumb).url_list)
+  const authorAvatar = asString(avatarUrls[0]).trim() || null
+  const authorUrl = secUid ? `https://www.douyin.com/user/${secUid}` : null
+  const ipLocation = normalizeIpLocation(comment.ip_label)
+  const labelText = asString(comment.label_text).trim()
+
+  const meta: CommentAuthorMeta = {}
+  if (secUid) meta.secUid = secUid
+  if (uniqueId) meta.uniqueId = uniqueId
+  if (labelText) meta.label = labelText
+  if (labelText === '作者') meta.isAuthor = true
+
+  return {
+    authorName,
+    authorUid,
+    authorAvatar,
+    authorUrl,
+    ipLocation,
+    ...(Object.keys(meta).length > 0 ? { authorMeta: meta } : {})
+  }
+}
+
 export function parseDouyinComment(raw: unknown, parentId: string | null = null): CollectedComment {
   const comment = asRecord(raw)
   const rawId = comment.cid
@@ -163,9 +198,15 @@ export function parseDouyinComment(raw: unknown, parentId: string | null = null)
     }
   }
   return {
-    platformCommentId: cid, parentPlatformCommentId: parentId, text: asString(comment.text),
-    likeCount: parseCount(comment.digg_count), replyCount: parseCount(comment.reply_comment_total),
-    publishedAt: unixToIso(comment.create_time), depth: parentId ? 2 : 1, replies: inlineReplies
+    platformCommentId: cid,
+    parentPlatformCommentId: parentId,
+    text: asString(comment.text),
+    likeCount: parseCount(comment.digg_count),
+    replyCount: parseCount(comment.reply_comment_total),
+    publishedAt: unixToIso(comment.create_time),
+    depth: parentId ? 2 : 1,
+    ...extractDouyinCommentUser(comment),
+    replies: inlineReplies
   }
 }
 
@@ -411,7 +452,7 @@ export async function fetchDouyinComments(options: DouyinCommentsOptions): Promi
 }
 
 export type DouyinShareMeta = {
-  title: string; author: string | null; publishedAt: string | null
+  title: string; author: string | null; authorUid?: string | null; publishedAt: string | null
   stats?: { likes?: number; comments?: number; collects?: number; shares?: number }; coverUrl?: string | null
 }
 
@@ -424,7 +465,13 @@ function findAwemeMeta(value: unknown, awemeId: string, depth = 0): DouyinShareM
   const rec = value as Record<string, unknown>
   const desc = typeof rec.desc === 'string' ? rec.desc.trim() : ''
   const itemAwemeId = asString(rec.aweme_id) || asString(rec.awemeId)
-  const nickname = asString(asRecord(rec.author).nickname).trim() || null
+  const authorRec = asRecord(rec.author)
+  const nickname = asString(authorRec.nickname).trim() || null
+  const authorUid =
+    asString(authorRec.sec_uid).trim() ||
+    asString(authorRec.uid).trim() ||
+    asString(authorRec.unique_id).trim() ||
+    null
   const s = asRecord(rec.statistics)
   const hasStats = s.digg_count !== undefined || s.comment_count !== undefined || s.collect_count !== undefined || s.share_count !== undefined
 
@@ -433,7 +480,7 @@ function findAwemeMeta(value: unknown, awemeId: string, depth = 0): DouyinShareM
     const imgCoverList = asArray(asRecord(asArray(rec.images)[0]).url_list)
     const coverUrl = asString(coverList[0]) || asString(imgCoverList[0]) || null
     return {
-      title: desc, author: nickname, publishedAt: unixToIso(rec.create_time),
+      title: desc, author: nickname, ...(authorUid ? { authorUid } : {}), publishedAt: unixToIso(rec.create_time),
       ...(hasStats ? {
         stats: {
           ...(s.digg_count !== undefined ? { likes: parseCount(s.digg_count) } : {}),

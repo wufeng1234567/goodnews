@@ -1,10 +1,11 @@
 import type {
+  CommentAuthorMeta,
   CommentFetchStats,
   CommentSortMode,
   EcommerceCollectMode,
   ReviewFilter
 } from '@goodnews/contracts'
-import { asArray, asNumber, asRecord, asString, collectorError } from './base.js'
+import { asArray, asNumber, asRecord, asString, collectorError, normalizeIpLocation } from './base.js'
 import {
   captureJdReviewsInBrowser,
   detectJdGate,
@@ -111,21 +112,65 @@ function parseJdDate(value: unknown): string | null {
   return Number.isNaN(d.getTime()) ? null : d.toISOString()
 }
 
-function extractJdAppendChild(rec: Record<string, unknown>, rootId: string): CollectedComment | null {
+type JdBuyerInfo = {
+  authorName: string | null
+  authorUid: string | null
+  ipLocation: string | null
+  sku: string
+  userLevel: string
+  isPlus: boolean
+  score: number
+}
+
+function buildSkuText(rec: Record<string, unknown>): string {
+  return [asString(rec.productColor).trim(), asString(rec.productSize).trim()]
+    .filter((part, idx, arr) => Boolean(part) && arr.indexOf(part) === idx)
+    .join(' ')
+}
+
+function extractJdBuyerInfo(rec: Record<string, unknown>): JdBuyerInfo {
+  const authorName =
+    (asString(rec.nickname) || asString(rec.nickName) || asString(rec.userNick)).trim() || null
+  const rawUid = rec.userId ?? rec.guid ?? rec.userPin ?? rec.pin
+  const authorUid =
+    rawUid !== undefined && rawUid !== null && String(rawUid).trim() ? String(rawUid).trim() : null
+  const ipLocation = normalizeIpLocation(rec.location ?? rec.ipLocation)
+  const sku = buildSkuText(rec)
+  const userLevel = (asString(rec.userLevelName) || asString(rec.userLevel)).trim()
+  const isPlus = rec.plusAvailable === 201 || rec.plusAvailable === true || rec.isPlus === true
+  const score = parseIntLike(rec.score)
+  return { authorName, authorUid, ipLocation, sku, userLevel, isPlus, score }
+}
+
+function extractJdAppendChild(
+  rec: Record<string, unknown>,
+  rootId: string,
+  buyer: JdBuyerInfo
+): CollectedComment | null {
   const after = asRecord(rec.afterUserComment)
   if (Object.keys(after).length === 0) return null
   const hAfter = asRecord(after.hAfterUserComment)
   const content = (asString(hAfter.content) || asString(after.content)).trim()
   if (!content || PLACEHOLDER_TEXT_RE.test(content)) return null
   const days = parseIntLike(rec.afterDays) || parseIntLike(after.afterDays) || parseIntLike(hAfter.afterDays)
+  const meta: CommentAuthorMeta = {
+    ...(buyer.sku ? { sku: buyer.sku } : {}),
+    ...(buyer.userLevel ? { userLevel: buyer.userLevel } : {}),
+    ...(buyer.isPlus ? { isPlus: true } : {}),
+    isAppend: true
+  }
   return {
     platformCommentId: `${rootId}:append`,
     parentPlatformCommentId: rootId,
     text: `[${days > 0 ? `${days}天后追评` : '买家追评'}] ${content}`,
-    likeCount: 0,
+    likeCount: parseIntLike(hAfter.usefulVoteCount ?? after.usefulVoteCount),
     replyCount: 0,
     publishedAt: parseJdDate(hAfter.created ?? after.created ?? after.creationTime),
     depth: 2,
+    authorName: buyer.authorName,
+    authorUid: buyer.authorUid,
+    ipLocation: buyer.ipLocation,
+    authorMeta: meta,
     replies: []
   }
 }
@@ -138,6 +183,12 @@ function extractJdReplyChildren(rec: Record<string, unknown>, rootId: string): C
     const content = (typeof entry === 'string' ? entry : asString(obj.content) || asString(obj.text) || asString(obj.replyContent)).trim()
     if (!content) return
     const rawId = obj.id ?? obj.replyId
+    const replyAuthor = (asString(obj.nickname) || asString(obj.nickName) || asString(obj.userNick)).trim() || null
+    const rawReplyUid = obj.userId ?? obj.pin
+    const replyUid =
+      rawReplyUid !== undefined && rawReplyUid !== null && String(rawReplyUid).trim()
+        ? String(rawReplyUid).trim()
+        : null
     out.push({
       platformCommentId: rawId !== undefined && rawId !== null && String(rawId).trim() ? String(rawId).trim() : `${rootId}:reply-${idx}`,
       parentPlatformCommentId: rootId,
@@ -146,17 +197,16 @@ function extractJdReplyChildren(rec: Record<string, unknown>, rootId: string): C
       replyCount: 0,
       publishedAt: parseJdDate(obj.creationTime ?? obj.created ?? obj.replyTime),
       depth: 2,
+      authorName: replyAuthor,
+      ...(replyUid ? { authorUid: replyUid } : {}),
       replies: []
     })
   })
   return out
 }
 
-function buildSkuPrefix(rec: Record<string, unknown>): string {
-  const parts = [asString(rec.productColor).trim(), asString(rec.productSize).trim()].filter(
-    (part, idx, arr) => Boolean(part) && arr.indexOf(part) === idx
-  )
-  return parts.length > 0 ? `[规格: ${parts.join(' ')}] ` : ''
+function buildSkuPrefix(sku: string): string {
+  return sku ? `[规格: ${sku}] ` : ''
 }
 
 /** 解析京东评价负载（comments、hotCommentTagStatistics、productCommentSummary、追评与互动回复） */
@@ -194,20 +244,31 @@ export function parseJdCommentPayload(
     if (seen.has(rootId)) return
 
     const bodyText = asString(rec.content).trim()
-    const appendChild = extractJdAppendChild(rec, rootId)
+    const buyer = extractJdBuyerInfo(rec)
+    const appendChild = extractJdAppendChild(rec, rootId, buyer)
     const replyChildren = extractJdReplyChildren(rec, rootId)
     if (!bodyText && !appendChild && replyChildren.length === 0) return
 
     seen.add(rootId)
     const replies = [...(appendChild ? [appendChild] : []), ...replyChildren]
+    const meta: CommentAuthorMeta = {
+      ...(buyer.sku ? { sku: buyer.sku } : {}),
+      ...(buyer.userLevel ? { userLevel: buyer.userLevel } : {}),
+      ...(buyer.isPlus ? { isPlus: true } : {}),
+      ...(buyer.score > 0 ? { score: buyer.score } : {})
+    }
     comments.push({
       platformCommentId: rootId,
       parentPlatformCommentId: null,
-      text: `${buildSkuPrefix(rec)}${bodyText || '（主评为空）'}`,
+      text: `${buildSkuPrefix(buyer.sku)}${bodyText || '（主评为空）'}`,
       likeCount: parseIntLike(rec.usefulVoteCount),
       replyCount: Math.max(parseIntLike(rec.replyCount), replies.length),
       publishedAt: parseJdDate(rec.creationTime),
       depth: 1,
+      authorName: buyer.authorName,
+      authorUid: buyer.authorUid,
+      ipLocation: buyer.ipLocation,
+      ...(Object.keys(meta).length > 0 ? { authorMeta: meta } : {}),
       replies
     })
   })

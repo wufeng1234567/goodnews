@@ -1,6 +1,6 @@
-import type { CommentFetchStats, CommentSortMode } from '@goodnews/contracts'
+import type { CommentAuthorMeta, CommentFetchStats, CommentSortMode } from '@goodnews/contracts'
 import { fetch } from 'undici'
-import { asArray, asRecord, asString, collectorError } from './base.js'
+import { asArray, asRecord, asString, collectorError, normalizeIpLocation } from './base.js'
 import type { CollectedComment, CollectedContent } from './types.js'
 
 const DESKTOP_UA =
@@ -170,6 +170,51 @@ function unwrapVueRef(value: Record<string, unknown>): Record<string, unknown> {
   return value
 }
 
+export function extractXhsCommentAuthor(raw: Record<string, unknown>): Pick<
+  CollectedComment,
+  'authorName' | 'authorUid' | 'authorAvatar' | 'authorUrl' | 'ipLocation' | 'authorMeta'
+> {
+  const userInfo = asRecord(raw.user_info)
+  const userCamel = asRecord(raw.userInfo)
+  const userFallback = asRecord(raw.user)
+  const user =
+    Object.keys(userInfo).length > 0
+      ? userInfo
+      : Object.keys(userCamel).length > 0
+        ? userCamel
+        : userFallback
+
+  const authorName = asString(user.nickname).trim() || asString(user.name).trim() || null
+  const authorUid =
+    asString(user.user_id).trim() ||
+    asString(user.userId).trim() ||
+    asString(user.userid).trim() ||
+    null
+  const authorAvatar =
+    asString(user.image).trim() ||
+    asString(user.images).trim() ||
+    asString(user.avatar).trim() ||
+    null
+  const authorUrl = authorUid ? `https://www.xiaohongshu.com/user/profile/${authorUid}` : null
+  const ipLocation = normalizeIpLocation(raw.ip_location ?? raw.ipLocation)
+
+  const showTags = [...asArray(raw.show_tags), ...asArray(raw.showTags)]
+    .map((t) => String(t ?? '').trim())
+    .filter(Boolean)
+  const meta: CommentAuthorMeta = {}
+  if (showTags.includes('is_author')) meta.isAuthor = true
+  if (showTags.length > 0) meta.tags = showTags.join(',')
+
+  return {
+    authorName,
+    authorUid,
+    authorAvatar,
+    authorUrl,
+    ipLocation,
+    ...(Object.keys(meta).length > 0 ? { authorMeta: meta } : {})
+  }
+}
+
 export function extractInitialComments(rawComments: unknown): CollectedComment[] {
   const out: CollectedComment[] = []
   const seenRoots = new Set<string>()
@@ -196,6 +241,7 @@ export function extractInitialComments(rawComments: unknown): CollectedComment[]
         replyCount: 0,
         publishedAt: toIsoTime(subRec.createTime ?? subRec.create_time),
         depth: 1,
+        ...extractXhsCommentAuthor(subRec),
         replies: []
       })
     }
@@ -211,6 +257,7 @@ export function extractInitialComments(rawComments: unknown): CollectedComment[]
       replyCount: parseXhsCount(rec.subCommentCount ?? rec.sub_comment_count) || replies.length,
       publishedAt: toIsoTime(rec.createTime ?? rec.create_time),
       depth: 0,
+      ...extractXhsCommentAuthor(rec),
       replies
     })
   }
@@ -272,6 +319,11 @@ export function parseXiaohongshuInitialStateHtml(
 
     const user = asRecord(note.user)
     const author = asString(user.nickname) || asString(user.name) || null
+    const authorUid =
+      asString(user.userId).trim() ||
+      asString(user.user_id).trim() ||
+      asString(user.userid).trim() ||
+      null
     const firstLine = desc.split(/\r?\n/).map((line) => line.trim()).find(Boolean) ?? ''
     const title = (titleRaw || firstLine || `小红书笔记 ${noteId || 'unknown'}`).slice(0, 300)
 
@@ -307,6 +359,7 @@ export function parseXiaohongshuInitialStateHtml(
         url: sourceUrl,
         title,
         author,
+        ...(authorUid ? { authorUid } : {}),
         publishedAt: toIsoTime(note.time ?? note.create_time ?? note.lastUpdateTime),
         raw: {
           noteId,

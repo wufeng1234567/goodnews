@@ -1,11 +1,12 @@
 import { createHash } from 'node:crypto'
 import type {
+  CommentAuthorMeta,
   CommentFetchStats,
   CommentSortMode,
   EcommerceCollectMode,
   ReviewFilter
 } from '@goodnews/contracts'
-import { asArray, asNumber, asRecord, asString, collectorError } from './base.js'
+import { asArray, asNumber, asRecord, asString, collectorError, normalizeIpLocation } from './base.js'
 import {
   captureTaobaoReviewsInBrowser,
   unwrapTaobaoJsonp,
@@ -113,7 +114,39 @@ function parseTaobaoDate(value: unknown): string | null {
   return Number.isNaN(d.getTime()) ? null : d.toISOString()
 }
 
-function extractAppendChild(rec: Record<string, unknown>, rootId: string): CollectedComment | null {
+type TaobaoBuyerInfo = {
+  authorName: string | null
+  authorUid: string | null
+  ipLocation: string | null
+  sku: string
+  vipLevel: string
+}
+
+function extractTaobaoBuyerInfo(rec: Record<string, unknown>, sku: string): TaobaoBuyerInfo {
+  const authorName =
+    (
+      asString(rec.userNick) ||
+      asString(rec.displayUserNick) ||
+      asString(rec.nick) ||
+      asString(rec.buyerNick)
+    ).trim() || null
+  const rawUid = rec.userId ?? rec.auctionUserId ?? rec.buyerId ?? rec.encryptedUserId
+  const authorUid =
+    rawUid !== undefined && rawUid !== null && String(rawUid).trim() ? String(rawUid).trim() : null
+  const ipLocation = normalizeIpLocation(rec.ipLocation ?? rec.userAddress)
+  const vipLevel = (
+    asString(rec.vipLevel) ||
+    asString(asRecord(rec.userInfo).vipLevel) ||
+    asString(rec.tamllSweetLevel)
+  ).trim()
+  return { authorName, authorUid, ipLocation, sku, vipLevel }
+}
+
+function extractAppendChild(
+  rec: Record<string, unknown>,
+  rootId: string,
+  buyer: TaobaoBuyerInfo
+): CollectedComment | null {
   const raw = rec.appendedFeed ?? rec.appendComment
   if (!raw) return null
   let obj: Record<string, unknown> = {}
@@ -140,19 +173,32 @@ function extractAppendChild(rec: Record<string, unknown>, rootId: string): Colle
     const m = (asString(obj.intervalDayText) || asString(obj.dayText)).match(/(\d+)\s*天/)
     if (m?.[1]) days = Number(m[1])
   }
+  const meta: CommentAuthorMeta = {
+    ...(buyer.sku ? { sku: buyer.sku } : {}),
+    ...(buyer.vipLevel ? { vipLevel: buyer.vipLevel } : {}),
+    isAppend: true
+  }
   return {
     platformCommentId: `${rootId}:append`,
     parentPlatformCommentId: rootId,
     text: `[${days > 0 ? `${days}天后追评` : '买家追评'}] ${appendText}`,
-    likeCount: 0,
+    likeCount: parseIntLike(obj.likeCount ?? obj.useful),
     replyCount: 0,
     publishedAt: parseTaobaoDate(obj.feedbackDate ?? obj.gmtCreate ?? obj.replyDate ?? obj.date),
     depth: 2,
+    authorName: buyer.authorName,
+    authorUid: buyer.authorUid,
+    ipLocation: buyer.ipLocation,
+    authorMeta: meta,
     replies: []
   }
 }
 
-function extractSellerReplies(rec: Record<string, unknown>, rootId: string): CollectedComment[] {
+function extractSellerReplies(
+  rec: Record<string, unknown>,
+  rootId: string,
+  shopName: string | null
+): CollectedComment[] {
   const list: Array<{ text: string; publishedAt: string | null; likeCount: number }> = []
   const seen = new Set<string>()
   const push = (entry: unknown) => {
@@ -185,6 +231,8 @@ function extractSellerReplies(rec: Record<string, unknown>, rootId: string): Col
     replyCount: 0,
     publishedAt: item.publishedAt,
     depth: 2,
+    authorName: shopName || '商家',
+    authorMeta: { isSellerReply: true },
     replies: []
   }))
 }
@@ -221,6 +269,11 @@ export function parseTaobaoRatePayload(
 
   let inferredTitle = asString(data.auctionTitle).trim() || asString(data.itemTitle).trim() || asString(rateDetail.itemTitle).trim()
   const shopName = asString(data.shopName).trim() || asString(rateDetail.shopName).trim() || null
+  const sellerUidRaw = data.sellerId ?? rateDetail.sellerId
+  const sellerUid =
+    sellerUidRaw !== undefined && sellerUidRaw !== null && String(sellerUidRaw).trim()
+      ? String(sellerUidRaw).trim()
+      : null
   const comments: CollectedComment[] = []
   const seen = new Set<string>()
 
@@ -233,8 +286,9 @@ export function parseTaobaoRatePayload(
 
     const bodyText = (asString(rec.feedback) || asString(rec.rateContent) || asString(rec.content)).trim()
     const sku = (asString(rec.skuValueStr) || asString(rec.auctionSku) || asString(rec.skuMapText)).trim()
-    const appendChild = extractAppendChild(rec, rootId)
-    const replyChildren = extractSellerReplies(rec, rootId)
+    const buyer = extractTaobaoBuyerInfo(rec, sku)
+    const appendChild = extractAppendChild(rec, rootId, buyer)
+    const replyChildren = extractSellerReplies(rec, rootId, shopName)
     if (!bodyText && !appendChild && replyChildren.length === 0) return
 
     seen.add(rootId)
@@ -242,6 +296,10 @@ export function parseTaobaoRatePayload(
     const interact = asRecord(rec.interactInfo)
     const likeCount = parseIntLike(interact.likeCount) || parseIntLike(rec.useful) || parseIntLike(rec.likeCount)
     const rawReplyCount = parseIntLike(interact.replyCount) || parseIntLike(rec.replyCount) || parseIntLike(rec.commentCount)
+    const rootMeta: CommentAuthorMeta = {
+      ...(sku ? { sku } : {}),
+      ...(buyer.vipLevel ? { vipLevel: buyer.vipLevel } : {})
+    }
 
     comments.push({
       platformCommentId: rootId,
@@ -251,6 +309,10 @@ export function parseTaobaoRatePayload(
       replyCount: Math.max(rawReplyCount, replies.length),
       publishedAt: parseTaobaoDate(rec.feedbackDate ?? rec.rateDate ?? rec.gmtCreate),
       depth: 1,
+      authorName: buyer.authorName,
+      authorUid: buyer.authorUid,
+      ipLocation: buyer.ipLocation,
+      ...(Object.keys(rootMeta).length > 0 ? { authorMeta: rootMeta } : {}),
       replies
     })
   })
@@ -276,6 +338,7 @@ export function parseTaobaoRatePayload(
       url: meta?.url || `https://item.taobao.com/item.htm?id=${itemId}`,
       title: resolvedTitle || `淘宝/天猫商品 ${itemId}`,
       author: shopName,
+      ...(sellerUid ? { authorUid: sellerUid } : {}),
       publishedAt: null,
       raw: { tags, ...(resolvedTitle ? { desc: resolvedTitle } : {}) }
     },

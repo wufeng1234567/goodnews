@@ -5,7 +5,9 @@ import {
   reviewFilterSchema,
   socialCollectPlatformSchema,
   type CommentHotVoiceSummary,
+  type CommentInsightScene,
   type CommentThreadDebateItem,
+  type CollectRecordSummary,
   type EcommerceCollectMode,
   type ReviewFilter,
   type SocialCollectPlatform
@@ -497,6 +499,8 @@ export type CommentInsightSnippet = {
   id: string
   text: string
   author?: string | null
+  authorUid?: string | null
+  ipLocation?: string | null
   likeCount: number
   replyCount: number
   stance: CommentInsightStance
@@ -539,6 +543,8 @@ export const commentInsightsInputSchema = z
       .optional(),
     productName: z.string().trim().max(120).optional(),
     category: z.enum(['auto', 'daily_care', 'general']).optional(),
+    sceneOverride: z.enum(['auto', 'commerce', 'discussion']).optional(),
+    forceRefresh: z.boolean().optional(),
     maxComments: z.coerce.number().int().min(10).max(2000).optional(),
     includeReplies: z.boolean().optional(),
     sortMode: commentSortModeSchema.optional(),
@@ -564,6 +570,7 @@ export type CommentInsightsResult = {
     contentId: string | null
     productName: string | null
     category: 'daily_care' | 'general'
+    scene?: CommentInsightScene
   }
   stats: {
     totalRaw: number
@@ -588,6 +595,14 @@ export type CommentInsightsResult = {
   topParentHot?: CommentInsightSnippet[]
   topReplyHot?: CommentInsightSnippet[]
   threadDebates?: CommentThreadDebateItem[]
+}
+
+export type CollectRecordDetail = {
+  record: CollectRecordSummary & {
+    raw: Record<string, unknown>
+  }
+  insights: CommentInsightsResult | null
+  insightsUpdatedAt: string | null
 }
 
 export const xhsCollectModeSchema = z.enum(['safe_note_only', 'guarded_comments'])

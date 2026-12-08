@@ -11,6 +11,7 @@ import {
 import {
   buildXhsFetchStats,
   countXhsComments,
+  extractXhsCommentAuthor,
   extractXhsNoteIdFromAnyUrl,
   fetchXiaohongshuPublicNote,
   findXhsNoteCard,
@@ -72,6 +73,11 @@ export function parseXiaohongshuContent(payloads: unknown[], sourceUrl: string):
   const desc = asString(note.desc)
   const firstLine = desc.split(/\r?\n/).map((line) => line.trim()).find(Boolean) ?? ''
   const title = asString(note.display_title) || asString(note.title) || firstLine || `小红书笔记 ${noteId}`
+  const authorUid =
+    asString(user.user_id).trim() ||
+    asString(user.userId).trim() ||
+    asString(user.userid).trim() ||
+    null
 
   return {
     platform: 'xiaohongshu',
@@ -79,6 +85,7 @@ export function parseXiaohongshuContent(payloads: unknown[], sourceUrl: string):
     url: sourceUrl,
     title: title.slice(0, 300),
     author: asString(user.nickname) || asString(user.name) || null,
+    ...(authorUid ? { authorUid } : {}),
     publishedAt: toXhsIso(note.time, 'ms') ?? toXhsIso(note.create_time, 's'),
     raw: note
   }
@@ -100,6 +107,7 @@ function parseCommentRecord(
     replyCount: parseXhsCount(raw.sub_comment_count ?? raw.reply_count),
     publishedAt: toXhsIso(raw.create_time, 's'),
     depth,
+    ...extractXhsCommentAuthor(raw),
     replies: []
   }
 }
@@ -240,6 +248,10 @@ function mergeDomComments(
     if (existing) {
       existing.likeCount = Math.max(existing.likeCount, domItem.likeCount)
       existing.replyCount = Math.max(existing.replyCount, domItem.replyCount)
+      existing.authorName = existing.authorName ?? domItem.authorName ?? null
+      existing.authorUid = existing.authorUid ?? domItem.authorUid ?? null
+      existing.authorUrl = existing.authorUrl ?? domItem.authorUrl ?? null
+      existing.ipLocation = existing.ipLocation ?? domItem.ipLocation ?? null
       if (includeReplies) {
         const seenSubIds = new Set(existing.replies.map((r) => r.platformCommentId))
         const seenSubText = new Set(existing.replies.map((r) => r.text.trim()))

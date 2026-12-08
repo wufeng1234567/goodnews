@@ -116,7 +116,16 @@ export type DiscoverSocialVideosResult = {
   error?: string
 }
 
-export type CommentThreadDebateKind = 'debunk' | 'append_reversal' | 'answered_qa' | 'echo_pain'
+export type CommentInsightScene = 'commerce' | 'discussion'
+
+export type CommentThreadDebateKind =
+  | 'debunk'
+  | 'append_reversal'
+  | 'answered_qa'
+  | 'echo_pain'
+  | 'hot_discussion'
+
+export type CommentAuthorMeta = Record<string, string | number | boolean>
 
 export type CommentThreadDebateItem = {
   kind: CommentThreadDebateKind
@@ -126,14 +135,63 @@ export type CommentThreadDebateItem = {
   rootLikeCount: number
   rootReplyCount: number
   rootStance: 'praise' | 'complaint' | 'question' | 'neutral'
+  rootAuthor?: string | null
+  rootIpLocation?: string | null
   topReplies: Array<{
     id: string
     text: string
     likeCount: number
     stance: 'praise' | 'complaint' | 'question' | 'neutral'
+    author?: string | null
+    ipLocation?: string | null
   }>
   takeaway: string
 }
+
+export type CollectRecordSummary = {
+  id: string
+  platform: string
+  contentId: string
+  url: string
+  title: string
+  author: string | null
+  authorUid: string | null
+  publishedAt: string | null
+  collectedAt: string
+  commentCount: number
+  parentCount: number
+  replyCount: number
+  hasInsights: boolean
+  scene: CommentInsightScene | null
+  fetchStats: CommentFetchStats | null
+  warnings: string[]
+}
+
+export const exportFormatSchema = z.enum(['xlsx', 'csv', 'json', 'md', 'txt'])
+export type ExportFormat = z.infer<typeof exportFormatSchema>
+
+export const exportFieldSchema = z.enum([
+  'text',
+  'authorName',
+  'authorUid',
+  'authorUrl',
+  'ipLocation',
+  'authorMeta',
+  'likeCount',
+  'replyCount',
+  'publishedAt',
+  'depth',
+  'platformCommentId',
+  'parentPlatformCommentId'
+])
+export type ExportField = z.infer<typeof exportFieldSchema>
+
+export const exportFilterSchema = z.object({
+  level: z.enum(['all', 'parent', 'reply']).optional(),
+  q: z.string().trim().max(120).optional(),
+  sort: z.enum(['likes', 'replies', 'time']).optional()
+})
+export type ExportFilter = z.infer<typeof exportFilterSchema>
 
 export type CommentHotVoiceSummary = {
   totalLikes: number
