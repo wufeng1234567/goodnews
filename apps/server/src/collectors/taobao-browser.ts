@@ -7,6 +7,7 @@ const DEFAULT_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
 const RATE_URL_MARKERS = ['mtop.taobao.rate.detaillist.get', 'list_detail_rate.htm']
 const RISK_URL_RE = /punish|x5sec|baxia|verify\.taobao|sec\.taobao/i
+const ASSET_URL_RE = /\.(?:js|css|png|jpg|jpeg|webp|gif|svg|woff2?)(?:$|\?)/i
 const RISK_TEXT_RE = /RGV587|USER_VALIDATE|FAIL_SYS_ACCESS_DENIED|x5sec|baxia-dialog-content|nc_1_wrapper|nocaptcha/i
 const AUTH_URL_RE = /login\.taobao\.com|login\.tmall\.com|passport\.taobao|\/member\/login/i
 const GUARDED_MAX_PAGES = 4
@@ -152,6 +153,13 @@ async function inspectPageGate(page: Page): Promise<TaobaoGateCheck> {
 
 async function clickFirstVisible(page: Page, patterns: RegExp[]): Promise<boolean> {
   for (const pattern of patterns) {
+    const scoped = page
+      .locator('[role="tab"], [role="button"], button, a, [class*="tab"], [class*="filter"]')
+      .filter({ hasText: pattern })
+      .first()
+    if ((await scoped.count().catch(() => 0)) > 0) {
+      if (await scoped.click({ timeout: 2_500 }).then(() => true).catch(() => false)) return true
+    }
     const loc = page.getByText(pattern).first()
     if ((await loc.count().catch(() => 0)) === 0) continue
     if (await loc.click({ timeout: 2_500 }).then(() => true).catch(() => false)) return true
@@ -159,8 +167,14 @@ async function clickFirstVisible(page: Page, patterns: RegExp[]): Promise<boolea
   return false
 }
 
-function cleanTaobaoTitle(raw: string): string | undefined {
-  return raw.replace(/\s*[-–—_]\s*(?:淘宝网|tmall\.com天猫|天猫).*$/i, '').trim() || undefined
+const GENERIC_TAOBAO_TITLE_RE = /^(?:商品详情页|淘宝网|淘宝|天猫|tmall(?:\.com)?|详情页|登录|安全验证|访问验证|404)$/i
+
+export function cleanTaobaoTitle(raw: string): string | undefined {
+  const cleaned = raw.replace(/\s*[-–—_]\s*(?:淘宝网|tmall\.com天猫|天猫).*$/i, '').trim()
+  if (!cleaned || GENERIC_TAOBAO_TITLE_RE.test(cleaned) || /^(?:登录|验证|安全|404)/i.test(cleaned)) {
+    return undefined
+  }
+  return cleaned
 }
 
 /** 淘宝/天猫受限评论浏览器被动抓包器：绝不破解滑块/验证码，遇风控即关窗熔断。 */
@@ -174,6 +188,7 @@ export async function captureTaobaoReviewsInBrowser(
   const { context, browser } = await openTaobaoContext(chromium, options)
 
   const payloads: unknown[] = []
+  const pendingParses: Promise<void>[] = []
   let riskTriggered = false
   let riskReason = ''
 
@@ -186,12 +201,13 @@ export async function captureTaobaoReviewsInBrowser(
 
   const onResponse = (response: Response) => {
     const url = response.url()
-    if (RISK_URL_RE.test(url)) {
+    // 排除静态 JS/CSS 资源 URL（如 alicdn 上的 baxia 防护脚本），仅拦截非静态资源风控跳转
+    if (!ASSET_URL_RE.test(url) && !url.includes('alicdn.com/') && RISK_URL_RE.test(url)) {
       triggerRisk('响应触发淘宝风控跳转（punish/x5sec）')
       return
     }
     if (!RATE_URL_MARKERS.some((m) => url.includes(m))) return
-    void response.text().then((text) => {
+    const task = response.text().then((text) => {
       if (RISK_TEXT_RE.test(text)) { triggerRisk('评价接口返回淘宝风控标识（RGV587/x5sec）'); return }
       const parsed = unwrapTaobaoJsonp(text)
       if (!parsed) return
@@ -199,6 +215,7 @@ export async function captureTaobaoReviewsInBrowser(
       if (payloadRisk) { triggerRisk(payloadRisk); return }
       payloads.push(parsed)
     }).catch(() => undefined)
+    pendingParses.push(task)
   }
 
   const closeAll = async () => {
@@ -258,6 +275,7 @@ export async function captureTaobaoReviewsInBrowser(
     }
 
     if (options.signal.aborted) throw collectorError('CANCELLED', '任务已取消')
+    await Promise.allSettled(pendingParses)
     if (riskTriggered && payloads.length === 0) {
       throw collectorError('PLATFORM_BLOCKED', `淘宝触发风控校验（${riskReason || 'RGV587'}），已立即关窗并进入 6 小时冷却`)
     }

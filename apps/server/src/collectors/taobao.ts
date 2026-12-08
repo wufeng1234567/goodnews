@@ -9,6 +9,7 @@ import type {
 import { asArray, asNumber, asRecord, asString, collectorError, normalizeIpLocation } from './base.js'
 import {
   captureTaobaoReviewsInBrowser,
+  cleanTaobaoTitle,
   unwrapTaobaoJsonp,
   type TaobaoBrowserCaptureOptions,
   type TaobaoBrowserCaptureResult
@@ -22,6 +23,8 @@ const MTOP_ENDPOINT = 'https://h5api.m.taobao.com/h5/mtop.taobao.rate.detaillist
 const TAOBAO_APP_KEY = '12574478'
 const TAOBAO_COOLDOWN_MS = 6 * 60 * 60 * 1000
 const MAX_HTTP_PAGES = 5
+const MIN_VALID_EPOCH_MS = 946_684_800_000
+const MAX_VALID_EPOCH_MS = 8.64e15
 
 const PLACEHOLDER_APPEND_RE = /^(?:此用户)?(?:未填写追评|系统默认|默认追评|用户未填写)/
 const RISK_RET_RE = /RGV587|USER_VALIDATE|FAIL_SYS_ACCESS_DENIED|x5sec/i
@@ -100,26 +103,40 @@ function parseIntLike(value: unknown): number {
   return 0
 }
 
+export function canonicalTaobaoUrl(itemId: string, sourceUrl?: string): string {
+  if (sourceUrl && /tmall\.hk/i.test(sourceUrl)) return `https://detail.tmall.hk/hk/item.htm?id=${itemId}`
+  if (sourceUrl && /tmall\.com/i.test(sourceUrl)) return `https://detail.tmall.com/item.htm?id=${itemId}`
+  return `https://item.taobao.com/item.htm?id=${itemId}`
+}
+
 function parseTaobaoDate(value: unknown): string | null {
-  if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
-    return new Date(value < 1_000_000_000_000 ? value * 1000 : value).toISOString()
+  const fromEpoch = (rawNum: number): string | null => {
+    if (!Number.isFinite(rawNum) || rawNum <= 0) return null
+    const ms = rawNum < 1e12 ? rawNum * 1000 : rawNum
+    if (ms < MIN_VALID_EPOCH_MS || ms > MAX_VALID_EPOCH_MS) return null
+    return new Date(ms).toISOString()
   }
+  if (typeof value === 'number') return fromEpoch(value)
   const text = asString(value).trim()
   if (!text) return null
-  if (/^\d{10,13}$/.test(text)) {
-    const n = Number(text)
-    return new Date(n < 1_000_000_000_000 ? n * 1000 : n).toISOString()
-  }
-  const d = new Date(text.replace(/年|月/g, '-').replace(/日/g, '').trim())
+  if (/^\d{10,13}$/.test(text)) return fromEpoch(Number(text))
+  const d = new Date(text.replace(/[年./]/g, '-').replace(/月/g, '-').replace(/日/g, '').trim())
   return Number.isNaN(d.getTime()) ? null : d.toISOString()
 }
 
 type TaobaoBuyerInfo = {
   authorName: string | null
   authorUid: string | null
+  authorAvatar: string | null
   ipLocation: string | null
   sku: string
   vipLevel: string
+}
+
+function normalizeTaobaoAvatar(raw: unknown): string | null {
+  const text = asString(raw).trim()
+  if (!text) return null
+  return text.startsWith('//') ? `https:${text}` : text
 }
 
 function extractTaobaoBuyerInfo(rec: Record<string, unknown>, sku: string): TaobaoBuyerInfo {
@@ -133,13 +150,15 @@ function extractTaobaoBuyerInfo(rec: Record<string, unknown>, sku: string): Taob
   const rawUid = rec.userId ?? rec.auctionUserId ?? rec.buyerId ?? rec.encryptedUserId
   const authorUid =
     rawUid !== undefined && rawUid !== null && String(rawUid).trim() ? String(rawUid).trim() : null
+  const userInfo = asRecord(rec.userInfo)
+  const authorAvatar = normalizeTaobaoAvatar(rec.headPicUrl ?? rec.headPic ?? rec.avatar ?? userInfo.headPicUrl ?? userInfo.avatar)
   const ipLocation = normalizeIpLocation(rec.ipLocation ?? rec.userAddress)
-  const vipLevel = (
-    asString(rec.vipLevel) ||
-    asString(asRecord(rec.userInfo).vipLevel) ||
-    asString(rec.tamllSweetLevel)
-  ).trim()
-  return { authorName, authorUid, ipLocation, sku, vipLevel }
+  const rawVip = rec.vipLevel ?? userInfo.vipLevel ?? rec.tamllSweetLevel ?? rec.tmallSweetLevel
+  const vipLevel =
+    typeof rawVip === 'number' && Number.isFinite(rawVip)
+      ? String(rawVip)
+      : asString(rawVip).trim()
+  return { authorName, authorUid, authorAvatar, ipLocation, sku, vipLevel }
 }
 
 function extractAppendChild(
@@ -188,6 +207,7 @@ function extractAppendChild(
     depth: 2,
     authorName: buyer.authorName,
     authorUid: buyer.authorUid,
+    ...(buyer.authorAvatar ? { authorAvatar: buyer.authorAvatar } : {}),
     ipLocation: buyer.ipLocation,
     authorMeta: meta,
     replies: []
@@ -259,7 +279,7 @@ function extractImpressTags(data: Record<string, unknown>, rateDetail: Record<st
 export function parseTaobaoRatePayload(
   payload: unknown,
   itemId: string,
-  meta?: { url?: string; title?: string }
+  meta?: { url?: string; title?: string; pageIndex?: number }
 ): { content: CollectedContent; comments: CollectedComment[]; total?: number; hasNext?: boolean } {
   const root = asRecord(typeof payload === 'string' ? (unwrapTaobaoJsonp(payload) ?? {}) : payload)
   const data = asRecord(root.data)
@@ -276,12 +296,13 @@ export function parseTaobaoRatePayload(
       : null
   const comments: CollectedComment[] = []
   const seen = new Set<string>()
+  const pageTag = meta?.pageIndex && meta.pageIndex > 0 ? `p${meta.pageIndex}-` : ''
 
   rawList.forEach((item, idx) => {
     const rec = asRecord(item)
     if (!inferredTitle) inferredTitle = asString(rec.auctionTitle).trim() || asString(rec.itemTitle).trim()
     const rawId = rec.id ?? rec.rateId ?? rec.feedId
-    const rootId = rawId !== undefined && rawId !== null && String(rawId).trim() ? String(rawId).trim() : `${itemId}:rate-${idx}`
+    const rootId = rawId !== undefined && rawId !== null && String(rawId).trim() ? String(rawId).trim() : `${itemId}:${pageTag}rate-${idx}`
     if (seen.has(rootId)) return
 
     const bodyText = (asString(rec.feedback) || asString(rec.rateContent) || asString(rec.content)).trim()
@@ -311,6 +332,7 @@ export function parseTaobaoRatePayload(
       depth: 1,
       authorName: buyer.authorName,
       authorUid: buyer.authorUid,
+      ...(buyer.authorAvatar ? { authorAvatar: buyer.authorAvatar } : {}),
       ipLocation: buyer.ipLocation,
       ...(Object.keys(rootMeta).length > 0 ? { authorMeta: rootMeta } : {}),
       replies
@@ -318,7 +340,8 @@ export function parseTaobaoRatePayload(
   })
 
   const tags = extractImpressTags(data, rateDetail)
-  const resolvedTitle = (meta?.title?.trim() || inferredTitle).trim()
+  const cleanMetaTitle = meta?.title ? cleanTaobaoTitle(meta.title) : undefined
+  const resolvedTitle = (inferredTitle || cleanMetaTitle || '').trim()
   const total = parseIntLike(data.total ?? data.totalCount) || parseIntLike(asRecord(rateDetail.rateCount).total) || undefined
 
   let hasNext: boolean | undefined
@@ -335,7 +358,7 @@ export function parseTaobaoRatePayload(
     content: {
       platform: 'taobao',
       contentId: itemId,
-      url: meta?.url || `https://item.taobao.com/item.htm?id=${itemId}`,
+      url: canonicalTaobaoUrl(itemId, meta?.url),
       title: resolvedTitle || `淘宝/天猫商品 ${itemId}`,
       author: shopName,
       ...(sellerUid ? { authorUid: sellerUid } : {}),
@@ -396,6 +419,14 @@ function makeDefaultContent(itemId: string, url: string, title?: string): Collec
   }
 }
 
+async function decodeTaobaoResponseText(res: Response): Promise<string> {
+  const ct = res.headers.get('content-type')?.toLowerCase() ?? ''
+  if (ct.includes('gbk') || ct.includes('gb2312') || ct.includes('gb18030')) {
+    try { return new TextDecoder('gb18030').decode(await res.arrayBuffer()) } catch { /* fallback */ }
+  }
+  return res.text()
+}
+
 async function probeTaobaoTitle(url: string, fetchFn: typeof fetch, signal: AbortSignal): Promise<string | undefined> {
   try {
     const res = await fetchFn(url, {
@@ -405,11 +436,30 @@ async function probeTaobaoTitle(url: string, fetchFn: typeof fetch, signal: Abor
       signal
     })
     if (!res.ok) return undefined
-    const raw = (await res.text()).slice(0, 32_768).match(/<title[^>]*>([^<]+)<\/title>/i)?.[1]?.trim() ?? ''
-    if (!raw || /登录|验证|安全|404/i.test(raw)) return undefined
-    return raw.replace(/\s*[-–—_]\s*(?:淘宝网|tmall\.com天猫|天猫).*$/i, '').trim() || undefined
+    const head = (await decodeTaobaoResponseText(res)).slice(0, 48_000)
+    const raw =
+      head.match(/<title[^>]*>([^<]+)<\/title>/i)?.[1]?.trim() ||
+      head.match(/property=["']og:title["'][^>]*content=["']([^"']+)["']/i)?.[1]?.trim() ||
+      ''
+    return cleanTaobaoTitle(raw)
   } catch {
     return undefined
+  }
+}
+
+function mergeTaobaoContent(base: CollectedContent, incoming: CollectedContent, itemId: string): CollectedContent {
+  const isPlaceholder = (t: string | null | undefined) => !t?.trim() || new RegExp(`^淘宝/天猫商品\\s+${itemId}$`).test(t.trim())
+  const nextTitle = !isPlaceholder(incoming.title) ? incoming.title : base.title
+  const baseRaw = asRecord(base.raw)
+  const incRaw = asRecord(incoming.raw)
+  const mergedTags = Array.from(new Set([...asArray(baseRaw.tags).map(String), ...asArray(incRaw.tags).map(String)].filter(Boolean)))
+  const nextDesc = asString(incRaw.desc).trim() || asString(baseRaw.desc).trim() || (!isPlaceholder(nextTitle) ? nextTitle : '')
+  return {
+    ...base,
+    title: nextTitle,
+    author: incoming.author ?? base.author ?? null,
+    ...((incoming.authorUid ?? base.authorUid) ? { authorUid: incoming.authorUid ?? base.authorUid } : {}),
+    raw: { tags: mergedTags, ...(nextDesc ? { desc: nextDesc } : {}) }
   }
 }
 
@@ -449,11 +499,13 @@ export async function fetchTaobaoProductReviews(options: TaobaoFetchOptions): Pr
   const maxPages = Math.min(MAX_HTTP_PAGES, Math.max(1, Math.floor(options.maxParentPages ?? 2)))
   const fetchFn = options.fetchFn ?? fetch
 
+  const canonicalUrl = canonicalTaobaoUrl(itemId, options.url)
+
   if (!options.cookie?.trim() && mode !== 'guarded_comments') {
-    const probed = await probeTaobaoTitle(options.url, fetchFn, options.signal)
+    const probed = await probeTaobaoTitle(canonicalUrl, fetchFn, options.signal)
     options.onProgress?.(0)
     return {
-      content: makeDefaultContent(itemId, options.url, probed),
+      content: makeDefaultContent(itemId, canonicalUrl, probed),
       comments: [],
       totalFetched: 0,
       warnings: ['taobao_auth_or_paste_required'],
@@ -467,7 +519,7 @@ export async function fetchTaobaoProductReviews(options: TaobaoFetchOptions): Pr
     let res: TaobaoBrowserCaptureResult
     try {
       res = await captureFn({
-        url: options.url, itemId, maxPages: cap, cookie: options.cookie, profileDir: options.profileDir,
+        url: canonicalUrl, itemId, maxPages: cap, cookie: options.cookie, profileDir: options.profileDir,
         sortMode, reviewFilter, signal: options.signal, onRisk: () => recordTaobaoRiskCooldown()
       })
     } catch (err) {
@@ -477,12 +529,13 @@ export async function fetchTaobaoProductReviews(options: TaobaoFetchOptions): Pr
 
     const comments: CollectedComment[] = []
     const seen = new Set<string>()
-    let content = makeDefaultContent(itemId, options.url, res.title)
-    for (const payload of res.payloads) {
-      const parsed = parseTaobaoRatePayload(payload, itemId, { url: options.url, title: res.title })
-      content = parsed.content
+    const cleanedBrowserTitle = res.title ? cleanTaobaoTitle(res.title) : undefined
+    let content = makeDefaultContent(itemId, canonicalUrl, cleanedBrowserTitle)
+    res.payloads.forEach((payload, pageIndex) => {
+      const parsed = parseTaobaoRatePayload(payload, itemId, { url: canonicalUrl, title: cleanedBrowserTitle, pageIndex })
+      content = mergeTaobaoContent(content, parsed.content, itemId)
       mergeComments(comments, seen, parsed.comments, maxComments, includeReplies)
-    }
+    })
     if (res.riskTriggered) {
       recordTaobaoRiskCooldown()
       if (comments.length === 0) {
@@ -505,7 +558,7 @@ export async function fetchTaobaoProductReviews(options: TaobaoFetchOptions): Pr
   const comments: CollectedComment[] = []
   const seen = new Set<string>()
   const warnings: string[] = []
-  let content = makeDefaultContent(itemId, options.url)
+  let content = makeDefaultContent(itemId, canonicalUrl)
   let parentPagesFetched = 0
   let totalRequestsUsed = 0
 
@@ -526,7 +579,7 @@ export async function fetchTaobaoProductReviews(options: TaobaoFetchOptions): Pr
     const res = await fetchFn(`${MTOP_ENDPOINT}?${params.toString()}`, {
       method: 'GET',
       headers: {
-        'user-agent': DESKTOP_UA, referer: options.url, accept: 'application/json, text/plain, */*',
+        'user-agent': DESKTOP_UA, referer: canonicalUrl, accept: 'application/json, text/plain, */*',
         'accept-language': 'zh-CN,zh;q=0.9',
         cookie: Array.from(cookieMap.entries()).map(([k, v]) => `${k}=${v}`).join('; ')
       },
@@ -565,8 +618,8 @@ export async function fetchTaobaoProductReviews(options: TaobaoFetchOptions): Pr
       throw error
     }
     parentPagesFetched += 1
-    const parsed = parseTaobaoRatePayload(payload, itemId, { url: options.url })
-    content = parsed.content
+    const parsed = parseTaobaoRatePayload(payload, itemId, { url: canonicalUrl, pageIndex: pageNo - 1 })
+    content = mergeTaobaoContent(content, parsed.content, itemId)
     const added = mergeComments(comments, seen, parsed.comments, maxComments, includeReplies)
     options.onProgress?.(countComments(comments))
     if (added === 0 || parsed.hasNext === false || comments.length >= maxComments) break

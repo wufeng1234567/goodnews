@@ -10,8 +10,9 @@ import {
   recordJdRiskCooldown,
   resetJdCooldownForTest
 } from '../src/collectors/jd.js'
-import { detectTaobaoGate, unwrapTaobaoJsonp } from '../src/collectors/taobao-browser.js'
+import { cleanTaobaoTitle, detectTaobaoGate, unwrapTaobaoJsonp } from '../src/collectors/taobao-browser.js'
 import {
+  canonicalTaobaoUrl,
   extractTaobaoItemId,
   fetchTaobaoProductReviews,
   getTaobaoCooldownUntil,
@@ -374,6 +375,84 @@ describe('taobao collector: fetch flow, dead link, token refresh and 6h circuit 
 
     recordTaobaoRiskCooldown()
     expect(getTaobaoCooldownUntil()).not.toBeNull()
+  })
+
+  it('canonicalizes Tmall ad URLs, rejects generic titles, merges multi-page metadata, and extracts buyer avatars', async () => {
+    const dirtyTmall =
+      'https://detail.tmall.com/item.htm?ali_refid=a3&id=708968644492&skuId=5551372920713&utparam=xyz&xxc=ad_ztc'
+    expect(canonicalTaobaoUrl('708968644492', dirtyTmall)).toBe(
+      'https://detail.tmall.com/item.htm?id=708968644492'
+    )
+    expect(cleanTaobaoTitle('商品详情页')).toBeUndefined()
+    expect(cleanTaobaoTitle('挂锁家用门锁-tmall.com天猫')).toBe('挂锁家用门锁')
+
+    // 无登录探测若网页仅返回「商品详情页」，不得把泛标题存为商品名
+    const probeFetch = vi.fn<typeof fetch>().mockResolvedValueOnce(
+      htmlRes('<html><head><title>商品详情页</title></head></html>')
+    )
+    const probed = await fetchTaobaoProductReviews({
+      url: dirtyTmall,
+      signal: new AbortController().signal,
+      fetchFn: probeFetch
+    })
+    expect(probed.content.url).toBe('https://detail.tmall.com/item.htm?id=708968644492')
+    expect(probed.content.title).toBe('淘宝/天猫商品 708968644492')
+
+    // 多页翻页不覆盖首屏标签/店铺，且提取头像/数字vipLevel/点号日期/跨页无ID防撞
+    const multiFetch = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        jsonRes({
+          ret: ['SUCCESS::调用成功'],
+          data: {
+            hasNext: true,
+            auctionTitle: '挂锁家用门锁防水款',
+            shopName: '五金旗舰店',
+            sellerId: '888001',
+            impress: [{ title: '做工扎实', count: 18 }],
+            rateList: [
+              {
+                feedback: '锁体厚实防水',
+                userNick: '买***A',
+                headPicUrl: '//gw.alicdn.com/avatarA.jpg',
+                vipLevel: 88,
+                feedbackDate: '2026.11.20'
+              }
+            ]
+          }
+        })
+      )
+      .mockResolvedValueOnce(
+        jsonRes({
+          ret: ['SUCCESS::调用成功'],
+          data: {
+            hasNext: false,
+            rateList: [{ feedback: '第二页无ID追评补充' }]
+          }
+        })
+      )
+    const multi = await fetchTaobaoProductReviews({
+      url: dirtyTmall,
+      cookie: '_m_h5_tk=tok123_1730000000',
+      maxParentPages: 2,
+      signal: new AbortController().signal,
+      fetchFn: multiFetch
+    })
+    expect(multi.content).toMatchObject({
+      url: 'https://detail.tmall.com/item.htm?id=708968644492',
+      title: '挂锁家用门锁防水款',
+      author: '五金旗舰店',
+      authorUid: '888001',
+      raw: { tags: ['做工扎实(18)'], desc: '挂锁家用门锁防水款' }
+    })
+    expect(multi.comments).toHaveLength(2)
+    expect(multi.comments[0]).toMatchObject({
+      authorName: '买***A',
+      authorAvatar: 'https://gw.alicdn.com/avatarA.jpg',
+      authorMeta: { vipLevel: '88' }
+    })
+    expect(multi.comments[0]?.publishedAt).toBeTruthy()
+    expect(multi.comments[1]?.platformCommentId).toBe('708968644492:p1-rate-0')
   })
 })
 
