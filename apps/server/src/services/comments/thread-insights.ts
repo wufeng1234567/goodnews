@@ -35,6 +35,63 @@ export type ThreadInsightsAnalysis = {
   threadDebates: CommentThreadDebateItem[]
 }
 
+export type InsightDimensionDef = readonly [key: string, label: string, pattern: RegExp]
+
+export const DISCUSSION_DIMENSIONS: readonly InsightDimensionDef[] = [
+  [
+    'fact_detail',
+    '事实与专业细节',
+    /科普|原理|机制|数据|证据|出处|来源|历史|真实|现实|规程|规定|标准|流程|实操|专业|细节|逻辑|故障|原因|区别|条件|结构|设计|技术|装备|参数/
+  ],
+  [
+    'viewpoint_debate',
+    '观点分歧与反驳',
+    /质疑|反驳|不同意|不对|说错|讲错|误导|离谱|扯淡|双标|洗地|带节奏|根本不是|没这么|其实|但是|不过|未必|不一定|问题在于|关键是/
+  ],
+  [
+    'experience_story',
+    '亲历补充与案例',
+    /我之前|我以前|当年|新兵|亲身|亲历|碰到过|遇到过|见过|我爸|我父亲|我朋友|我同事|身边|部队|单位|现场|之前看|记得|类似|案例|经历/
+  ],
+  [
+    'meme_humor',
+    '玩梗调侃与吐槽',
+    /\[doge\]|\[笑哭\]|\[滑稽\]|\[吃瓜\]|\[藏狐\]|抽象|绷不住|好活|整活|玩梗|段子|笑死|离大谱|神评|名场面|反转|逆天|乐子|哈哈|太典/
+  ],
+  [
+    'follow_up_ask',
+    '追问与延伸诉求',
+    /请问|想问|求问|为什么|为啥|怎么|能否|能不能|是不是|有没有|啥意思|什么区别|希望点评|想看|下一期|求科普|分析一下/
+  ]
+]
+
+const DISCUSSION_NEGATED_COMPLAINT_RE =
+  /(?:不算|并非|不是|没有|没|不)(?:胡说|瞎说|造谣|扯淡|离谱|误导|双标|洗地|带节奏|瞎扯|槽点)/g
+
+// 注意避免包含单字「坑」或泛词「争议」，防止生活案例与中立追问被误判为质疑
+const DISCUSSION_COMPLAINT_RE =
+  /胡说|瞎说|造谣|辟谣|扯淡|胡扯|太离谱|离谱|不严谨|不科学|不专业|不合理|不符合|不对吧|说错了|讲错了|搞错了|误导|带节奏|洗地|双标|敷衍|拉胯|魔幻|太假|假的吧|无语|降智|槽点|硬伤|漏洞|穿帮|扯犊子|没这么|根本不是|完全不对|站不住脚|太扯|胡闹|瞎扯|槽多无口|太坑|坑人|坑爹/g
+
+const DISCUSSION_NEGATED_PRAISE_RE =
+  /(?:不专业|没道理|不客观|不认同|不赞同|不真实|不硬核)|(?:说得对|讲得好|有道理|专业|真实|客观)(?:吗|么|呢)?[？?]/g
+
+const DISCUSSION_PRAISE_RE =
+  /说得对|讲得对|讲得好|说得好|分析得好|科普得好|干货|长知识|涨知识|学到了|受教了|太专业|很专业|专业科普|良心科普|太真实|很真实|一针见血|有道理|很有道理|确实如此|支持up|赞同|认同|深有同感|点赞支持|精辟|透彻|很客观|挺客观|够客观|硬核|太顶了|神作|经典/gi
+
+export function classifyDiscussionStance(
+  text: string,
+  hasQuestion: boolean
+): CommentInsightStance {
+  const complaintHits =
+    text.replace(DISCUSSION_NEGATED_COMPLAINT_RE, ' ').match(DISCUSSION_COMPLAINT_RE)?.length ?? 0
+  const praiseHits =
+    text.replace(DISCUSSION_NEGATED_PRAISE_RE, ' ').match(DISCUSSION_PRAISE_RE)?.length ?? 0
+
+  if (complaintHits > 0) return 'complaint'
+  if (hasQuestion) return 'question'
+  return praiseHits > 0 ? 'praise' : 'neutral'
+}
+
 const DEBATE_KIND_LABELS: Record<CommentInsightScene, Record<CommentThreadDebateKind, string>> = {
   discussion: {
     debunk: '观点反转交锋',
@@ -355,7 +412,7 @@ export function buildDiscussionTopicIdeas(params: {
   const topComplaint = [...dimensions]
     .filter((d) => d.complaintCount > 0)
     .sort((a, b) => b.complaintCount - a.complaintCount)[0]
-  if (topComplaint || stats.complaintCount > 0) {
+  if ((topComplaint?.complaintCount ?? stats.complaintCount) >= 2) {
     const label = topComplaint?.label ?? '核心争议点'
     push(
       '争议焦点拆解',

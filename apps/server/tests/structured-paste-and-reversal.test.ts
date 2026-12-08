@@ -447,6 +447,100 @@ describe('scene-adaptive comment insights (discussion vs commerce)', () => {
     expect(overrideRes.source.scene).toBe('commerce')
     expect(overrideRes.threadDebates?.find((d) => d.kind === 'answered_qa')?.kindLabel).toBe('疑问与回应')
   })
+
+  it('uses discussion dimensions/lexicons, avoids "踹坑里" false positives, and folds pure URLs', async () => {
+    const db = openDatabase(':memory:')
+    runMigrations(db)
+    cleanups.push(() => db.close())
+    const contents = new ContentRepository(db)
+
+    const stored = contents.upsertContent({
+      platform: 'bilibili',
+      contentId: 'BV1mil999',
+      url: 'https://www.bilibili.com/video/BV1mil999',
+      title: '卡壳处理真是这样吗？悬火哑火有什么区别【鉴定网络军事言论】',
+      author: '装甲车Machinegun',
+      authorUid: '650899373',
+      publishedAt: '2026-12-06T08:00:00.000Z',
+      raw: {}
+    })
+
+    contents.insertComments(stored.id, [
+      {
+        platformCommentId: 'mil-1',
+        parentPlatformCommentId: null,
+        text: '讲得太专业了，科普细节清晰，长知识了！',
+        likeCount: 520,
+        replyCount: 3,
+        publishedAt: null,
+        depth: 0,
+        authorName: '军迷甲',
+        replies: []
+      },
+      {
+        platformCommentId: 'mil-2',
+        parentPlatformCommentId: null,
+        text: '我新兵时候遇到过扔手雷脱手，排长一脚把他踹坑里，现实已经被安全员制服了',
+        likeCount: 227,
+        replyCount: 0,
+        publishedAt: null,
+        depth: 0,
+        authorName: '退伍老兵',
+        replies: []
+      },
+      {
+        platformCommentId: 'mil-3',
+        parentPlatformCommentId: null,
+        text: '根本不是这样处理的，这种影视片段完全不对，容易误导新人[doge]',
+        likeCount: 310,
+        replyCount: 2,
+        publishedAt: null,
+        depth: 0,
+        authorName: '教官乙',
+        replies: []
+      },
+      {
+        platformCommentId: 'mil-url',
+        parentPlatformCommentId: null,
+        text: 'https://b23.tv/mall-i36ez-8J6b1',
+        likeCount: 1709,
+        replyCount: 0,
+        publishedAt: null,
+        depth: 0,
+        authorName: '装甲车Machinegun',
+        replies: []
+      }
+    ])
+
+    const discussionRes = await analyzeCommentInsights(
+      { contentId: stored.id },
+      { comments: mockCommentService, contents }
+    )
+    expect(discussionRes.source.scene).toBe('discussion')
+    expect(discussionRes.stats.collapsedWaterCount).toBe(1)
+    expect(discussionRes.stats.effectiveCount).toBe(3)
+    expect(discussionRes.stats.praiseCount).toBe(1)
+    expect(discussionRes.stats.complaintCount).toBe(1)
+    // 「踹坑里」不得再误判为质疑吐槽或信任避坑维度
+    expect(discussionRes.topComplaints.some((c) => c.text.includes('踹坑里'))).toBe(false)
+    expect(discussionRes.topComplaints[0]?.id).toBe('mil-3')
+    expect(discussionRes.topPraises[0]?.id).toBe('mil-1')
+
+    const dimKeys = discussionRes.dimensions.map((d) => d.key)
+    expect(dimKeys).toContain('fact_detail')
+    expect(dimKeys).toContain('viewpoint_debate')
+    expect(dimKeys).toContain('experience_story')
+    expect(dimKeys).toContain('meme_humor')
+    expect(dimKeys).not.toContain('trust_risk')
+
+    // 切换为通用消费视角时切回 GENERAL_DIMENSIONS
+    const commerceRes = await analyzeCommentInsights(
+      { contentId: stored.id, sceneOverride: 'commerce' },
+      { comments: mockCommentService, contents }
+    )
+    expect(commerceRes.source.scene).toBe('commerce')
+    expect(commerceRes.dimensions.some((d) => d.key === 'fact_detail')).toBe(false)
+  })
 })
 
 describe('taobao/jd credentials, login checks, and search URL platform detection', () => {

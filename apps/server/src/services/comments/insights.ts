@@ -17,7 +17,9 @@ import {
   analyzeThreadInsights,
   appendThreadInsightsMarkdown,
   buildDiscussionTopicIdeas,
-  detectInsightScene
+  classifyDiscussionStance,
+  detectInsightScene,
+  DISCUSSION_DIMENSIONS
 } from './thread-insights.js'
 import {
   DEFAULT_PLACEHOLDER_RE,
@@ -92,7 +94,7 @@ const HYPOTHETICAL_COMPLAINT_RE =
   /(?:会不会|会|容易|是不是|是否)?(?:刺鼻|太浓|难闻|假滑|冲不干净|洗不掉|洗不干净|发硬|漏液|起球|过敏|烧手|伤手|智商税|踩雷|翻车|太稀|不留香|退货|缩水|褪色)(?:(?:吗|么|呢|呀|啊)?[？?]|(?:吗|么)(?:[！!。，,\s]|$))|(?:会不会|是否会?|容易)(?:刺鼻|假滑|发硬|漏液|起球|过敏|烧手|伤手|褪色|缩水)/g
 
 const COMPLAINT_RE =
-  /刺鼻|太浓|香味太重|味道太冲|难闻|香精味重|化工味|假滑|冲不干净|漂不干净|洗不掉|洗不太掉|去污一般|去渍一般|清洁力一般|清洁一般|去油污一般|洗不干净|发硬|漏液|漏了|洒了|破损|起球|过敏|发痒|红疹|烧手|伤手|蜕皮|脱皮|智商税|踩雷|避雷|不好用|难用|翻车|太稀|稀得像水|像水一样|不留香|没香味|没味道|散味快|一般般|很一般|失望|太坑|好坑|很坑|坑人|差评|退货|退款|发错货|少发|漏发|缩水|褪色|掉色|太贵|不划算|不值|不好闻|不柔顺|不推荐|不温和|拉胯|敷衍|割韭菜|虚假宣传|货不对板|质量差|做工差|售后差|客服差|(?<![不没无])坑/g
+  /刺鼻|太浓|香味太重|味道太冲|难闻|香精味重|化工味|假滑|冲不干净|漂不干净|洗不掉|洗不太掉|去污一般|去渍一般|清洁力一般|清洁一般|去油污一般|洗不干净|发硬|漏液|漏了|洒了|破损|起球|过敏|发痒|红疹|烧手|伤手|蜕皮|脱皮|智商税|踩雷|避雷|不好用|难用|翻车|太稀|稀得像水|像水一样|不留香|没香味|没味道|散味快|一般般|很一般|失望|太坑|好坑|很坑|坑人|坑爹|踩坑|真坑|巨坑|血坑|差评|退货|退款|发错货|少发|漏发|缩水|褪色|掉色|太贵|不划算|不值|不好闻|不柔顺|不推荐|不温和|拉胯|敷衍|割韭菜|虚假宣传|货不对板|质量差|做工差|售后差|客服差/g
 
 const CONTRAST_NEGATIVE_RE =
   /(?:但是|不过|就是|可惜|唯一缺点|美中不足).{0,14}(?:一般|偏浓|偏贵|差了点|不够|有点滑|有点稀|不太行|不行|弱|偏淡|难冲|费水)/
@@ -118,7 +120,7 @@ const GENERAL_DIMENSIONS: readonly DimensionDef[] = [
   ['experience', '使用体验与细节', /体验|手感|外观|颜值|设计|尺寸|大小|重量|方便|顺手|操作|安装|怎么用|舒服|细节|声音|噪音|屏幕|颜色|气味|味道|贴合|便携|日常/],
   ['value_price', '性价比与价格', /性价比|便宜|实惠|划算|价格|太贵|贵了|多少钱|值不值|超值|平替|优惠|活动|满减|降价|回购|囤货|预算|物超所值/],
   ['service_logistics', '包装物流与售后', /包装|物流|快递|发货|破损|漏发|少发|发错|退货|退款|换货|售后|客服|保修|质保|赠品/],
-  ['trust_risk', '信任与避坑顾虑', /正品|真假|品牌|官方|旗舰店|靠谱|智商税|踩雷|避雷|坑|水军|刷单|广告|推广|恰饭|夸大|虚假|安全|过敏|适合|推荐吗|真实/]
+  ['trust_risk', '信任与避坑顾虑', /正品|真假|品牌|官方|旗舰店|靠谱|智商税|踩雷|避雷|避坑|踩坑|太坑|坑人|水军|刷单|广告|推广|恰饭|夸大|虚假|安全|过敏|适合|推荐吗|真实/]
 ]
 
 const DAILY_CARE_FAQ_BUCKETS: readonly FaqBucketDef[] = [
@@ -227,6 +229,8 @@ export function parsePastedReviewsText(rawText: string): ParsedReviewItem[] {
 function isWaterComment(text: string): boolean {
   const trimmed = text.trim()
   if (!trimmed) return true
+  // 纯外链推广（如 UP 主置顶带货链接）不含有效评论语义，自动折叠
+  if (/^https?:\/\/\S+$/i.test(trimmed)) return true
   const core = trimmed.replace(/[\s\p{P}\p{S}]+/gu, '')
   if (core.length === 0) return true
   if (/[？?]/.test(trimmed)) return false
@@ -545,9 +549,28 @@ export async function analyzeCommentInsights(
         : 'general'
       : requestedCategory
 
-  const dimensionDefs = category === 'daily_care' ? DAILY_CARE_DIMENSIONS : GENERAL_DIMENSIONS
+  const detectedScene = detectInsightScene({
+    mode,
+    platform,
+    category,
+    productName: input.productName,
+    title,
+    texts: effectiveRaw.map((c) => c.text)
+  })
+  const scene: CommentInsightScene =
+    input.sceneOverride && input.sceneOverride !== 'auto' ? input.sceneOverride : detectedScene
+
+  const dimensionDefs =
+    category === 'daily_care'
+      ? DAILY_CARE_DIMENSIONS
+      : scene === 'discussion'
+        ? DISCUSSION_DIMENSIONS
+        : GENERAL_DIMENSIONS
   const enriched: EnrichedComment[] = effectiveRaw.map((item) => {
-    const stance = classifyStance(item.text)
+    const stance =
+      scene === 'discussion'
+        ? classifyDiscussionStance(item.text, STRONG_QUESTION_RE.test(item.text))
+        : classifyStance(item.text)
     const dimensions = dimensionDefs.filter(([, , re]) => re.test(item.text)).map(([key]) => key)
     return { ...item, parentId: item.parentId ?? null, stance, dimensions, score: computeSignalScore(item, dimensions) }
   })
@@ -565,16 +588,6 @@ export async function analyzeCommentInsights(
     questionCount: questions.length,
     neutralCount: enriched.length - praises.length - complaints.length - questions.length
   }
-  const detectedScene = detectInsightScene({
-    mode,
-    platform,
-    category,
-    productName: input.productName,
-    title,
-    texts: effectiveRaw.map((c) => c.text)
-  })
-  const scene: CommentInsightScene =
-    input.sceneOverride && input.sceneOverride !== 'auto' ? input.sceneOverride : detectedScene
   const dimensions = buildDimensionSummaries(enriched, dimensionDefs)
   const faqItems = buildFaqItems(enriched, category, scene)
   const threadInsights = analyzeThreadInsights(enriched, stats, rawItems, scene)
