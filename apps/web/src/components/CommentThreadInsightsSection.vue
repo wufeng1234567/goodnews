@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
 import type { CommentHotVoiceSummary, CommentThreadDebateItem } from '@/api/resources'
 
 const props = defineProps<{
@@ -14,12 +14,48 @@ const STANCE_LABEL: Record<CommentThreadDebateItem['rootStance'], string> = {
   neutral: '中立'
 }
 
+const expandedMap = ref<Record<string, boolean>>({})
 const debates = computed(() => props.threadDebates ?? [])
 const hasContent = computed(() => Boolean(props.hotVoice) || debates.value.length > 0)
+
+watch(
+  () => props.threadDebates,
+  () => {
+    expandedMap.value = {}
+  }
+)
 
 function pctWidth(pct: number): string {
   const clamped = Math.max(0, Math.min(100, Math.round(pct)))
   return `${clamped}%`
+}
+
+function isExpanded(rootId: string): boolean {
+  return Boolean(expandedMap.value[rootId])
+}
+
+function toggleExpand(rootId: string): void {
+  expandedMap.value = {
+    ...expandedMap.value,
+    [rootId]: !expandedMap.value[rootId]
+  }
+}
+
+function isLongText(text: string, limit: number): boolean {
+  const trimmed = text.trim()
+  if (trimmed.length > limit) return true
+  const lineBreaks = trimmed.match(/\n/g)?.length ?? 0
+  return lineBreaks >= 3
+}
+
+function hasOverflowContent(item: CommentThreadDebateItem): boolean {
+  if (isLongText(item.rootText, 110)) return true
+  return item.topReplies.slice(0, 2).some((rep) => isLongText(rep.text, 80))
+}
+
+function formatCardText(text: string, expanded: boolean): string {
+  if (expanded) return text
+  return text.replace(/\n{2,}/g, '\n').trim()
 }
 </script>
 
@@ -67,7 +103,10 @@ function pctWidth(pct: number): string {
         <span class="cti-count">{{ debates.length }}</span>
       </header>
 
-      <div class="cti-cards">
+      <div
+        class="cti-cards"
+        :class="{ 'is-single': debates.length === 1, 'is-pair': debates.length === 2 }"
+      >
         <article v-for="item in debates" :key="item.rootId" class="cti-card">
           <div class="cti-card__top">
             <span class="cti-kind" :class="`is-${item.kind}`">{{ item.kindLabel }}</span>
@@ -79,7 +118,9 @@ function pctWidth(pct: number): string {
             </span>
           </div>
 
-          <p class="cti-root">{{ item.rootText }}</p>
+          <p class="cti-root" :class="{ 'is-clamped': !isExpanded(item.rootId) }">
+            {{ formatCardText(item.rootText, isExpanded(item.rootId)) }}
+          </p>
 
           <div v-if="item.topReplies.length > 0" class="cti-replies">
             <div v-for="rep in item.topReplies.slice(0, 2)" :key="rep.id" class="cti-reply">
@@ -87,9 +128,26 @@ function pctWidth(pct: number): string {
               <span class="cti-stance is-mini" :class="`is-${rep.stance}`">
                 {{ STANCE_LABEL[rep.stance] }}
               </span>
-              <span class="cti-reply__text">{{ rep.text }}</span>
+              <span
+                class="cti-reply__text"
+                :class="{ 'is-clamped': !isExpanded(item.rootId) }"
+              >
+                {{ formatCardText(rep.text, isExpanded(item.rootId)) }}
+              </span>
               <span class="cti-meta">{{ rep.likeCount }} 赞</span>
             </div>
+          </div>
+
+          <div v-if="hasOverflowContent(item)" class="cti-card__toggle-row">
+            <button
+              type="button"
+              class="cti-expand-btn"
+              :aria-expanded="isExpanded(item.rootId)"
+              :title="isExpanded(item.rootId) ? '收起长评原文，恢复紧凑卡片视图' : '展开查看完整父评与楼中楼长文'"
+              @click="toggleExpand(item.rootId)"
+            >
+              {{ isExpanded(item.rootId) ? '收起' : '展开全文' }}
+            </button>
           </div>
 
           <p v-if="item.takeaway" class="cti-takeaway">结论：{{ item.takeaway }}</p>
@@ -137,10 +195,16 @@ function pctWidth(pct: number): string {
   padding: 0 6px; border-radius: 999px; background: var(--os-bg-subtle);
   color: var(--os-text-3); font-size: 10.5px; font-weight: 600;
 }
-.cti-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(270px, 1fr)); gap: 8px; }
+.cti-cards {
+  columns: 280px 3; column-gap: 8px; margin-bottom: -8px;
+}
+.cti-cards.is-single { columns: 1; }
+.cti-cards.is-pair { columns: 280px 2; }
 .cti-card {
-  padding: 9px 11px; border-radius: 8px; border: 1px solid var(--os-border-soft);
-  background: var(--gn-card); display: flex; flex-direction: column; gap: 6px;
+  display: inline-flex; flex-direction: column; gap: 6px; width: 100%; box-sizing: border-box;
+  vertical-align: top; break-inside: avoid; -webkit-column-break-inside: avoid;
+  margin-bottom: 8px; padding: 9px 11px; border-radius: 8px;
+  border: 1px solid var(--os-border-soft); background: var(--gn-card);
 }
 .cti-card__top { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .cti-kind {
@@ -153,24 +217,38 @@ function pctWidth(pct: number): string {
 
 .cti-stance {
   padding: 1px 6px; border-radius: 4px; font-size: 10.5px;
-  background: var(--os-bg-subtle); color: var(--os-text-3); white-space: nowrap;
+  background: var(--os-bg-subtle); color: var(--os-text-3); white-space: nowrap; flex: none;
 }
 .cti-stance.is-praise { background: var(--dsw-static-green-100); color: var(--os-success); }
 .cti-stance.is-complaint { background: var(--dsw-static-red-50); color: var(--os-danger); }
 .cti-stance.is-question { background: var(--dsw-static-amber-100); color: var(--os-warn); }
-.cti-stance.is-mini { font-size: 10px; padding: 0 5px; }
+.cti-stance.is-mini { font-size: 10px; padding: 0 5px; margin-top: 2px; }
 
 .cti-root {
   margin: 0; font-size: 12px; color: var(--os-text); line-height: 1.48;
   word-break: break-word; white-space: pre-wrap;
 }
+.cti-root.is-clamped {
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; line-clamp: 4;
+  overflow: hidden;
+}
 .cti-replies {
   display: flex; flex-direction: column; gap: 4px; padding-left: 8px;
   border-left: 2px solid var(--os-border-soft);
 }
-.cti-reply { display: flex; align-items: baseline; gap: 5px; font-size: 11.5px; line-height: 1.45; }
+.cti-reply { display: flex; align-items: flex-start; gap: 5px; font-size: 11.5px; line-height: 1.45; }
 .cti-arrow { color: var(--os-primary); font-weight: 700; flex: none; }
-.cti-reply__text { color: var(--os-text-2); flex: 1; min-width: 0; word-break: break-word; }
+.cti-reply__text { color: var(--os-text-2); flex: 1; min-width: 0; word-break: break-word; white-space: pre-wrap; }
+.cti-reply__text.is-clamped {
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3;
+  overflow: hidden;
+}
+.cti-card__toggle-row { display: flex; justify-content: flex-end; }
+.cti-expand-btn {
+  padding: 1px 6px; border: none; border-radius: 4px; background: transparent;
+  color: var(--os-primary); font-size: 11px; font-weight: 500; cursor: pointer; line-height: 1.4;
+}
+.cti-expand-btn:hover { background: var(--gn-accent-soft); }
 .cti-takeaway {
   margin: 0; padding: 5px 8px; border-radius: 6px; background: var(--os-bg-subtle);
   font-size: 11.5px; color: var(--os-text-2); line-height: 1.45;
