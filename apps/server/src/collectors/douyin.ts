@@ -38,17 +38,33 @@ async function jitterDelay(minMs: number, maxMs: number, signal: AbortSignal): P
 export function parseDouyinUrl(input: string): string | null { return input.match(SHARE_URL)?.[0] ?? null }
 
 export function extractAwemeId(url: string): string | null {
-  const direct = url.match(/\/(?:video|note)\/(\d{6,})/)
+  const trimmed = url.trim()
+  if (/^\d{6,}$/.test(trimmed)) return trimmed
+  const direct = trimmed.match(/\/(?:video|note|slides|aweme\/detail)\/(\d{6,})/)
   if (direct?.[1]) return direct[1]
-  // 精选页/发现页通过查询参数携带视频 ID：?modal_id=7706972902813420838
+  // 精选页/发现页/接口链接通过查询参数携带视频 ID：?modal_id=7706972902813420838
   try {
-    const modal = new URL(url).searchParams.get('modal_id')
-    return modal && /^\d{6,}$/.test(modal) ? modal : null
+    const parsed = new URL(trimmed)
+    const qid =
+      parsed.searchParams.get('modal_id') ??
+      parsed.searchParams.get('aweme_id') ??
+      parsed.searchParams.get('item_id')
+    return qid && /^\d{6,}$/.test(qid) ? qid : null
   } catch { return null }
 }
 
 export async function resolveDouyinUrl(url: string, signal: AbortSignal): Promise<string> {
-  if (!/(?:v\.douyin\.com|iesdouyin\.com)/i.test(url)) return url
+  try {
+    const host = new URL(url).hostname.toLowerCase()
+    const isShortOrShareHost =
+      host === 'v.douyin.com' ||
+      host.endsWith('.v.douyin.com') ||
+      host === 'iesdouyin.com' ||
+      host.endsWith('.iesdouyin.com')
+    if (!isShortOrShareHost) return url
+  } catch {
+    return url
+  }
   try {
     const res = await fetch(url, { redirect: 'follow', headers: { 'user-agent': MOBILE_UA }, signal })
     return res.url || url
@@ -212,7 +228,7 @@ export function parseDouyinComment(raw: unknown, parentId: string | null = null)
 
 export type DouyinCommentsResult = {
   comments: CollectedComment[]; totalFetched: number; warnings: string[]
-  nextCursor: string | null; fetchStats: CommentFetchStats
+  nextCursor: string | null; fetchStats: CommentFetchStats; contentMeta?: DouyinShareMeta
 }
 
 export type DouyinCommentsOptions = {
@@ -305,7 +321,7 @@ export async function fetchDouyinComments(options: DouyinCommentsOptions): Promi
   const cookie = mergeCookie(options.cookie, `ttwid=${ttwid}`)
   const withSession = hasSession(options.cookie)
   const canBrowserFallback = Boolean(
-    options.includeReplies && !withSession && (options.browserFallbackFn || (process.env.NODE_ENV !== 'test' && options.enableBrowserFallback))
+    !withSession && (options.browserFallbackFn || (process.env.NODE_ENV !== 'test' && options.enableBrowserFallback))
   )
 
   const comments: CollectedComment[] = []
@@ -387,40 +403,50 @@ export async function fetchDouyinComments(options: DouyinCommentsOptions): Promi
 
   if (sortMode !== 'latest') comments.sort((a, b) => b.likeCount + b.replyCount * 2 - (a.likeCount + a.replyCount * 2))
 
-  if (options.includeReplies && !rateLimited && (replyRootsCap > 0 || Boolean(httpBlockedError))) {
-    const withReplies = comments.filter((c) => c.replyCount > 0)
-    const httpHasReplies = comments.some((c) => c.replies.length > 0)
-    const needBrowserFallback = Boolean(httpBlockedError) || comments.length === 0 || (withReplies.length > 0 && !httpHasReplies)
+  let browserContentMeta: DouyinShareMeta | undefined
+  const withReplies = comments.filter((c) => c.replyCount > 0)
+  const httpHasReplies = comments.some((c) => c.replies.length > 0)
+  const needReplyRoots = options.includeReplies && replyRootsCap > 0 && withReplies.length > 0 && !httpHasReplies
+  const needBrowserFallback =
+    !rateLimited &&
+    canBrowserFallback &&
+    (Boolean(httpBlockedError) || comments.length === 0 || needReplyRoots)
 
-    if (!withSession && canBrowserFallback && needBrowserFallback) {
-      try {
-        const fallbackFn = options.browserFallbackFn ?? fetchDouyinCommentsViaBrowser
-        const browserRes = await fallbackFn({
-          awemeId: options.awemeId, maxComments: options.maxComments, includeReplies: options.includeReplies,
-          signal: options.signal, sortMode, maxReplyRoots: replyRootsCap, maxReplyPagesPerRoot: replyPagesPerRootCap,
-          ...(options.cookie ? { cookie: options.cookie } : {}), ...(options.profileDir ? { profileDir: options.profileDir } : {}),
-          onRiskTriggered: () => recordDouyinRiskCooldown()
-        })
-        mergeBrowserFallbackComments(comments, browserRes.comments, options.maxComments, sortMode !== 'latest')
-        replyRootsExpanded += browserRes.replyRootsExpanded
-        replyRequestsFetched += browserRes.replyRequestsFetched
-        totalRequestsUsed += browserRes.requestsUsed
-        if (!warnings.includes('douyin_browser_assisted')) warnings.push('douyin_browser_assisted')
-        for (const w of browserRes.warnings) if (!warnings.includes(w)) warnings.push(w)
-      } catch (err) {
-        const code = err && typeof err === 'object' && 'code' in err ? String(err.code) : ''
-        if (code === 'PLATFORM_BLOCKED' || code === 'RATE_LIMITED') { recordDouyinRiskCooldown(); throw err }
-        if (code === 'CANCELLED') throw err
-        if (comments.length > 0) {
-          if (!warnings.includes('douyin_replies_need_login')) warnings.push('douyin_replies_need_login')
-        } else if (httpBlockedError) { recordDouyinRiskCooldown(); throw httpBlockedError }
-        else throw err
-      }
-    } else if (withReplies.length > 0 && !withSession) {
+  if (needBrowserFallback) {
+    try {
+      const fallbackFn = options.browserFallbackFn ?? fetchDouyinCommentsViaBrowser
+      const effectiveReplyRoots = options.includeReplies ? replyRootsCap : 0
+      const browserRes = await fallbackFn({
+        awemeId: options.awemeId, maxComments: options.maxComments, includeReplies: options.includeReplies,
+        signal: options.signal, sortMode, maxReplyRoots: effectiveReplyRoots, maxReplyPagesPerRoot: replyPagesPerRootCap,
+        ...(options.cookie ? { cookie: options.cookie } : {}),
+        ...(options.cookie && options.profileDir ? { profileDir: options.profileDir } : {}),
+        onRiskTriggered: () => recordDouyinRiskCooldown()
+      })
+      mergeBrowserFallbackComments(comments, browserRes.comments, options.maxComments, sortMode !== 'latest')
+      replyRootsExpanded += browserRes.replyRootsExpanded
+      replyRequestsFetched += browserRes.replyRequestsFetched
+      totalRequestsUsed += browserRes.requestsUsed
+      if (browserRes.contentMeta) browserContentMeta = browserRes.contentMeta
+      if (!warnings.includes('douyin_browser_assisted')) warnings.push('douyin_browser_assisted')
+      for (const w of browserRes.warnings) if (!warnings.includes(w)) warnings.push(w)
+    } catch (err) {
+      const code = err && typeof err === 'object' && 'code' in err ? String(err.code) : ''
+      if (code === 'PLATFORM_BLOCKED' || code === 'RATE_LIMITED') { recordDouyinRiskCooldown(); throw err }
+      if (code === 'CANCELLED') throw err
+      if (comments.length > 0) {
+        if (options.includeReplies && withReplies.length > 0 && !warnings.includes('douyin_replies_need_login')) {
+          warnings.push('douyin_replies_need_login')
+        }
+      } else if (httpBlockedError) { recordDouyinRiskCooldown(); throw httpBlockedError }
+      else throw err
+    }
+  } else if (options.includeReplies && !rateLimited && replyRootsCap > 0 && withReplies.length > 0) {
+    if (!withSession) {
       if (!warnings.includes('douyin_replies_need_login')) warnings.push('douyin_replies_need_login')
-    } else if (withReplies.length > 0) {
+    } else {
       for (const comment of withReplies.slice(0, replyRootsCap)) {
-        if (options.signal.aborted) break
+        if (options.signal.aborted || rateLimited || getDouyinCooldownUntil()) break
         const remainingRequests = requestBudget - totalRequestsUsed
         if (remainingRequests <= 0) {
           if (hasExplicitRequestBudget && !warnings.includes('request_budget_reached')) warnings.push('request_budget_reached')
@@ -432,8 +458,15 @@ export async function fetchDouyinComments(options: DouyinCommentsOptions): Promi
           totalRequestsUsed += res.requestsUsed; replyRequestsFetched += res.requestsUsed
           if (res.requestsUsed > 0) replyRootsExpanded += 1
           mergeReplyList(comment.replies, res.replies, sortMode !== 'latest')
-        } catch {
+        } catch (err) {
           totalRequestsUsed += 1
+          const code = err && typeof err === 'object' && 'code' in err ? String(err.code) : ''
+          if (code === 'CANCELLED') throw err
+          if (code === 'RATE_LIMITED' || code === 'PLATFORM_BLOCKED' || getDouyinCooldownUntil()) {
+            rateLimited = true
+            if (!warnings.includes('douyin_rate_limited')) warnings.push('douyin_rate_limited')
+            break
+          }
           if (!warnings.includes('douyin_replies_failed')) warnings.push('douyin_replies_failed')
         }
       }
@@ -447,7 +480,8 @@ export async function fetchDouyinComments(options: DouyinCommentsOptions): Promi
       sortMode, parentPagesFetched, maxParentPages: parentPageCap, replyRootsExpanded,
       maxReplyRoots: replyRootsCap, replyRequestsFetched, totalRequestsUsed, requestBudget,
       parentCommentsCount: comments.length, replyCommentsCount
-    }
+    },
+    ...(browserContentMeta ? { contentMeta: browserContentMeta } : {})
   }
 }
 
@@ -459,7 +493,7 @@ export type DouyinShareMeta = {
 
 const GENERIC_DOUYIN_TITLE_RE = /^(?:在?抖音.*记录美好生活|抖音|验证码|安全验证)/i
 
-function findAwemeMeta(value: unknown, awemeId: string, depth = 0): DouyinShareMeta | null {
+export function findAwemeMeta(value: unknown, awemeId: string, depth = 0): DouyinShareMeta | null {
   if (!value || typeof value !== 'object' || depth > 12) return null
   if (Array.isArray(value)) {
     for (const child of value) { const found = findAwemeMeta(child, awemeId, depth + 1); if (found) return found }
@@ -470,7 +504,11 @@ function findAwemeMeta(value: unknown, awemeId: string, depth = 0): DouyinShareM
     (typeof rec.desc === 'string' ? rec.desc.trim() : '') ||
     (typeof rec.preview_title === 'string' ? rec.preview_title.trim() : '') ||
     (typeof rec.item_title === 'string' ? rec.item_title.trim() : '')
-  const itemAwemeId = asString(rec.aweme_id) || asString(rec.awemeId)
+  const rawItemId = rec.aweme_id ?? rec.awemeId
+  const itemAwemeId =
+    typeof rawItemId === 'number' && Number.isFinite(rawItemId)
+      ? String(rawItemId)
+      : asString(rawItemId).trim()
   const authorRec = asRecord(rec.author)
   const nickname = asString(authorRec.nickname).trim() || null
   const authorSecUid = asString(authorRec.sec_uid).trim() || null
@@ -484,7 +522,8 @@ function findAwemeMeta(value: unknown, awemeId: string, depth = 0): DouyinShareM
   const hasStats = s.digg_count !== undefined || s.comment_count !== undefined || s.collect_count !== undefined || s.share_count !== undefined
 
   const title = desc || (itemAwemeId === awemeId && nickname ? `${nickname} 的抖音作品` : '')
-  if (title && (itemAwemeId === awemeId || itemAwemeId || nickname || hasStats)) {
+  const idMatches = itemAwemeId ? itemAwemeId === awemeId : Boolean(nickname || hasStats)
+  if (title && idMatches) {
     const coverList = asArray(asRecord(asRecord(rec.video).cover).url_list)
     const imgCoverList = asArray(asRecord(asArray(rec.images)[0]).url_list)
     const coverUrl = asString(coverList[0]) || asString(imgCoverList[0]) || null
@@ -569,10 +608,10 @@ export async function fetchDouyinShareMeta(awemeId: string, signal: AbortSignal,
   const slides = await fetchIesdouyinSharePage(`/share/slides/${awemeId}/`, awemeId, guestTtwid, signal)
   if (slides) return slides
 
-  // 第二优先级：桌面分享页 RENDER_DATA / <title> 兜底
+  // 第二优先级：桌面分享页 RENDER_DATA / <title> 兜底（同样只发送匿名 ttwid，绝不携带用户登录 Cookie）
   try {
     const res = await fetch(`https://www.douyin.com/video/${awemeId}`, {
-      headers: { 'user-agent': UA, accept: 'text/html', ...(cookie ? { cookie } : {}) }, signal
+      headers: { 'user-agent': UA, accept: 'text/html', ...(guestTtwid ? { cookie: `ttwid=${guestTtwid}` } : {}) }, signal
     })
     if (!res.ok) return null
     const html = await res.text()

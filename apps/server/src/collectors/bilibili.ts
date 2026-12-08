@@ -29,19 +29,33 @@ const API = 'https://api.bilibili.com'
 export type BilibiliTarget = { bvid?: string; aid?: number }
 
 export function parseBilibiliUrl(input: string): BilibiliTarget | null {
-  let hostname = ''
+  const trimmed = input.trim()
+  let parsed: URL
   try {
-    hostname = new URL(input).hostname.toLowerCase()
+    parsed = new URL(trimmed)
   } catch {
     return null
   }
+  const hostname = parsed.hostname.toLowerCase()
   if (!/(^|\.)bilibili\.com$/.test(hostname)) return null
 
-  const bvMatch = input.match(/\/video\/(BV[0-9A-Za-z]{10})/)
-  if (bvMatch?.[1]) return { bvid: bvMatch[1] }
+  const path = parsed.pathname
+  const bvMatch =
+    path.match(/\/(?:video|list\/[^/]+)\/(bv[0-9A-Za-z]{10})/i) ??
+    trimmed.match(/\/video\/(bv[0-9A-Za-z]{10})/i)
+  if (bvMatch?.[1]) return { bvid: bvMatch[1].replace(/^bv/i, 'BV') }
 
-  const avMatch = input.match(/\/video\/av(\d+)/i)
+  const avMatch = path.match(/\/(?:video|list\/[^/]+)\/av(\d+)/i) ?? trimmed.match(/\/video\/av(\d+)/i)
   if (avMatch?.[1]) return { aid: Number(avMatch[1]) }
+
+  const qBvid = parsed.searchParams.get('bvid')?.trim()
+  if (qBvid && /^bv[0-9A-Za-z]{10}$/i.test(qBvid)) {
+    return { bvid: qBvid.replace(/^bv/i, 'BV') }
+  }
+  const qAid = parsed.searchParams.get('aid')?.trim()
+  if (qAid && /^\d+$/.test(qAid)) {
+    return { aid: Number(qAid) }
+  }
 
   return null
 }
@@ -85,6 +99,12 @@ async function getJson(
   if (response.status === 412) {
     throw collectorError('PLATFORM_BLOCKED', 'Bilibili 风控拦截（HTTP 412），已立即停机保护，请稍后重试')
   }
+  if (response.status === 403 || response.status === 429) {
+    throw collectorError('PLATFORM_BLOCKED', `Bilibili 风控或限流拦截（HTTP ${response.status}），已立即停机保护`)
+  }
+  if (response.status === 404) {
+    throw collectorError('EMPTY_RESULT', 'Bilibili 目标视频或评论资源不存在（HTTP 404）')
+  }
   if (!response.ok) {
     throw collectorError('NETWORK_TIMEOUT', `Bilibili 接口返回 HTTP ${response.status}`)
   }
@@ -93,6 +113,9 @@ async function getJson(
   const code = asNumber(payload.code, -1)
   if (code === -412 || code === -352) {
     throw collectorError('PLATFORM_BLOCKED', `Bilibili 风控拦截（${code}），已停止请求避免触发频繁风控`)
+  }
+  if (code === -403) {
+    throw collectorError('AUTH_REQUIRED', `Bilibili 访问受限或需要登录 (${code})：${asString(payload.message, '权限不足')}`)
   }
   if (code !== 0) {
     throw collectorError('EMPTY_RESULT', `Bilibili 接口错误 (${code})：${asString(payload.message, '未知错误')}`)
@@ -293,8 +316,13 @@ export type FetchCommentsOptions = {
 
 function isBlockedError(err: unknown): boolean {
   return (
-    Boolean(err && typeof err === 'object' && 'code' in err && err.code === 'PLATFORM_BLOCKED') ||
-    (err instanceof Error && /-(?:412|352)|412/.test(err.message))
+    Boolean(
+      err &&
+        typeof err === 'object' &&
+        'code' in err &&
+        (err.code === 'PLATFORM_BLOCKED' || err.code === 'RATE_LIMITED')
+    ) ||
+    (err instanceof Error && /-(?:412|352)|HTTP 412/.test(err.message))
   )
 }
 

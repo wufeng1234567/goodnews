@@ -2,13 +2,14 @@ import { existsSync } from 'node:fs'
 import type { CommentSortMode } from '@goodnews/contracts'
 import type { Browser, BrowserContext, Page, Response } from 'playwright-core'
 import { asArray, asRecord, asString, collectorError } from './base.js'
-import { parseDouyinComment } from './douyin.js'
+import { findAwemeMeta, parseDouyinComment, type DouyinShareMeta } from './douyin.js'
 import type { CollectedComment } from './types.js'
 
 const DEFAULT_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
 const COMMENT_LIST_PATH = '/aweme/v1/web/comment/list/'
 const COMMENT_REPLY_PATH = '/aweme/v1/web/comment/list/reply/'
+const AWEME_DETAIL_PATH = '/aweme/v1/web/aweme/detail/'
 const EVAL_TIMEOUT_MS = 8_000
 
 export const DOUYIN_STALLED_SENTINEL = '__douyin_stalled__'
@@ -32,6 +33,7 @@ export type DouyinBrowserFetchResult = {
   replyRootsExpanded: number
   replyRequestsFetched: number
   requestsUsed: number
+  contentMeta?: DouyinShareMeta
 }
 
 async function jitterDelay(minMs: number, maxMs: number, signal: AbortSignal): Promise<void> {
@@ -73,7 +75,8 @@ async function openDouyinBrowserContext(
     args: ['--disable-blink-features=AutomationControlled']
   }
 
-  if (options.profileDir && existsSync(options.profileDir)) {
+  // 仅在显式提供凭证/登录态时复用持久化 profile，避免访客态意外携带本地用户 Cookie
+  if (options.profileDir && options.cookie && existsSync(options.profileDir)) {
     for (const channel of channels) {
       try {
         const context = await chromium.launchPersistentContext(options.profileDir, { ...launchOpts, channel })
@@ -197,10 +200,21 @@ export async function fetchDouyinCommentsViaBrowser(
   if (options.signal.aborted) throw collectorError('CANCELLED', '任务已取消')
   const { context, browser } = await openDouyinBrowserContext(options)
   const interceptedPayloads: Record<string, unknown>[] = []
+  let interceptedMeta: DouyinShareMeta | null = null
   let interceptedRisk: string | null = null
 
   const onResponse = (response: Response) => {
     const url = response.url()
+    if (url.includes(AWEME_DETAIL_PATH)) {
+      void response
+        .json()
+        .then((json: unknown) => {
+          const found = findAwemeMeta(json, options.awemeId)
+          if (found && !interceptedMeta) interceptedMeta = found
+        })
+        .catch(() => undefined)
+      return
+    }
     if (!url.includes(COMMENT_LIST_PATH) || url.includes(COMMENT_REPLY_PATH)) return
     void response
       .json()
@@ -285,7 +299,14 @@ export async function fetchDouyinCommentsViaBrowser(
       }
     }
 
-    return { comments, warnings: [], replyRootsExpanded, replyRequestsFetched, requestsUsed }
+    return {
+      comments,
+      warnings: [],
+      replyRootsExpanded,
+      replyRequestsFetched,
+      requestsUsed,
+      ...(interceptedMeta ? { contentMeta: interceptedMeta } : {})
+    }
   } catch (error) {
     if (options.signal.aborted) throw collectorError('CANCELLED', '任务已取消')
     if (error && typeof error === 'object' && 'code' in error) throw error

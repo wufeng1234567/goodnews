@@ -17,8 +17,6 @@ const SHORT_HOSTS = [
   'xhslink.com',
   'xhslink.cn',
   'v.douyin.com',
-  'www.iesdouyin.com',
-  'iesdouyin.com',
   'e.tb.cn',
   'm.tb.cn',
   's.tb.cn',
@@ -26,11 +24,26 @@ const SHORT_HOSTS = [
   'u.jd.com'
 ]
 
-const TB_HTML_TARGET_RE =
-  /https?:\/\/(?:item\.taobao\.com|detail\.tmall\.(?:com|hk)|chaoshi\.detail\.tmall\.com|h5\.m\.taobao\.com|a\.m\.taobao\.com|m\.intl\.taobao\.com)\/[^\s"'<>\\]+/i
+const EMBEDDED_HTML_TARGET_RE =
+  /https?:\/\/(?:item\.taobao\.com|detail\.tmall\.(?:com|hk)|chaoshi\.detail\.tmall\.com|h5\.m\.taobao\.com|a\.m\.taobao\.com|m\.intl\.taobao\.com|item\.jd\.com|item\.m\.jd\.com|npcitem\.jd\.hk)\/[^\s"'<>\\]+/i
 
-const URL_PATTERN = /https?:\/\/[^\s"'<>，。；、）】》]+/i
-const TRAILING = /[.,;:!?)\]】》。，；：！？]+$/
+const URL_PATTERN = /https?:\/\/[^\s"'<>，。；、）】》」』”’〉]+/i
+const TRAILING = /[.,;:!?)\]】》。，；：！？「」『』“”‘’〈〉]+$/
+
+const PRESERVED_QUERY_KEYS = new Set([
+  'xsec_token',
+  'xsec_source',
+  'modal_id',
+  'p',
+  'id',
+  'itemId',
+  'item_id',
+  'skuId',
+  'productId',
+  'bvid',
+  'aid',
+  'type'
+])
 
 function hostnameOf(input: string): string | null {
   try {
@@ -108,7 +121,7 @@ export async function resolveShortUrl(url: string, signal: AbortSignal): Promise
         const host = hostnameOf(current) ?? ''
         if (host.endsWith('tb.cn') || host === '3.cn' || host === 'u.jd.com') {
           const html = (await response.text().catch(() => '')).slice(0, 16_384)
-          const embedded = html.match(TB_HTML_TARGET_RE)?.[0]
+          const embedded = html.match(EMBEDDED_HTML_TARGET_RE)?.[0]
           if (embedded) {
             current = embedded.replace(TRAILING, '')
             if (!isShortUrl(current)) return current
@@ -130,10 +143,35 @@ export async function resolveShortUrl(url: string, signal: AbortSignal): Promise
   return current
 }
 
-/** 统一入口：抽链接 → 展开短链，返回可用于平台解析的最终 URL */
+/** 剥离受支持平台链接中的广告追踪参数，仅保留解析/鉴权所需的必要查询参数 */
+export function stripTrackingQueryParams(url: string): string {
+  if (!detectPlatformByUrl(url)) return url
+  try {
+    const parsed = new URL(url)
+    if (!parsed.search) return url
+    const nextParams = new URLSearchParams()
+    let changed = false
+    for (const [key, value] of parsed.searchParams.entries()) {
+      if (PRESERVED_QUERY_KEYS.has(key)) {
+        nextParams.append(key, value)
+      } else {
+        changed = true
+      }
+    }
+    if (!changed) return url
+    const search = nextParams.toString()
+    parsed.search = search ? `?${search}` : ''
+    return parsed.toString()
+  } catch {
+    return url
+  }
+}
+
+/** 统一入口：抽链接 → 展开短链 → 清理追踪参数，返回可用于平台解析的最终 URL */
 export async function normalizeSourceUrl(input: string, signal: AbortSignal): Promise<string> {
   const extracted = extractFirstUrl(input.trim()) ?? input.trim()
-  return resolveShortUrl(extracted, signal)
+  const resolved = await resolveShortUrl(extracted, signal)
+  return stripTrackingQueryParams(resolved)
 }
 
 /** 判断一段文本是否包含本服务支持的平台链接 */
