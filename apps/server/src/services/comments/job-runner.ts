@@ -55,6 +55,15 @@ export class JobRunner {
   get(id: string): JobView | null {
     const row = this.db.prepare('SELECT * FROM jobs WHERE id = ?').get(id) as JobRow | undefined
     if (!row) return null
+    let cursor: Record<string, unknown> = {}
+    try {
+      const parsed: unknown = JSON.parse(row.cursor_json)
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        cursor = parsed as Record<string, unknown>
+      }
+    } catch {
+      cursor = {}
+    }
     return {
       id: row.id,
       type: row.type,
@@ -62,7 +71,7 @@ export class JobRunner {
       progress: row.progress,
       total: row.total,
       error: row.error,
-      cursor: JSON.parse(row.cursor_json) as Record<string, unknown>,
+      cursor,
       createdAt: row.created_at,
       updatedAt: row.updated_at
     }
@@ -74,7 +83,7 @@ export class JobRunner {
 
     const row = this.get(id)
     if (!row) return false
-    if (row.status === 'completed' || row.status === 'failed') return false
+    if (row.status === 'completed' || row.status === 'failed' || row.status === 'cancelled') return false
 
     this.update(id, { status: 'cancelled', error: '用户取消' })
     return true
@@ -85,24 +94,31 @@ export class JobRunner {
     if (!job) return false
     if (!['cancelled', 'failed', 'interrupted', 'completed'].includes(job.status)) return false
 
-    const stored = job.cursor as {
-      url?: string
-      maxComments?: number
-      includeReplies?: boolean
-      cursor?: string | null
-    }
+    const stored = job.cursor as Partial<FetchPreviewInput> & { cursor?: string | null }
     if (!stored.url || typeof stored.cursor !== 'string' || stored.cursor.length === 0) {
       return false
     }
 
+    const nextInput: FetchPreviewInput = {
+      url: stored.url,
+      maxComments: stored.maxComments ?? 20,
+      includeReplies: stored.includeReplies ?? true,
+      cursor: stored.cursor,
+      ...(stored.xhsMode ? { xhsMode: stored.xhsMode } : {}),
+      ...(stored.ecomMode ? { ecomMode: stored.ecomMode } : {}),
+      ...(stored.reviewFilter ? { reviewFilter: stored.reviewFilter } : {}),
+      ...(stored.sortMode ? { sortMode: stored.sortMode } : {}),
+      ...(stored.maxParentPages !== undefined ? { maxParentPages: stored.maxParentPages } : {}),
+      ...(stored.maxReplyRoots !== undefined ? { maxReplyRoots: stored.maxReplyRoots } : {}),
+      ...(stored.maxReplyPagesPerRoot !== undefined
+        ? { maxReplyPagesPerRoot: stored.maxReplyPagesPerRoot }
+        : {}),
+      ...(stored.maxTotalRequests !== undefined ? { maxTotalRequests: stored.maxTotalRequests } : {})
+    }
+
     this.update(id, { status: 'queued', error: null })
     queueMicrotask(() => {
-      void this.run(id, {
-        url: stored.url as string,
-        maxComments: stored.maxComments ?? 20,
-        includeReplies: stored.includeReplies ?? true,
-        cursor: stored.cursor as string
-      })
+      void this.run(id, nextInput)
     })
     return true
   }
@@ -139,6 +155,9 @@ export class JobRunner {
   }
 
   private async run(id: string, input: FetchPreviewInput): Promise<void> {
+    const initial = this.get(id)
+    if (!initial || initial.status === 'cancelled') return
+
     const controller = new AbortController()
     this.active.set(id, controller)
     this.update(id, { status: 'running', progress: 5 })
@@ -148,6 +167,7 @@ export class JobRunner {
         input,
         controller.signal,
         (fetched, nextCursor) => {
+          if (controller.signal.aborted || this.get(id)?.status === 'cancelled') return
           const reference = Math.min(Math.max(input.maxComments, 1), 2_000)
           this.update(id, {
             progress: Math.min(95, Math.max(5, Math.round((fetched / reference) * 90))),
@@ -157,6 +177,10 @@ export class JobRunner {
         },
         { timeoutMs: 0 }
       )
+      if (controller.signal.aborted || this.get(id)?.status === 'cancelled') {
+        this.update(id, { status: 'cancelled', error: '用户取消' })
+        return
+      }
       this.update(id, {
         status: 'completed',
         progress: 100,

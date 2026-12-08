@@ -130,9 +130,44 @@ function mapRecordSummary(row: RecordListRow): CollectRecordSummary {
   }
 }
 
+function escapeLikePattern(q: string): string {
+  return q.replace(/[\\%_]/g, (ch) => `\\${ch}`)
+}
+
 function isPlaceholderContentTitle(title: string | null | undefined): boolean {
   const trimmed = (title ?? '').trim()
-  return !trimmed || /^(?:抖音视频|小红书笔记|淘宝商品|京东商品)\s+\S+$/.test(trimmed)
+  if (!trimmed) return true
+  return (
+    /^(?:抖音视频|小红书笔记|淘宝\/天猫商品|天猫商品|淘宝商品|京东商品)(?:\s+\S+)?$/.test(trimmed) ||
+    trimmed === '小红书笔记（详情接口未返回）' ||
+    trimmed === '未命名视频' ||
+    trimmed === '商品详情页'
+  )
+}
+
+function serializeSafeRawJson(raw: Record<string, unknown>, maxLen = 200_000): string {
+  const initial = JSON.stringify(raw)
+  if (initial.length <= maxLen) return initial
+  const trimmed: Record<string, unknown> = { ...raw }
+  const entries = Object.entries(trimmed)
+    .map(([key, val]) => [key, JSON.stringify(val)?.length ?? 0] as const)
+    .sort((a, b) => b[1] - a[1])
+  for (const [key] of entries) {
+    const val = trimmed[key]
+    if (typeof val === 'string' && val.length > 2_000) {
+      trimmed[key] = `${val.slice(0, 2_000)}…`
+    } else if (Array.isArray(val) && val.length > 20) {
+      trimmed[key] = val.slice(0, 20)
+    } else if (val && typeof val === 'object') {
+      trimmed[key] = '[truncated]'
+    }
+    const next = JSON.stringify(trimmed)
+    if (next.length <= maxLen) return next
+  }
+  if (typeof trimmed.desc === 'string') {
+    return JSON.stringify({ desc: trimmed.desc.slice(0, 1_000), truncated: true })
+  }
+  return JSON.stringify({ truncated: true })
 }
 
 export class ContentRepository {
@@ -143,15 +178,31 @@ export class ContentRepository {
     meta?: { fetchStats?: CommentFetchStats; warnings?: string[] }
   ): StoredContent {
     const existing = this.db
-      .prepare('SELECT id, title, author, author_uid, published_at FROM contents WHERE platform = ? AND content_id = ?')
+      .prepare('SELECT id, title, author, author_uid, published_at, raw_json FROM contents WHERE platform = ? AND content_id = ?')
       .get(content.platform, content.contentId) as
-      | { id: string; title: string | null; author: string | null; author_uid: string | null; published_at: string | null }
+      | {
+          id: string
+          title: string | null
+          author: string | null
+          author_uid: string | null
+          published_at: string | null
+          raw_json: string | null
+        }
       | undefined
 
     const collectedAt = new Date().toISOString()
-    const rawJson = JSON.stringify(content.raw ?? {}).slice(0, 200_000)
 
     if (existing) {
+      const prevRaw = safeParseJson<Record<string, unknown>>(existing.raw_json, {})
+      const incomingRaw = content.raw && typeof content.raw === 'object' ? content.raw : {}
+      const mergedRaw =
+        Object.keys(incomingRaw).length === 0
+          ? prevRaw
+          : {
+              ...prevRaw,
+              ...Object.fromEntries(Object.entries(incomingRaw).filter(([, v]) => v !== undefined))
+            }
+      const rawJson = serializeSafeRawJson(mergedRaw)
       const nextTitle =
         isPlaceholderContentTitle(content.title) &&
         existing.title &&
@@ -202,6 +253,7 @@ export class ContentRepository {
       }
     }
 
+    const rawJson = serializeSafeRawJson(content.raw ?? {})
     const id = randomUUID()
     this.db
       .prepare(
@@ -293,6 +345,11 @@ export class ContentRepository {
         inserted += runOne(comment)
         for (const reply of comment.replies) inserted += runOne(reply)
       }
+      if (inserted > 0) {
+        this.db
+          .prepare('UPDATE contents SET insights_json = NULL, insights_updated_at = NULL WHERE id = ?')
+          .run(contentLocalId)
+      }
     })
 
     write(comments)
@@ -334,9 +391,9 @@ export class ContentRepository {
       binds.push(params.platform.trim())
     }
     if (params.q?.trim()) {
-      const pat = `%${params.q.trim()}%`
+      const pat = `%${escapeLikePattern(params.q.trim())}%`
       conds.push(
-        '(COALESCE(c.title, \'\') LIKE ? OR COALESCE(c.author, \'\') LIKE ? OR COALESCE(c.author_uid, \'\') LIKE ? OR c.url LIKE ? OR c.content_id LIKE ? OR c.id LIKE ?)'
+        "(COALESCE(c.title, '') LIKE ? ESCAPE '\\' OR COALESCE(c.author, '') LIKE ? ESCAPE '\\' OR COALESCE(c.author_uid, '') LIKE ? ESCAPE '\\' OR c.url LIKE ? ESCAPE '\\' OR c.content_id LIKE ? ESCAPE '\\' OR c.id LIKE ? ESCAPE '\\')"
       )
       binds.push(pat, pat, pat, pat, pat, pat)
     }
@@ -407,6 +464,9 @@ export class ContentRepository {
   }
 
   listComments(contentLocalId: string, limit = 100_000): StoredComment[] {
+    const safeLimit = Number.isFinite(limit)
+      ? Math.min(Math.max(1, Math.floor(limit)), 100_000)
+      : 100_000
     const rows = this.db
       .prepare(
         `SELECT
@@ -417,7 +477,7 @@ export class ContentRepository {
          ORDER BY depth ASC, like_count DESC
          LIMIT ?`
       )
-      .all(contentLocalId, limit) as CommentRowDb[]
+      .all(contentLocalId, safeLimit) as CommentRowDb[]
 
     return rows.map(mapCommentRow)
   }
@@ -454,9 +514,9 @@ export class ContentRepository {
     else if (params.level === 'reply') conds.push('parent_platform_id IS NOT NULL')
 
     if (params.q?.trim()) {
-      const pat = `%${params.q.trim()}%`
+      const pat = `%${escapeLikePattern(params.q.trim())}%`
       conds.push(
-        '(text LIKE ? OR COALESCE(author_name, \'\') LIKE ? OR COALESCE(author_uid, \'\') LIKE ? OR COALESCE(ip_location, \'\') LIKE ? OR COALESCE(author_meta_json, \'\') LIKE ?)'
+        "(text LIKE ? ESCAPE '\\' OR COALESCE(author_name, '') LIKE ? ESCAPE '\\' OR COALESCE(author_uid, '') LIKE ? ESCAPE '\\' OR COALESCE(ip_location, '') LIKE ? ESCAPE '\\' OR COALESCE(author_meta_json, '') LIKE ? ESCAPE '\\')"
       )
       binds.push(pat, pat, pat, pat, pat)
     }
@@ -470,7 +530,7 @@ export class ContentRepository {
       params.sort === 'replies'
         ? 'reply_count DESC, like_count DESC'
         : params.sort === 'time'
-          ? 'COALESCE(published_at, \'\') DESC, like_count DESC'
+          ? "CASE WHEN published_at IS NULL OR published_at = '' THEN 1 ELSE 0 END ASC, published_at DESC, like_count DESC"
           : 'like_count DESC, reply_count DESC'
 
     const limit = Math.min(Math.max(1, params.limit ?? 50), 100_000)

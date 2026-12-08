@@ -25,7 +25,7 @@ import {
   resolveDouyinUrl
 } from '../../collectors/douyin.js'
 import { fetchXiaohongshuNote } from '../../collectors/xiaohongshu.js'
-import type { ContentRepository } from '../../infra/db/repositories/content-repository.js'
+import type { ContentRepository, StoredContent } from '../../infra/db/repositories/content-repository.js'
 import type { PlatformCredentialService } from '../credentials/platform-credentials.js'
 
 export type FetchPreviewInput = {
@@ -52,6 +52,16 @@ const FETCH_TIMEOUT_MS = 180_000
 
 function countTree(comments: CollectedComment[]): number {
   return comments.reduce((sum, comment) => sum + 1 + comment.replies.length, 0)
+}
+
+function applyStoredMeta(content: CollectedContent, stored: StoredContent): CollectedContent {
+  return {
+    ...content,
+    title: stored.title || content.title,
+    author: stored.author ?? content.author ?? null,
+    authorUid: stored.authorUid ?? content.authorUid ?? null,
+    publishedAt: stored.publishedAt ?? content.publishedAt ?? null
+  }
 }
 
 export class CommentService {
@@ -123,7 +133,7 @@ export class CommentService {
       this.repo.insertComments(stored.id, fetched.comments)
 
       return {
-        content,
+        content: applyStoredMeta(content, stored),
         comments: fetched.comments,
         totalFetched: countTree(fetched.comments),
         warnings: fetched.warnings,
@@ -168,7 +178,10 @@ export class CommentService {
           : {})
       })
 
-      const share = await fetchDouyinShareMeta(awemeId, signal, cookie).catch(() => null)
+      const share =
+        (await fetchDouyinShareMeta(awemeId, signal, cookie).catch(() => null)) ??
+        fetched.contentMeta ??
+        null
       const content: CollectedContent = {
         platform: 'douyin',
         contentId: awemeId,
@@ -198,7 +211,7 @@ export class CommentService {
       this.repo.insertComments(stored.id, fetched.comments)
 
       return {
-        content,
+        content: applyStoredMeta(content, stored),
         comments: fetched.comments,
         totalFetched: countTree(fetched.comments),
         warnings: allWarnings,
@@ -253,6 +266,7 @@ export class CommentService {
       }
       return {
         ...fetched,
+        content: applyStoredMeta(fetched.content, stored),
         totalFetched: countTree(fetched.comments),
         localContentId: stored.id,
         nextCursor: null
@@ -290,7 +304,7 @@ export class CommentService {
     }
 
     return {
-      content: fetched.content,
+      content: applyStoredMeta(fetched.content, stored),
       comments: fetched.comments,
       totalFetched: fetched.totalFetched,
       warnings: fetched.warnings,

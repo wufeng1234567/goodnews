@@ -137,11 +137,11 @@ export async function commentRoutes(app: FastifyInstance, deps: CommentRouteDeps
   app.get('/comments', async (request) => {
     const { contentId, limit } = request.query as { contentId?: string; limit?: string }
     if (!contentId) throw Object.assign(new Error('缺少 contentId'), { statusCode: 400 })
-    const parsedLimit = limit ? Number(limit) : 500
-    const comments = deps.contents.listComments(
-      contentId,
-      Number.isFinite(parsedLimit) ? Math.min(parsedLimit, 100_000) : 500
-    )
+    const parsedLimit = limit !== undefined && limit !== '' ? Number(limit) : 500
+    const safeLimit = Number.isFinite(parsedLimit)
+      ? Math.min(Math.max(1, Math.floor(parsedLimit)), 100_000)
+      : 500
+    const comments = deps.contents.listComments(contentId, safeLimit)
     return { contentId, total: deps.contents.countComments(contentId), comments }
   })
 
