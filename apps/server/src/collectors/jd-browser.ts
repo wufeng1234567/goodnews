@@ -1,12 +1,24 @@
 import { existsSync } from 'node:fs'
 import type { CommentSortMode, ReviewFilter } from '@goodnews/contracts'
 import type { Browser, BrowserContext, Page, Response, chromium as PlaywrightChromium } from 'playwright-core'
-import { collectorError } from './base.js'
+import { asArray, asRecord, asString, collectorError } from './base.js'
+import {
+  acquireBrowserProfileLock,
+  prepareInteractiveProfileDir,
+  waitForHumanGateClear,
+  type BrowserGateState,
+  type BrowserStageEvent
+} from './browser-human-gate.js'
 import type { CollectedComment } from './types.js'
 
 const DEFAULT_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
-const COMMENT_URL_MARKERS = ['pc_club_productPageComments', 'productPageComments']
+const COMMENT_URL_MARKERS = [
+  'pc_club_productPageComments',
+  'productPageComments',
+  'getCommentListWithCard',
+  'commentList'
+]
 const AUTH_URL_RE = /passport\.jd\.com|plogin\.m\.jd\.com|\/new\/login\.aspx/i
 const RISK_MARKER_RE = /risk_handler|安全验证|访问过于频繁|cfe\.m\.jd\.com\/privatedomain|jcap|verify\.jd\.com/i
 const GUARDED_MAX_PAGES = 4
@@ -19,8 +31,10 @@ export type JdBrowserCaptureOptions = {
   profileDir?: string
   sortMode?: CommentSortMode
   reviewFilter?: ReviewFilter
+  interactive?: boolean
   signal: AbortSignal
   onRisk?: (reason: string) => void
+  onStatus?: (event: BrowserStageEvent) => void
 }
 
 export type JdBrowserCaptureResult = {
@@ -50,6 +64,108 @@ export function unwrapJdJsonp(raw: string): unknown | null {
     try { return JSON.parse(trimmed.slice(start + 1, end).trim()) } catch { return null }
   }
   return null
+}
+
+/** 规范化京东新版 getCommentListWithCard（result.floors[].commentInfo）为 parseJdCommentPayload 可识别结构 */
+export function normalizeJdCardPayload(raw: unknown): unknown {
+  const root = asRecord(raw)
+  if (asArray(root.comments).length > 0) return raw
+  const result = Object.keys(asRecord(root.result)).length > 0 ? asRecord(root.result) : root
+  if (asArray(result.comments).length > 0) return raw
+
+  const floors = asArray(result.floors)
+  if (floors.length === 0) return raw
+
+  const comments: Record<string, unknown>[] = []
+  for (const floor of floors) {
+    const fRec = asRecord(floor)
+    const entries: Record<string, unknown>[] = []
+    if (Object.keys(asRecord(fRec.commentInfo)).length > 0) {
+      entries.push(asRecord(fRec.commentInfo))
+    } else if (Array.isArray(fRec.data)) {
+      for (const item of fRec.data) {
+        const dRec = asRecord(item)
+        const nested = asRecord(dRec.commentInfo)
+        entries.push(Object.keys(nested).length > 0 ? nested : dRec)
+      }
+    } else if (Object.keys(asRecord(asRecord(fRec.data).commentInfo)).length > 0) {
+      entries.push(asRecord(asRecord(fRec.data).commentInfo))
+    } else if (fRec.commentData || fRec.commentId) {
+      entries.push(fRec)
+    }
+
+    for (const ci of entries) {
+      const content = (asString(ci.commentData) || asString(ci.content)).trim()
+      const after = asRecord(ci.afterUserComment)
+      const repliesRaw = asArray(ci.subComments).length > 0 ? asArray(ci.subComments) : asArray(ci.replies)
+      if (!content && Object.keys(after).length === 0 && repliesRaw.length === 0) continue
+
+      const skuText = (asString(ci.productSpecifications) || asString(ci.productColor)).trim()
+      comments.push({
+        id: ci.commentId ?? ci.id,
+        guid: ci.guid ?? ci.commentId ?? ci.id,
+        content,
+        creationTime: ci.commentDate ?? ci.creationTime,
+        nickname: ci.userNickName ?? ci.nickname,
+        userId: ci.userId ?? ci.userPin ?? ci.pin,
+        userImageUrl: ci.userImgUrl ?? ci.userImageUrl,
+        location: ci.location ?? ci.ipLocation,
+        userLevel: ci.userLevel ?? ci.userLevelName,
+        plusAvailable: ci.plusAvailable,
+        score: ci.commentScore ?? ci.score,
+        usefulVoteCount: ci.praiseCnt ?? ci.usefulVoteCount,
+        replyCount: ci.replyCnt ?? ci.replyCount,
+        referenceName: ci.referenceName ?? ci.wareName,
+        ...(skuText ? { productColor: skuText } : {}),
+        ...(asArray(ci.wareAttribute).length > 0 ? { wareAttribute: ci.wareAttribute } : {}),
+        ...(Object.keys(after).length > 0 ? { afterUserComment: after } : {}),
+        ...(repliesRaw.length > 0
+          ? {
+              replies: repliesRaw.map((r) => {
+                const rr = asRecord(r)
+                return {
+                  id: rr.commentId ?? rr.id,
+                  content: rr.commentData ?? rr.content,
+                  nickname: rr.userNickName ?? rr.nickname,
+                  userId: rr.userId ?? rr.userPin ?? rr.pin,
+                  creationTime: rr.commentDate ?? rr.creationTime,
+                  usefulVoteCount: rr.praiseCnt ?? rr.usefulVoteCount
+                }
+              })
+            }
+          : {})
+      })
+    }
+  }
+
+  if (comments.length === 0) return raw
+  const summary = Object.keys(asRecord(result.productCommentSummary)).length > 0
+    ? result.productCommentSummary
+    : asRecord(result.commentSummary)
+  const tags = asArray(result.hotCommentTagStatistics).length > 0
+    ? result.hotCommentTagStatistics
+    : asArray(result.commentTags)
+  return {
+    comments,
+    productCommentSummary: summary,
+    hotCommentTagStatistics: tags
+  }
+}
+
+export function hasJdComments(payload: unknown): boolean {
+  const rec = asRecord(payload)
+  return (
+    asArray(rec.comments).length > 0 ||
+    asArray(asRecord(rec.result).comments).length > 0 ||
+    asArray(asRecord(rec.data).comments).length > 0
+  )
+}
+
+function isJdAuthPayload(payload: unknown, rawText: string): boolean {
+  const rec = asRecord(payload)
+  const code = rec.code !== undefined && rec.code !== null ? String(rec.code).trim() : ''
+  if (code === '3') return true
+  return /not\s*login|未登录|请先?登录/i.test(`${asString(rec.msg)} ${asString(rec.message)} ${rawText.slice(0, 400)}`)
 }
 
 /** 识别京东登录跳转与 risk_handler / 安全验证风控门；绝不尝试破解验证码。 */
@@ -91,23 +207,35 @@ async function openJdContext(
 ): Promise<{ context: BrowserContext; browser: Browser | null }> {
   const channels = ['chrome', 'msedge'] as const
   const launchOpts = {
-    headless: process.env.JD_HEADLESS !== '0',
+    headless: options.interactive ? false : process.env.JD_HEADLESS !== '0',
     viewport: { width: 1280, height: 900 },
     userAgent: DEFAULT_UA,
     args: ['--disable-blink-features=AutomationControlled']
   }
 
-  if (options.profileDir && existsSync(options.profileDir)) {
+  const persistentDir = options.interactive
+    ? prepareInteractiveProfileDir(options.profileDir)
+    : options.profileDir && existsSync(options.profileDir)
+      ? options.profileDir
+      : undefined
+
+  if (persistentDir) {
     for (const channel of channels) {
       try {
-        const context = await chromium.launchPersistentContext(options.profileDir, { ...launchOpts, channel })
+        const context = await chromium.launchPersistentContext(persistentDir, { ...launchOpts, channel })
         await applyStealth(context)
         return { context, browser: null }
       } catch { /* next channel */ }
     }
+    if (options.interactive && !options.cookie) {
+      throw collectorError(
+        'CAPABILITY_UNAVAILABLE',
+        '未能启动 Chrome/Edge 持久化窗口（请确认已安装浏览器且没有其他采集窗口正在占用目录）'
+      )
+    }
   }
 
-  if (!options.cookie) {
+  if (!options.cookie && !options.interactive) {
     throw collectorError('AUTH_REQUIRED', '京东受限评论模式需要隔离浏览器登录态或 Cookie，也可改用默认轻量采集或「评价文本导入」')
   }
 
@@ -115,7 +243,9 @@ async function openJdContext(
     try {
       const browser = await chromium.launch({ ...launchOpts, channel })
       const context = await browser.newContext({ userAgent: DEFAULT_UA })
-      await context.addCookies(toJdPlaywrightCookies(options.cookie))
+      if (options.cookie) {
+        await context.addCookies(toJdPlaywrightCookies(options.cookie))
+      }
       await applyStealth(context)
       return { context, browser }
     } catch { /* next channel */ }
@@ -125,13 +255,32 @@ async function openJdContext(
 }
 
 async function inspectJdPageGate(page: Page): Promise<JdGateCheck> {
-  const snippet = await page
+  const probed = await page
     .evaluate(() => {
-      const body = (globalThis as unknown as { document?: { body?: { innerText?: string } } }).document?.body
-      return (body?.innerText ?? '').slice(0, 1500)
+      const doc = (globalThis as unknown as {
+        document?: { body?: { innerText?: string }; querySelector: (s: string) => unknown }
+      }).document
+      const text = (doc?.body?.innerText ?? '').slice(0, 1500)
+      const hasLoginModal = Boolean(
+        doc?.querySelector(
+          'iframe[src*="passport"], iframe[src*="plogin"], .ui-dialog .login-box, #dialog_login, [class*="login-dialog"], [class*="loginModal"]'
+        )
+      )
+      return { text, hasLoginModal }
     })
-    .catch(() => '')
-  return detectJdGate({ url: page.url(), text: snippet })
+    .catch(() => ({ text: '', hasLoginModal: false }))
+  if (probed.hasLoginModal) {
+    return { kind: 'auth', reason: '检测到京东登录弹窗，请在浏览器窗口完成登录' }
+  }
+  return detectJdGate({ url: page.url(), text: probed.text })
+}
+
+function toBrowserGateState(gate: JdGateCheck): BrowserGateState {
+  if (gate.kind === 'ok') return { kind: 'ok' }
+  return {
+    kind: gate.kind,
+    reason: gate.reason ?? (gate.kind === 'risk' ? '请在浏览器窗口完成京东安全验证' : '请在浏览器窗口登录京东账号')
+  }
 }
 
 async function clickFirstVisible(page: Page, patterns: RegExp[]): Promise<boolean> {
@@ -218,26 +367,32 @@ export function cleanJdTitle(raw: string): string | undefined {
   return cleaned
 }
 
-/** 京东受限评论浏览器被动抓包器：遇 risk_handler 零重试即停并触发 2h 冷却。 */
+/** 京东受限评论浏览器被动抓包器：非交互模式遇 risk_handler 零重试即停并触发 2h 冷却；交互模式前置弹窗等待人工完成验证。 */
 export async function captureJdReviewsInBrowser(
   options: JdBrowserCaptureOptions
 ): Promise<JdBrowserCaptureResult> {
   if (options.signal.aborted) throw collectorError('CANCELLED', '任务已取消')
 
+  const releaseLock = options.interactive
+    ? await acquireBrowserProfileLock(options.profileDir ?? 'jd-interactive', options.signal)
+    : null
   const maxPages = Math.min(GUARDED_MAX_PAGES, Math.max(1, Math.floor(options.maxPages ?? 3)))
-  const { chromium } = await import('playwright-core')
-  const { context, browser } = await openJdContext(chromium, options)
 
+  let context: BrowserContext | null = null
+  let browser: Browser | null = null
+  let gateWaiting = false
+  let authHintFromApi = false
+  let didAutoAuthRedirect = false
   const payloads: unknown[] = []
   const pendingParses: Promise<void>[] = []
   let riskTriggered = false
   let riskReason = ''
 
   const triggerRisk = (reason: string) => {
-    if (riskTriggered) return
+    if (gateWaiting || riskTriggered) return
     riskTriggered = true
     riskReason = reason
-    options.onRisk?.(reason)
+    if (!options.interactive) options.onRisk?.(reason)
   }
 
   const onResponse = (response: Response) => {
@@ -251,36 +406,125 @@ export async function captureJdReviewsInBrowser(
     const task = response.text().then((text) => {
       if (RISK_MARKER_RE.test(text)) { triggerRisk('京东评价响应包含安全验证/风控提示'); return }
       const parsed = unwrapJdJsonp(text)
-      if (parsed) payloads.push(parsed)
+      if (!parsed) return
+      const normalized = normalizeJdCardPayload(parsed)
+      if (isJdAuthPayload(parsed, text)) {
+        authHintFromApi = true
+        return
+      }
+      if (hasJdComments(normalized)) {
+        payloads.push(normalized)
+      }
     }).catch(() => undefined)
     pendingParses.push(task)
   }
 
   const closeAll = async () => {
-    await context.close().catch(() => undefined)
+    await context?.close().catch(() => undefined)
     if (browser) await browser.close().catch(() => undefined)
   }
   const onAbort = () => { void closeAll() }
-  options.signal.addEventListener('abort', onAbort, { once: true })
 
   try {
+    const { chromium } = await import('playwright-core')
+    const opened = await openJdContext(chromium, options)
+    context = opened.context
+    browser = opened.browser
+    context.on('page', (newPage) => { newPage.on('response', onResponse) })
+    options.signal.addEventListener('abort', onAbort, { once: true })
+
+    const resolveGate = async (initialGate: JdGateCheck, reopenReviewTab = false): Promise<JdGateCheck> => {
+      if (initialGate.kind === 'ok' || !options.interactive) return initialGate
+      gateWaiting = true
+      try {
+        await waitForHumanGateClear({
+          page,
+          initialState: toBrowserGateState(initialGate) as Exclude<BrowserGateState, { kind: 'ok' }>,
+          inspect: async () => toBrowserGateState(await inspectJdPageGate(page)),
+          signal: options.signal,
+          onStatus: options.onStatus
+        })
+      } finally {
+        gateWaiting = false
+      }
+      riskTriggered = false
+      riskReason = ''
+      if (!page.url().includes(options.skuId)) {
+        await page.goto(options.url, { waitUntil: 'domcontentloaded', timeout: 45_000 })
+        await page.waitForTimeout(randomInt(1_200, 1_900))
+        if (reopenReviewTab) {
+          await clickFirstVisible(page, [/商品评价/, /全部评价/, /评价\s*\d*/])
+          await page.waitForTimeout(randomInt(1_100, 1_700))
+        }
+      }
+      return inspectJdPageGate(page)
+    }
+
     const page = context.pages()[0] ?? (await context.newPage())
     page.on('response', onResponse)
+    options.onStatus?.({ message: '正在打开京东商品页…' })
     await page.goto(options.url, { waitUntil: 'domcontentloaded', timeout: 45_000 })
     await page.waitForTimeout(randomInt(1_200, 1_900))
 
-    const initialGate = await inspectJdPageGate(page)
+    const initialGate = await resolveGate(await inspectJdPageGate(page))
     if (initialGate.kind === 'risk') {
+      riskTriggered = false
       triggerRisk(initialGate.reason ?? '京东触发安全验证')
       throw collectorError('PLATFORM_BLOCKED', `京东触发安全验证（${riskReason}），已立即停机并进入 2 小时冷却`)
     }
     if (initialGate.kind === 'auth') {
       throw collectorError('AUTH_REQUIRED', initialGate.reason ?? '京东跳转登录页')
     }
+    if (options.interactive && riskTriggered) {
+      riskTriggered = false
+      riskReason = ''
+    }
 
+    options.onStatus?.({ message: '正在切换并抓取商品评价…', needsHuman: false })
     const title = cleanJdTitle(await page.title().catch(() => ''))
-    await clickFirstVisible(page, [/商品评价/, /全部评价/])
-    await page.waitForTimeout(randomInt(1_400, 2_200))
+    const openReviewSection = async () => {
+      await clickFirstVisible(page, [/商品评价/, /全部评价/, /评价\s*\d*/])
+      await page.waitForTimeout(randomInt(1_400, 2_200))
+      if (payloads.length === 0) {
+        await page.mouse.move(640, 480).catch(() => undefined)
+        await page.mouse.wheel(0, randomInt(600, 950))
+        await page.waitForTimeout(randomInt(1_000, 1_600))
+      }
+    }
+    await openReviewSection()
+    await Promise.allSettled(pendingParses)
+
+    if (options.interactive && payloads.length === 0 && !didAutoAuthRedirect) {
+      const hasUnauthPrompt =
+        authHintFromApi ||
+        (await page
+          .evaluate(() => {
+            const doc = (globalThis as unknown as {
+              document?: { body?: { innerText?: string }; querySelectorAll: (s: string) => { length: number } }
+            }).document
+            if (!doc || doc.querySelectorAll('.comment-item').length > 0) return false
+            return /你好，请登录|请登录后查看|请先登录/.test((doc.body?.innerText ?? '').slice(0, 1500))
+          })
+          .catch(() => false))
+      if (hasUnauthPrompt) {
+        didAutoAuthRedirect = true
+        authHintFromApi = false
+        await page.goto(
+          `https://passport.jd.com/new/login.aspx?ReturnUrl=${encodeURIComponent(options.url)}`,
+          { waitUntil: 'domcontentloaded', timeout: 45_000 }
+        )
+        const postAuthGate = await resolveGate(
+          { kind: 'auth', reason: '京东评价需要登录后读取，请在浏览器窗口扫码或登录京东账号' },
+          true
+        )
+        if (postAuthGate.kind === 'risk') {
+          riskTriggered = false
+          triggerRisk(postAuthGate.reason ?? '京东触发安全验证')
+          throw collectorError('PLATFORM_BLOCKED', `京东触发安全验证（${riskReason}），已立即停机并进入 2 小时冷却`)
+        }
+        await openReviewSection()
+      }
+    }
 
     const filterClicks: Partial<Record<ReviewFilter, RegExp[]>> = {
       negative: [/差评/],
@@ -298,15 +542,22 @@ export async function captureJdReviewsInBrowser(
 
     let step = 0
     while (!options.signal.aborted && !riskTriggered && payloads.length < maxPages && step < maxPages) {
-      const gate = await inspectJdPageGate(page)
+      let gate = await inspectJdPageGate(page)
+      if (gate.kind !== 'ok' && options.interactive && payloads.length < maxPages) {
+        gate = await resolveGate(gate, true)
+        if (gate.kind === 'ok') continue
+      }
       if (gate.kind === 'risk') { triggerRisk(gate.reason ?? '京东翻页命中风控校验'); break }
       if (gate.kind === 'auth') {
         if (payloads.length === 0) throw collectorError('AUTH_REQUIRED', gate.reason ?? '京东需要登录')
         break
       }
       const beforeCount = payloads.length
-      const nextClicked = await clickFirstVisible(page, [/下一页/, /加载更多/])
-      if (!nextClicked) await page.mouse.wheel(0, randomInt(650, 1_050))
+      const nextClicked = await clickFirstVisible(page, [/下一页/, /加载更多/, /查看更多评价/])
+      if (!nextClicked) {
+        await page.mouse.move(640, 480).catch(() => undefined)
+        await page.mouse.wheel(0, randomInt(650, 1_050))
+      }
       await page.waitForTimeout(randomInt(2_200, 3_800))
       step += 1
       if (payloads.length === beforeCount && !nextClicked) break
@@ -333,5 +584,6 @@ export async function captureJdReviewsInBrowser(
   } finally {
     options.signal.removeEventListener('abort', onAbort)
     await closeAll()
+    releaseLock?.()
   }
 }

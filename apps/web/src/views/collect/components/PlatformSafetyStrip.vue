@@ -111,31 +111,68 @@ const isEcomMode = computed(() => !props.isCreatorMode && (props.detectedPlatfor
 
     <slot />
 
-    <div v-if="isXhsMode" class="pss-mode">
-      <div class="pss-tip">
-        <span>免登录仅提正文与图文，0 封号风险</span>
-        <button type="button" class="pss-link" @click="emit('go-review-import')">改用零风控文本导入</button>
+    <div v-if="isXhsMode" class="pss-mode pss-ecom">
+      <div class="pss-ecom__row">
+        <span class="pss-ecom__label">采集方式</span>
+        <div class="pss-seg" role="radiogroup" aria-label="小红书采集方式">
+          <button
+            type="button"
+            class="pss-seg__btn"
+            :class="{ 'is-active': xhsMode === 'safe_note_only' }"
+            :disabled="loading"
+            title="免登录仅提笔记正文与图文，零风控"
+            @click="emit('update:xhsMode', 'safe_note_only')"
+          >
+            仅提正文
+          </button>
+          <button
+            type="button"
+            class="pss-seg__btn"
+            :class="{ 'is-active': xhsMode === 'guarded_comments' }"
+            :disabled="loading"
+            title="自动弹出独立浏览器窗口，首次扫码登录后自动抓取热评与楼中楼（单次上限60条）"
+            @click="emit('update:xhsMode', 'guarded_comments')"
+          >
+            窗口登录采评
+          </button>
+        </div>
+        <button type="button" class="pss-link pss-link--right" @click="emit('go-review-import')">文本导入</button>
       </div>
-      <label class="pss-check" title="需在设置页绑定非主力小号，单次硬封顶 60 条，遇风控立即熔断">
-        <input type="checkbox" :checked="xhsMode === 'guarded_comments'" :disabled="loading" @change="emit('update:xhsMode', ($event.target as HTMLInputElement).checked ? 'guarded_comments' : 'safe_note_only')" />
-        <span>受限模式抓评论（≤60条，禁用主号）</span>
-      </label>
     </div>
 
     <div v-else-if="isEcomMode" class="pss-mode pss-ecom">
       <div class="pss-ecom__row">
+        <span class="pss-ecom__label">采集方式</span>
+        <div class="pss-seg" role="radiogroup" aria-label="电商采集方式">
+          <button
+            type="button"
+            class="pss-seg__btn"
+            :class="{ 'is-active': ecomMode === 'safe_probe' }"
+            :disabled="loading"
+            title="不弹窗、不登录，仅探测公开商品信息"
+            @click="emit('update:ecomMode', 'safe_probe')"
+          >
+            轻量探测
+          </button>
+          <button
+            type="button"
+            class="pss-seg__btn"
+            :class="{ 'is-active': ecomMode === 'guarded_comments' }"
+            :disabled="loading"
+            title="自动打开独立浏览器窗口，首次登录或验证后自动返回商品页抓取评价"
+            @click="emit('update:ecomMode', 'guarded_comments')"
+          >
+            弹窗自动采评
+          </button>
+        </div>
         <span class="pss-ecom__label">评价筛选</span>
         <div class="pss-seg" role="radiogroup" aria-label="电商评价筛选">
           <button v-for="opt in REVIEW_FILTER_OPTIONS" :key="opt.value" type="button" class="pss-seg__btn" :class="{ 'is-active': reviewFilter === opt.value }" :disabled="loading" @click="emit('update:reviewFilter', opt.value)">
             {{ opt.label }}
           </button>
         </div>
-        <button type="button" class="pss-link pss-link--right" @click="emit('go-review-import')">改用零风控文本导入</button>
+        <button type="button" class="pss-link pss-link--right" @click="emit('go-review-import')">文本导入</button>
       </div>
-      <label class="pss-check" title="默认安全探测或改用文本/JSON导入，仅需在设置绑定非主力小号后低频使用">
-        <input type="checkbox" :checked="ecomMode === 'guarded_comments'" :disabled="loading" @change="emit('update:ecomMode', ($event.target as HTMLInputElement).checked ? 'guarded_comments' : 'safe_probe')" />
-        <span>启用小号低频取评（高风控）</span>
-      </label>
     </div>
 
     <div v-else-if="detectedPlatform && !isCreatorMode" class="pss-hint">
@@ -166,10 +203,6 @@ const isEcomMode = computed(() => !props.isCreatorMode && (props.detectedPlatfor
 .pss-badge.is-red { background: var(--dsw-static-red-50); color: var(--os-danger); }
 .pss-badge.is-red .pss-badge__dot { background: var(--os-danger); }
 .pss-mode { display: flex; flex-direction: column; gap: 6px; }
-.pss-tip {
-  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
-  padding: 6px 10px; border-radius: 8px; background: var(--dsw-static-amber-100); color: var(--os-warn); font-size: 12px;
-}
 .pss-ecom { padding: 8px 10px; border-radius: 8px; background: var(--os-bg-subtle); }
 .pss-ecom__row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .pss-ecom__label { font-size: 12px; color: var(--os-text-2); font-weight: 500; white-space: nowrap; }
@@ -180,7 +213,6 @@ const isEcomMode = computed(() => !props.isCreatorMode && (props.detectedPlatfor
 }
 .pss-seg__btn:hover:not(:disabled) { color: var(--os-text); }
 .pss-seg__btn.is-active { background: var(--os-text); color: var(--gn-card); font-weight: 500; }
-.pss-check { display: inline-flex; align-items: center; gap: 6px; padding-left: 2px; font-size: 12px; color: var(--os-text-3); cursor: pointer; }
 .pss-link {
   border: none; background: transparent; padding: 0; color: var(--os-primary);
   font-size: 12px; font-weight: 500; cursor: pointer; white-space: nowrap;

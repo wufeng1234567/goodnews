@@ -4,6 +4,13 @@ import type { Browser, BrowserContext, Page, Response, chromium as PlaywrightChr
 import type { CollectedComment, CollectedContent } from './types.js'
 import { asArray, asRecord, asString, collectorError } from './base.js'
 import {
+  acquireBrowserProfileLock,
+  prepareInteractiveProfileDir,
+  waitForHumanGateClear,
+  type BrowserGateState,
+  type BrowserStageEvent
+} from './browser-human-gate.js'
+import {
   expandGuardedReplyButtons,
   extractRenderedXhsDomComments,
   readNoteFromState
@@ -342,7 +349,9 @@ export type XiaohongshuFetchOptions = {
   maxReplyRoots?: number
   cookie?: string
   profileDir?: string
+  interactive?: boolean
   onProgress?: (fetched: number) => void
+  onStatus?: (event: BrowserStageEvent) => void
   fetchPublicNoteFn?: typeof fetchXiaohongshuPublicNote
 }
 
@@ -364,31 +373,62 @@ async function applyAntiDetectStealth(context: BrowserContext): Promise<void> {
   })
 }
 
+async function inspectXhsPageGate(page: Page, interactive?: boolean): Promise<BrowserGateState> {
+  const currentUrl = page.url().toLowerCase()
+  if (currentUrl.includes('captcha') || currentUrl.includes('verify') || currentUrl.includes('website-login/error')) {
+    return { kind: 'risk', reason: '小红书弹出安全校验，请在浏览器窗口完成后继续' }
+  }
+  if (LOGIN_MARKERS.some((marker) => currentUrl.includes(marker))) {
+    return { kind: 'auth', reason: '请在浏览器窗口扫码或登录小红书账号' }
+  }
+  if (!interactive) return { kind: 'ok' }
+  const hasModal = await page
+    .evaluate(() => {
+      const doc = (globalThis as unknown as { document?: { querySelector: (s: string) => unknown } }).document
+      return doc
+        ? Boolean(
+            doc.querySelector('.login-container, .login-modal, [class*="login-mask"] .qrcode-img, [class*="captcha-container"]')
+          )
+        : false
+    })
+    .catch(() => false)
+  return hasModal === true ? { kind: 'auth', reason: '检测到小红书登录弹窗，请在浏览器窗口扫码登录' } : { kind: 'ok' }
+}
+
 async function openContext(
   chromium: typeof PlaywrightChromium,
   options: XiaohongshuFetchOptions
 ): Promise<{ context: BrowserContext; browser: Browser | null }> {
   const channels = ['chrome', 'msedge'] as const
   const launchOptions = {
-    headless: process.env.XHS_HEADLESS !== '0',
+    headless: options.interactive ? false : process.env.XHS_HEADLESS !== '0',
     viewport: { width: 1280, height: 900 },
     userAgent: DEFAULT_UA,
     args: ['--disable-blink-features=AutomationControlled']
   }
 
-  if (options.profileDir && existsSync(options.profileDir)) {
+  const persistentDir = options.interactive
+    ? prepareInteractiveProfileDir(options.profileDir)
+    : options.profileDir && existsSync(options.profileDir)
+      ? options.profileDir
+      : undefined
+
+  if (persistentDir) {
     for (const channel of channels) {
       try {
-        const context = await chromium.launchPersistentContext(options.profileDir, { ...launchOptions, channel })
+        const context = await chromium.launchPersistentContext(persistentDir, { ...launchOptions, channel })
         await applyAntiDetectStealth(context)
         return { context, browser: null }
       } catch {
         // 尝试下一个内核
       }
     }
+    if (options.interactive && !options.cookie) {
+      throw collectorError('CAPABILITY_UNAVAILABLE', '未能启动 Chrome/Edge 持久化窗口，请关闭占用目录的其他采集窗口后重试')
+    }
   }
 
-  if (!options.cookie) {
+  if (!options.cookie && !options.interactive) {
     throw collectorError('AUTH_REQUIRED', '受限评论模式未找到小红书小号登录态，建议直接切回默认免登录正文模式或使用「评价文本导入」')
   }
 
@@ -396,7 +436,7 @@ async function openContext(
     try {
       const browser = await chromium.launch({ ...launchOptions, channel })
       const context = await browser.newContext({ userAgent: DEFAULT_UA })
-      await context.addCookies(toXhsPlaywrightCookies(options.cookie))
+      if (options.cookie) await context.addCookies(toXhsPlaywrightCookies(options.cookie))
       await applyAntiDetectStealth(context)
       return { context, browser }
     } catch {
@@ -441,7 +481,7 @@ export async function fetchXiaohongshuNote(options: XiaohongshuFetchOptions): Pr
     )
   }
 
-  if (!options.cookie && !(options.profileDir && existsSync(options.profileDir))) {
+  if (!options.interactive && !options.cookie && !(options.profileDir && existsSync(options.profileDir))) {
     throw collectorError(
       'AUTH_REQUIRED',
       '受限评论模式未找到小红书小号登录态，建议直接切回默认免登录正文模式或使用「评价文本导入」'
@@ -456,8 +496,12 @@ export async function fetchXiaohongshuNote(options: XiaohongshuFetchOptions): Pr
     ? Math.min(GUARDED_MAX_REPLY_CLICKS, Math.max(0, Math.floor(options.maxReplyRoots ?? GUARDED_MAX_REPLY_CLICKS)))
     : 0
 
-  const { chromium } = await import('playwright-core')
-  const { context, browser } = await openContext(chromium, options)
+  const releaseLock = options.interactive
+    ? await acquireBrowserProfileLock(options.profileDir ?? 'xhs-interactive', options.signal)
+    : null
+  let context: BrowserContext | null = null
+  let browser: Browser | null = null
+  let gateWaiting = false
   const feedPayloads: unknown[] = []
   const commentPayloads: unknown[] = []
   const subPages: XiaohongshuSubPage[] = []
@@ -475,11 +519,12 @@ export async function fetchXiaohongshuNote(options: XiaohongshuFetchOptions): Pr
     const task = response
       .json()
       .then((payload: unknown) => {
+        if (options.interactive && gateWaiting) return
         const risk = isXiaohongshuRiskPayload(payload)
         if (risk.blocked) {
           riskTriggered = true
           riskReason = risk.message || '小红书触发 300013 风控拦截'
-          recordXiaohongshuRiskCooldown(riskReason)
+          if (!options.interactive) recordXiaohongshuRiskCooldown(riskReason)
           return
         }
         if (isFeed) { feedPayloads.push(payload); return }
@@ -495,30 +540,55 @@ export async function fetchXiaohongshuNote(options: XiaohongshuFetchOptions): Pr
     pendingParses.push(task)
   }
 
-  const closeOnAbort = () => {
-    void context.close().catch(() => undefined)
-    if (browser) void browser.close().catch(() => undefined)
+  const closeAll = async () => {
+    await context?.close().catch(() => undefined)
+    if (browser) await browser.close().catch(() => undefined)
   }
-  options.signal.addEventListener('abort', closeOnAbort, { once: true })
+  const closeOnAbort = () => { void closeAll() }
 
   try {
+    const { chromium } = await import('playwright-core')
+    const opened = await openContext(chromium, options)
+    context = opened.context
+    browser = opened.browser
+    options.signal.addEventListener('abort', closeOnAbort, { once: true })
+
     const page: Page = context.pages()[0] ?? (await context.newPage())
     page.on('response', collect)
-    await page.goto(options.url, { waitUntil: 'domcontentloaded', timeout: 45_000 })
-
-    for (let attempt = 0; attempt < 16 && feedPayloads.length === 0 && !riskTriggered; attempt += 1) {
-      if (options.signal.aborted) throw collectorError('CANCELLED', '任务已取消')
-      await page.waitForTimeout(400)
+    const openAndWaitFeed = async () => {
+      await page.goto(options.url, { waitUntil: 'domcontentloaded', timeout: 45_000 })
+      for (let attempt = 0; attempt < 16 && feedPayloads.length === 0 && !riskTriggered; attempt += 1) {
+        if (options.signal.aborted) throw collectorError('CANCELLED', '任务已取消')
+        if (LOGIN_MARKERS.some((marker) => page.url().toLowerCase().includes(marker))) break
+        await page.waitForTimeout(400)
+      }
     }
+    options.onStatus?.({ message: '正在打开小红书笔记页…' })
+    await openAndWaitFeed()
 
-    const currentUrl = page.url().toLowerCase()
-    if (LOGIN_MARKERS.some((marker) => currentUrl.includes(marker))) {
-      if (currentUrl.includes('captcha') || currentUrl.includes('verify') || currentUrl.includes('error')) {
+    let gate = await inspectXhsPageGate(page, options.interactive)
+    if (gate.kind !== 'ok') {
+      if (options.interactive) {
+        gateWaiting = true
+        try {
+          await waitForHumanGateClear({
+            page, initialState: gate, inspect: () => inspectXhsPageGate(page, true),
+            signal: options.signal, onStatus: options.onStatus
+          })
+        } finally { gateWaiting = false }
+        riskTriggered = false; riskReason = ''; feedPayloads.length = 0; commentPayloads.length = 0; subPages.length = 0
+        await openAndWaitFeed()
+        gate = await inspectXhsPageGate(page, true)
+      }
+      if (gate.kind === 'risk') {
         recordXiaohongshuRiskCooldown('页面跳转安全校验/验证码')
         throw collectorError('PLATFORM_BLOCKED', '小红书弹出安全验证，已立即熔断停机并冷却 6 小时保护账号；请勿强行重试')
       }
-      throw collectorError('AUTH_REQUIRED', '小红书登录态已失效或未登录，建议切回免登录正文模式或使用「评价文本导入」')
-    }
+      if (gate.kind === 'auth') {
+        throw collectorError('AUTH_REQUIRED', '小红书登录态已失效或未登录，建议切回免登录正文模式或使用「评价文本导入」')
+      }
+    } else if (options.interactive && riskTriggered) { riskTriggered = false; riskReason = '' }
+    options.onStatus?.({ message: '正在滑动并抓取小红书评论…', needsHuman: false })
 
     let loops = 0
     let lastCount = -1
@@ -572,6 +642,7 @@ export async function fetchXiaohongshuNote(options: XiaohongshuFetchOptions): Pr
     const sortedComments = sortXhsCommentsForMode(parsed.comments, sortMode)
 
     if (riskTriggered && parsed.totalFetched === 0) {
+      recordXiaohongshuRiskCooldown(riskReason || '300013')
       throw collectorError('PLATFORM_BLOCKED', `小红书触发风控保护（${riskReason || '300013'}），已立即停机并进入 6 小时冷却`)
     }
 
@@ -616,7 +687,7 @@ export async function fetchXiaohongshuNote(options: XiaohongshuFetchOptions): Pr
     throw collectorError('PLATFORM_BLOCKED', `小红书页面加载失败：${error instanceof Error ? error.message : '未知错误'}`)
   } finally {
     options.signal.removeEventListener('abort', closeOnAbort)
-    await context.close().catch(() => undefined)
-    if (browser) await browser.close().catch(() => undefined)
+    await closeAll()
+    releaseLock?.()
   }
 }

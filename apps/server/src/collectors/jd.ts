@@ -6,6 +6,7 @@ import type {
   ReviewFilter
 } from '@goodnews/contracts'
 import { asArray, asNumber, asRecord, asString, collectorError, normalizeIpLocation } from './base.js'
+import type { BrowserStageEvent } from './browser-human-gate.js'
 import {
   captureJdReviewsInBrowser,
   cleanJdTitle,
@@ -49,10 +50,12 @@ export type JdFetchOptions = {
   maxParentPages?: number
   cookie?: string
   profileDir?: string
+  interactive?: boolean
   signal: AbortSignal
   fetchFn?: typeof fetch
   browserCaptureFn?: (opts: JdBrowserCaptureOptions) => Promise<JdBrowserCaptureResult>
   onProgress?: (fetched: number) => void
+  onStatus?: (event: BrowserStageEvent) => void
 }
 
 async function jitterDelay(minMs: number, maxMs: number, signal: AbortSignal): Promise<void> {
@@ -565,7 +568,9 @@ export async function fetchJdProductReviews(options: JdFetchOptions): Promise<Co
     try {
       res = await captureFn({
         url: canonicalUrl, skuId, maxPages: cap, cookie: options.cookie, profileDir: options.profileDir,
-        sortMode, reviewFilter, signal: options.signal, onRisk: () => recordJdRiskCooldown()
+        sortMode, reviewFilter, signal: options.signal, onRisk: () => recordJdRiskCooldown(),
+        ...(options.interactive !== undefined ? { interactive: options.interactive } : {}),
+        ...(options.onStatus ? { onStatus: options.onStatus } : {})
       })
     } catch (err) {
       if (err && typeof err === 'object' && 'code' in err && err.code === 'PLATFORM_BLOCKED') recordJdRiskCooldown()
@@ -587,6 +592,15 @@ export async function fetchJdProductReviews(options: JdFetchOptions): Promise<Co
     if (comments.length === 0 && res.domComments.length > 0) {
       mergeComments(comments, seen, res.domComments, maxComments, includeReplies)
       warnings.push('jd_dom_fallback')
+    }
+    if (!content.author && (options.fetchFn || process.env.NODE_ENV !== 'test')) {
+      const probed = await probeJdProductMeta(skuId, fetchFn, options.signal).catch(() => null)
+      if (probed && (probed.title || probed.author)) {
+        content = mergeJdContent(content, {
+          ...content, title: probed.title ?? content.title, author: probed.author ?? null,
+          ...(probed.authorUid ? { authorUid: probed.authorUid } : {})
+        }, skuId)
+      }
     }
     if (res.riskTriggered) {
       recordJdRiskCooldown()

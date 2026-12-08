@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import type { BrowserStageEvent } from '../../collectors/browser-human-gate.js'
 import type { Db } from '../../infra/db/connection.js'
 import type { CommentService, FetchPreviewInput } from './service.js'
 
@@ -113,7 +114,8 @@ export class JobRunner {
       ...(stored.maxReplyPagesPerRoot !== undefined
         ? { maxReplyPagesPerRoot: stored.maxReplyPagesPerRoot }
         : {}),
-      ...(stored.maxTotalRequests !== undefined ? { maxTotalRequests: stored.maxTotalRequests } : {})
+      ...(stored.maxTotalRequests !== undefined ? { maxTotalRequests: stored.maxTotalRequests } : {}),
+      ...(stored.interactive !== undefined ? { interactive: stored.interactive } : {})
     }
 
     this.update(id, { status: 'queued', error: null })
@@ -160,7 +162,8 @@ export class JobRunner {
 
     const controller = new AbortController()
     this.active.set(id, controller)
-    this.update(id, { status: 'running', progress: 5 })
+    let liveCursor: Record<string, unknown> = { ...input, needsHuman: false }
+    this.update(id, { status: 'running', progress: 5, cursor: liveCursor })
 
     try {
       const result = await this.comments.fetchPreview(
@@ -169,46 +172,77 @@ export class JobRunner {
         (fetched, nextCursor) => {
           if (controller.signal.aborted || this.get(id)?.status === 'cancelled') return
           const reference = Math.min(Math.max(input.maxComments, 1), 2_000)
+          const nextObj: Record<string, unknown> = {
+            ...liveCursor,
+            cursor: nextCursor,
+            needsHuman: false
+          }
+          delete nextObj.humanReason
+          liveCursor = nextObj
           this.update(id, {
             progress: Math.min(95, Math.max(5, Math.round((fetched / reference) * 90))),
             total: fetched,
-            cursor: { ...input, cursor: nextCursor }
+            cursor: liveCursor
           })
         },
-        { timeoutMs: 0 }
+        {
+          timeoutMs: 0,
+          onStatus: (event: BrowserStageEvent) => {
+            if (controller.signal.aborted || this.get(id)?.status === 'cancelled') return
+            const nextObj: Record<string, unknown> = {
+              ...liveCursor,
+              statusMessage: event.message,
+              needsHuman: Boolean(event.needsHuman),
+              ...(event.needsHuman && event.humanReason ? { humanReason: event.humanReason } : {})
+            }
+            if (!event.needsHuman) delete nextObj.humanReason
+            liveCursor = nextObj
+            this.update(id, { cursor: liveCursor })
+          }
+        }
       )
       if (controller.signal.aborted || this.get(id)?.status === 'cancelled') {
-        this.update(id, { status: 'cancelled', error: '用户取消' })
+        const stoppedCursor: Record<string, unknown> = { ...liveCursor, needsHuman: false }
+        delete stoppedCursor.humanReason
+        this.update(id, { status: 'cancelled', error: '用户取消', cursor: stoppedCursor })
         return
       }
+      const doneCursor: Record<string, unknown> = {
+        ...liveCursor,
+        ...input,
+        cursor: result.nextCursor,
+        contentId: result.localContentId,
+        content: {
+          platform: result.content.platform,
+          contentId: result.content.contentId,
+          url: result.content.url,
+          title: result.content.title,
+          author: result.content.author,
+          publishedAt: result.content.publishedAt
+        },
+        warnings: result.warnings,
+        statusMessage: '采集完成',
+        needsHuman: false
+      }
+      delete doneCursor.humanReason
       this.update(id, {
         status: 'completed',
         progress: 100,
         total: result.totalFetched,
-        cursor: {
-          ...input,
-          cursor: result.nextCursor,
-          contentId: result.localContentId,
-          content: {
-            platform: result.content.platform,
-            contentId: result.content.contentId,
-            url: result.content.url,
-            title: result.content.title,
-            author: result.content.author,
-            publishedAt: result.content.publishedAt
-          },
-          warnings: result.warnings
-        },
+        cursor: doneCursor,
         error: null
       })
     } catch (error) {
+      const failCursor: Record<string, unknown> = { ...liveCursor, needsHuman: false }
+      delete failCursor.humanReason
       if (controller.signal.aborted) {
-        this.update(id, { status: 'cancelled', error: '用户取消' })
+        this.update(id, { status: 'cancelled', error: '用户取消', cursor: failCursor })
       } else {
         const code = (error as { code?: string }).code
         this.update(id, {
           status: 'failed',
-          error: `${code ? `${code}: ` : ''}${error instanceof Error ? error.message : '未知错误'}`
+          error: `${code ? `${code}: ` : ''}${error instanceof Error ? error.message : '未知错误'}`,
+          cursor: failCursor
         })
       }
     } finally {

@@ -9,6 +9,7 @@ import type {
 import type { CollectResult } from '../../collectors/types.js'
 import type { CollectedComment, CollectedContent } from '../../collectors/types.js'
 import { collectorError } from '../../collectors/base.js'
+import type { BrowserStageEvent } from '../../collectors/browser-human-gate.js'
 import { fetchBilibiliCreatorVideos, parseBilibiliSpaceUrl } from '../../collectors/bilibili.js'
 import {
   detectPlatform,
@@ -41,6 +42,7 @@ export type FetchPreviewInput = {
   maxReplyRoots?: number
   maxReplyPagesPerRoot?: number
   maxTotalRequests?: number
+  interactive?: boolean
 }
 
 export type FetchPreviewResult = CollectResult & {
@@ -79,9 +81,10 @@ export class CommentService {
     input: FetchPreviewInput,
     externalSignal?: AbortSignal,
     onProgress?: (fetched: number, nextCursor: string | null) => void,
-    options: { timeoutMs?: number } = {}
+    options: { timeoutMs?: number; onStatus?: (event: BrowserStageEvent) => void } = {}
   ): Promise<FetchPreviewResult> {
-    const timeoutMs = options.timeoutMs ?? FETCH_TIMEOUT_MS
+    const effectiveInteractive = Boolean(input.interactive && process.env.NODE_ENV !== 'test')
+    const timeoutMs = options.timeoutMs ?? (effectiveInteractive ? 300_000 : FETCH_TIMEOUT_MS)
     const timeoutSignal = timeoutMs > 0 ? AbortSignal.timeout(timeoutMs) : null
     const signal = externalSignal
       ? timeoutSignal
@@ -244,6 +247,8 @@ export class CommentService {
               ...(input.maxParentPages !== undefined ? { maxParentPages: input.maxParentPages } : {}),
               ...(cookie ? { cookie } : {}),
               ...(profileDir ? { profileDir } : {}),
+              ...(effectiveInteractive ? { interactive: true } : {}),
+              ...(options.onStatus ? { onStatus: options.onStatus } : {}),
               signal,
               ...(onProgress ? { onProgress: (count: number) => onProgress(count, null) } : {})
             })
@@ -257,6 +262,8 @@ export class CommentService {
               ...(input.maxParentPages !== undefined ? { maxParentPages: input.maxParentPages } : {}),
               ...(cookie ? { cookie } : {}),
               ...(profileDir ? { profileDir } : {}),
+              ...(effectiveInteractive ? { interactive: true } : {}),
+              ...(options.onStatus ? { onStatus: options.onStatus } : {}),
               signal,
               ...(onProgress ? { onProgress: (count: number) => onProgress(count, null) } : {})
             })
@@ -296,6 +303,8 @@ export class CommentService {
       ...(xhsMode === 'guarded_comments' && this.dataDir
         ? { profileDir: join(this.dataDir, 'browser-profiles', 'xiaohongshu') }
         : {}),
+      ...(xhsMode === 'guarded_comments' && effectiveInteractive ? { interactive: true } : {}),
+      ...(xhsMode === 'guarded_comments' && options.onStatus ? { onStatus: options.onStatus } : {}),
       ...(onProgress ? { onProgress: (count: number) => onProgress(count, null) } : {})
     })
 

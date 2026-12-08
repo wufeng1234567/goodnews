@@ -311,13 +311,13 @@ onMounted(() => {
             :disabled="!url.trim() || loading || jobRunning"
           >
             {{
-              loading
+              loading || jobRunning
                 ? xhsMode === 'safe_note_only'
                   ? '提取中…'
                   : '采集中…'
                 : xhsMode === 'safe_note_only'
-                  ? '安全提正文'
-                  : '受限采评论'
+                  ? '提取正文'
+                  : '弹窗采评'
             }}
           </button>
         </template>
@@ -328,7 +328,7 @@ onMounted(() => {
             class="stc-btn stc-btn--primary"
             :disabled="!url.trim() || loading || jobRunning"
           >
-            {{ loading ? '探测中…' : '安全探测' }}
+            {{ loading ? '探测中…' : '轻量探测' }}
           </button>
         </template>
 
@@ -358,10 +358,10 @@ onMounted(() => {
 
           <button type="submit" class="stc-btn stc-btn--primary" :disabled="!url.trim() || loading || jobRunning">
             {{
-              loading && !jobRunning
+              loading || jobRunning
                 ? '采集中…'
                 : isEcomMode
-                  ? '低频取评'
+                  ? '弹窗采评'
                   : sortMode === 'hot'
                     ? '采热评'
                     : '采评论'
@@ -371,9 +371,17 @@ onMounted(() => {
       </form>
     </PlatformSafetyStrip>
 
-    <div v-if="job" class="stc-job" role="status">
-      <span v-if="jobRunning">后台采集中：已采集 {{ job.total }} 条（进度 {{ job.progress }}%）</span>
-      <span v-else-if="job.status === 'completed'">全量采集完成：共 {{ job.total }} 条</span>
+    <div v-if="job" class="stc-job" :class="{ 'is-human': jobRunning && job.cursor.needsHuman }" role="status">
+      <template v-if="jobRunning && job.cursor.needsHuman">
+        <span class="stc-job__human">
+          <strong>请在弹出的浏览器窗口完成操作：</strong>
+          {{ job.cursor.humanReason || job.cursor.statusMessage || '完成登录或安全验证后将自动继续采集' }}
+        </span>
+      </template>
+      <span v-else-if="jobRunning">
+        {{ job.cursor.statusMessage || '后台采集中' }}：已采集 {{ job.total }} 条（进度 {{ job.progress }}%）
+      </span>
+      <span v-else-if="job.status === 'completed'">采集完成：共 {{ job.total }} 条</span>
       <span v-else-if="job.status === 'cancelled'">已停止采集，已采集的数据仍保存在本地</span>
       <span v-else-if="job.status === 'failed'">{{ job.error ?? '采集失败' }}</span>
       <button v-if="jobRunning" type="button" class="stc-btn stc-btn--sm" @click="void stopJob()">
@@ -466,6 +474,12 @@ onMounted(() => {
   background: var(--os-bg-subtle); color: var(--os-text-2); font-size: 12.5px;
 }
 .stc-job { justify-content: space-between; }
+.stc-job.is-human {
+  border-color: var(--os-warn);
+  background: var(--dsw-static-amber-100);
+  color: var(--os-warn);
+}
+.stc-job__human { line-height: 1.5; }
 .stc-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--os-primary); animation: stc-pulse 1.1s ease-in-out infinite; }
 .stc-err { margin: 0; font-size: 12.5px; color: var(--os-danger); }
 .stc-creator {

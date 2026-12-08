@@ -25,7 +25,8 @@ const fetchSchema = z.object({
   maxParentPages: z.coerce.number().int().min(1).max(25).optional(),
   maxReplyRoots: z.coerce.number().int().min(0).max(30).optional(),
   maxReplyPagesPerRoot: z.coerce.number().int().min(1).max(5).optional(),
-  maxTotalRequests: z.coerce.number().int().min(1).max(80).optional()
+  maxTotalRequests: z.coerce.number().int().min(1).max(80).optional(),
+  interactive: z.boolean().optional()
 })
 
 const creatorSchema = z.object({
@@ -58,7 +59,8 @@ export async function commentRoutes(app: FastifyInstance, deps: CommentRouteDeps
         : {}),
       ...(input.maxTotalRequests !== undefined
         ? { maxTotalRequests: input.maxTotalRequests }
-        : {})
+        : {}),
+      ...(input.interactive !== undefined ? { interactive: input.interactive } : {})
     })
   })
 
@@ -98,7 +100,8 @@ export async function commentRoutes(app: FastifyInstance, deps: CommentRouteDeps
         : {}),
       ...(input.maxTotalRequests !== undefined
         ? { maxTotalRequests: input.maxTotalRequests }
-        : {})
+        : {}),
+      ...(input.interactive !== undefined ? { interactive: input.interactive } : {})
     })
     return reply.code(202).send({ id, status: 'queued' })
   })

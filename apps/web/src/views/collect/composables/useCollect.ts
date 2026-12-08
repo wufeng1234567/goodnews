@@ -14,7 +14,7 @@ import {
 } from '@/api/resources'
 import { detectSocialPlatform } from './detect-social-link'
 
-const POLL_INTERVAL_MS = 1500
+const POLL_INTERVAL_MS = 1000
 const BUDGET_STORAGE_KEY = 'goodnews:collect:budget:v1'
 
 export type CollectBudgetPreset = 'light' | 'standard' | 'deep'
@@ -235,15 +235,48 @@ export function useCollect() {
 
   onUnmounted(stopPolling)
 
+  async function launchInteractiveJob(input: Parameters<typeof createCommentJob>[0]): Promise<void> {
+    stopPolling()
+    job.value = null
+    result.value = null
+    loading.value = true
+    error.value = null
+    try {
+      const created = await createCommentJob(input)
+      await pollJob(created.id)
+    } catch (cause) {
+      loading.value = false
+      error.value = cause instanceof Error ? cause.message : '启动采集任务失败'
+    }
+  }
+
   async function collect(): Promise<{ localContentId: string; totalFetched: number } | null> {
     if (!url.value.trim()) return null
+    const platform = detectSocialPlatform(url.value)
+    const isEcommerce = platform === 'taobao' || platform === 'jd'
+    const useInteractiveJob =
+      (isEcommerce && ecomMode.value === 'guarded_comments') ||
+      (platform === 'xiaohongshu' && xhsMode.value === 'guarded_comments')
+
+    if (useInteractiveJob) {
+      await launchInteractiveJob({
+        url: url.value.trim(),
+        maxComments: platform === 'xiaohongshu' ? Math.min(60, maxComments.value) : maxComments.value,
+        includeReplies: includeReplies.value,
+        sortMode: sortMode.value,
+        maxParentPages: Math.min(4, maxParentPages.value),
+        interactive: true,
+        ...(platform === 'xiaohongshu' ? { xhsMode: xhsMode.value, maxReplyRoots: maxReplyRoots.value } : {}),
+        ...(isEcommerce ? { ecomMode: ecomMode.value, reviewFilter: reviewFilter.value } : {})
+      })
+      return null
+    }
+
     stopPolling()
     job.value = null
     loading.value = true
     error.value = null
     try {
-      const platform = detectSocialPlatform(url.value)
-      const isEcommerce = platform === 'taobao' || platform === 'jd'
       const res = await collectComments({
         url: url.value.trim(),
         maxComments: maxComments.value,
@@ -272,27 +305,20 @@ export function useCollect() {
   /** 一键获取所有评论：转入后台任务，持续采集直到平台没有更多评论或用户停止 */
   async function collectAll(): Promise<void> {
     if (!url.value.trim()) return
-    stopPolling()
-    job.value = null
-    result.value = null
-    loading.value = true
-    error.value = null
-    try {
-      const platform = detectSocialPlatform(url.value)
-      const isEcommerce = platform === 'taobao' || platform === 'jd'
-      const created = await createCommentJob({
-        url: url.value.trim(),
-        maxComments: 0,
-        includeReplies: includeReplies.value,
-        sortMode: sortMode.value,
-        ...(platform === 'xiaohongshu' ? { xhsMode: xhsMode.value } : {}),
-        ...(isEcommerce ? { ecomMode: ecomMode.value, reviewFilter: reviewFilter.value } : {})
-      })
-      await pollJob(created.id)
-    } catch (cause) {
-      loading.value = false
-      error.value = cause instanceof Error ? cause.message : '启动全量采集失败'
-    }
+    const platform = detectSocialPlatform(url.value)
+    const isEcommerce = platform === 'taobao' || platform === 'jd'
+    const useInteractive =
+      (isEcommerce && ecomMode.value === 'guarded_comments') ||
+      (platform === 'xiaohongshu' && xhsMode.value === 'guarded_comments')
+    await launchInteractiveJob({
+      url: url.value.trim(),
+      maxComments: 0,
+      includeReplies: includeReplies.value,
+      sortMode: sortMode.value,
+      ...(platform === 'xiaohongshu' ? { xhsMode: xhsMode.value } : {}),
+      ...(isEcommerce ? { ecomMode: ecomMode.value, reviewFilter: reviewFilter.value } : {}),
+      ...(useInteractive ? { interactive: true } : {})
+    })
   }
 
   async function pollJob(id: string) {

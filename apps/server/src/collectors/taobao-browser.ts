@@ -2,6 +2,13 @@ import { existsSync } from 'node:fs'
 import type { CommentSortMode, ReviewFilter } from '@goodnews/contracts'
 import type { Browser, BrowserContext, Page, Response, chromium as PlaywrightChromium } from 'playwright-core'
 import { asArray, asRecord, collectorError } from './base.js'
+import {
+  acquireBrowserProfileLock,
+  prepareInteractiveProfileDir,
+  waitForHumanGateClear,
+  type BrowserGateState,
+  type BrowserStageEvent
+} from './browser-human-gate.js'
 
 const DEFAULT_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
@@ -20,8 +27,10 @@ export type TaobaoBrowserCaptureOptions = {
   profileDir?: string
   sortMode?: CommentSortMode
   reviewFilter?: ReviewFilter
+  interactive?: boolean
   signal: AbortSignal
   onRisk?: (reason: string) => void
+  onStatus?: (event: BrowserStageEvent) => void
 }
 
 export type TaobaoBrowserCaptureResult = {
@@ -95,6 +104,25 @@ function hasPayloadRisk(payload: unknown): string | null {
   return typeof data.url === 'string' && RISK_URL_RE.test(data.url) ? '响应包含风控跳转链接' : null
 }
 
+export function hasTaobaoRates(payload: unknown): boolean {
+  const rec = asRecord(payload)
+  const data = asRecord(rec.data)
+  const detail = asRecord(rec.rateDetail)
+  return (
+    asArray(data.rateList).length > 0 ||
+    asArray(data.comments).length > 0 ||
+    asArray(rec.rateList).length > 0 ||
+    asArray(detail.rateList).length > 0
+  )
+}
+
+function isTaobaoAuthPayload(payload: unknown): boolean {
+  const rec = asRecord(payload)
+  return asArray(rec.ret)
+    .map(String)
+    .some((entry) => /FAIL_SYS_SESSION_EXPIRED|SESSION_EXPIRED|NOT_LOGIN|LOGIN_REQUIRED/i.test(entry))
+}
+
 async function applyStealth(context: BrowserContext): Promise<void> {
   await context.addInitScript(() => {
     try { Object.defineProperty(navigator, 'webdriver', { get: () => undefined }) } catch { /* ignore */ }
@@ -107,23 +135,35 @@ async function openTaobaoContext(
 ): Promise<{ context: BrowserContext; browser: Browser | null }> {
   const channels = ['chrome', 'msedge'] as const
   const launchOpts = {
-    headless: process.env.TB_HEADLESS !== '0',
+    headless: options.interactive ? false : process.env.TB_HEADLESS !== '0',
     viewport: { width: 1280, height: 900 },
     userAgent: DEFAULT_UA,
     args: ['--disable-blink-features=AutomationControlled']
   }
 
-  if (options.profileDir && existsSync(options.profileDir)) {
+  const persistentDir = options.interactive
+    ? prepareInteractiveProfileDir(options.profileDir)
+    : options.profileDir && existsSync(options.profileDir)
+      ? options.profileDir
+      : undefined
+
+  if (persistentDir) {
     for (const channel of channels) {
       try {
-        const context = await chromium.launchPersistentContext(options.profileDir, { ...launchOpts, channel })
+        const context = await chromium.launchPersistentContext(persistentDir, { ...launchOpts, channel })
         await applyStealth(context)
         return { context, browser: null }
       } catch { /* next channel */ }
     }
+    if (options.interactive && !options.cookie) {
+      throw collectorError(
+        'CAPABILITY_UNAVAILABLE',
+        '未能启动 Chrome/Edge 持久化窗口（请确认已安装浏览器且没有其他采集窗口正在占用目录）'
+      )
+    }
   }
 
-  if (!options.cookie) {
+  if (!options.cookie && !options.interactive) {
     throw collectorError('AUTH_REQUIRED', '淘宝受限评论模式需要已登录的隔离浏览器配置或 Cookie，也可使用「评价文本导入」')
   }
 
@@ -131,7 +171,9 @@ async function openTaobaoContext(
     try {
       const browser = await chromium.launch({ ...launchOpts, channel })
       const context = await browser.newContext({ userAgent: DEFAULT_UA })
-      await context.addCookies(toTaobaoPlaywrightCookies(options.cookie))
+      if (options.cookie) {
+        await context.addCookies(toTaobaoPlaywrightCookies(options.cookie))
+      }
       await applyStealth(context)
       return { context, browser }
     } catch { /* next channel */ }
@@ -142,13 +184,34 @@ async function openTaobaoContext(
 
 async function inspectPageGate(page: Page): Promise<TaobaoGateCheck> {
   const selectors = ['#nocaptcha', '#nc_1_wrapper', '#baxia-dialog-content']
-  const matched = await page
-    .evaluate((sels) => {
-      const doc = (globalThis as unknown as { document?: { querySelector: (s: string) => unknown } }).document
-      return doc ? sels.filter((sel) => Boolean(doc.querySelector(sel))) : ([] as string[])
-    }, selectors)
-    .catch(() => [] as string[])
-  return detectTaobaoGate({ url: page.url(), selectorsMatched: matched })
+  const loginSelectors = ['iframe[src*="login.taobao.com"]', 'iframe[src*="login.tmall.com"]', '.J_LoginBox']
+  const probed = await page
+    .evaluate(
+      ({ riskSels, authSels }) => {
+        const doc = (globalThis as unknown as { document?: { querySelector: (s: string) => unknown } }).document
+        return {
+          matched: doc ? riskSels.filter((sel) => Boolean(doc.querySelector(sel))) : ([] as string[]),
+          hasAuthModal: doc ? authSels.some((sel) => Boolean(doc.querySelector(sel))) : false
+        }
+      },
+      { riskSels: selectors, authSels: loginSelectors }
+    )
+    .catch(() => ({ matched: [] as string[], hasAuthModal: false }))
+  if (probed.matched.length > 0) {
+    return detectTaobaoGate({ url: page.url(), selectorsMatched: probed.matched })
+  }
+  if (probed.hasAuthModal) {
+    return { kind: 'auth', reason: '检测到淘宝/天猫登录弹窗，请在浏览器窗口完成登录' }
+  }
+  return detectTaobaoGate({ url: page.url(), selectorsMatched: [] })
+}
+
+function toTaobaoBrowserGateState(gate: TaobaoGateCheck): BrowserGateState {
+  if (gate.kind === 'ok') return { kind: 'ok' }
+  return {
+    kind: gate.kind,
+    reason: gate.reason ?? (gate.kind === 'risk' ? '请在浏览器窗口完成淘宝安全校验' : '请在浏览器窗口登录淘宝/天猫')
+  }
 }
 
 async function clickFirstVisible(page: Page, patterns: RegExp[]): Promise<boolean> {
@@ -177,26 +240,32 @@ export function cleanTaobaoTitle(raw: string): string | undefined {
   return cleaned
 }
 
-/** 淘宝/天猫受限评论浏览器被动抓包器：绝不破解滑块/验证码，遇风控即关窗熔断。 */
+/** 淘宝/天猫受限评论浏览器被动抓包器：绝不破解滑块/验证码，交互模式下弹窗等待人工完成验证。 */
 export async function captureTaobaoReviewsInBrowser(
   options: TaobaoBrowserCaptureOptions
 ): Promise<TaobaoBrowserCaptureResult> {
   if (options.signal.aborted) throw collectorError('CANCELLED', '任务已取消')
 
+  const releaseLock = options.interactive
+    ? await acquireBrowserProfileLock(options.profileDir ?? 'taobao-interactive', options.signal)
+    : null
   const maxPages = Math.min(GUARDED_MAX_PAGES, Math.max(1, Math.floor(options.maxPages ?? 3)))
-  const { chromium } = await import('playwright-core')
-  const { context, browser } = await openTaobaoContext(chromium, options)
 
+  let context: BrowserContext | null = null
+  let browser: Browser | null = null
+  let gateWaiting = false
+  let authHintFromApi = false
+  let didAutoAuthRedirect = false
   const payloads: unknown[] = []
   const pendingParses: Promise<void>[] = []
   let riskTriggered = false
   let riskReason = ''
 
   const triggerRisk = (reason: string) => {
-    if (riskTriggered) return
+    if (gateWaiting || riskTriggered) return
     riskTriggered = true
     riskReason = reason
-    options.onRisk?.(reason)
+    if (!options.interactive) options.onRisk?.(reason)
   }
 
   const onResponse = (response: Response) => {
@@ -213,36 +282,110 @@ export async function captureTaobaoReviewsInBrowser(
       if (!parsed) return
       const payloadRisk = hasPayloadRisk(parsed)
       if (payloadRisk) { triggerRisk(payloadRisk); return }
-      payloads.push(parsed)
+      if (isTaobaoAuthPayload(parsed)) {
+        authHintFromApi = true
+        return
+      }
+      if (hasTaobaoRates(parsed)) {
+        payloads.push(parsed)
+      }
     }).catch(() => undefined)
     pendingParses.push(task)
   }
 
   const closeAll = async () => {
-    await context.close().catch(() => undefined)
+    await context?.close().catch(() => undefined)
     if (browser) await browser.close().catch(() => undefined)
   }
   const onAbort = () => { void closeAll() }
-  options.signal.addEventListener('abort', onAbort, { once: true })
 
   try {
+    const { chromium } = await import('playwright-core')
+    const opened = await openTaobaoContext(chromium, options)
+    context = opened.context
+    browser = opened.browser
+    context.on('page', (newPage) => { newPage.on('response', onResponse) })
+    options.signal.addEventListener('abort', onAbort, { once: true })
+
+    const resolveGate = async (initialGate: TaobaoGateCheck, reopenReviewTab = false): Promise<TaobaoGateCheck> => {
+      if (initialGate.kind === 'ok' || !options.interactive) return initialGate
+      gateWaiting = true
+      try {
+        await waitForHumanGateClear({
+          page,
+          initialState: toTaobaoBrowserGateState(initialGate) as Exclude<BrowserGateState, { kind: 'ok' }>,
+          inspect: async () => toTaobaoBrowserGateState(await inspectPageGate(page)),
+          signal: options.signal,
+          onStatus: options.onStatus
+        })
+      } finally {
+        gateWaiting = false
+      }
+      riskTriggered = false
+      riskReason = ''
+      if (!page.url().includes(options.itemId)) {
+        await page.goto(options.url, { waitUntil: 'domcontentloaded', timeout: 45_000 })
+        await page.waitForTimeout(randomInt(1_200, 2_000))
+        if (reopenReviewTab) {
+          await clickFirstVisible(page, [/用户评价/, /宝贝评价/, /累计评价/, /^评价$/, /全部评价/])
+          await page.waitForTimeout(randomInt(1_200, 1_900))
+        }
+      }
+      return inspectPageGate(page)
+    }
+
     const page = context.pages()[0] ?? (await context.newPage())
     page.on('response', onResponse)
+    options.onStatus?.({ message: '正在打开淘宝/天猫商品页…' })
     await page.goto(options.url, { waitUntil: 'domcontentloaded', timeout: 45_000 })
     await page.waitForTimeout(randomInt(1_200, 2_000))
 
-    const initialGate = await inspectPageGate(page)
+    const initialGate = await resolveGate(await inspectPageGate(page))
     if (initialGate.kind === 'risk') {
+      riskTriggered = false
       triggerRisk(initialGate.reason ?? '淘宝弹出滑块验证')
       throw collectorError('PLATFORM_BLOCKED', `淘宝触发安全验证（${riskReason}），已立即关窗停机并进入 6 小时冷却`)
     }
     if (initialGate.kind === 'auth') {
       throw collectorError('AUTH_REQUIRED', initialGate.reason ?? '淘宝需要登录态')
     }
+    if (options.interactive && riskTriggered) {
+      riskTriggered = false
+      riskReason = ''
+    }
 
+    options.onStatus?.({ message: '正在切换并抓取商品评价…', needsHuman: false })
     const title = cleanTaobaoTitle(await page.title().catch(() => ''))
-    await clickFirstVisible(page, [/用户评价/, /宝贝评价/, /累计评价/, /^评价$/])
-    await page.waitForTimeout(randomInt(1_500, 2_400))
+    const openReviewSection = async () => {
+      await clickFirstVisible(page, [/用户评价/, /宝贝评价/, /累计评价/, /^评价$/, /全部评价/])
+      await page.waitForTimeout(randomInt(1_500, 2_400))
+      if (payloads.length === 0) {
+        await page.mouse.move(640, 480).catch(() => undefined)
+        await page.mouse.wheel(0, randomInt(600, 950))
+        await page.waitForTimeout(randomInt(1_000, 1_600))
+      }
+    }
+    await openReviewSection()
+    await Promise.allSettled(pendingParses)
+
+    if (options.interactive && payloads.length === 0 && authHintFromApi && !didAutoAuthRedirect) {
+      didAutoAuthRedirect = true
+      authHintFromApi = false
+      await page.goto(
+        `https://login.taobao.com/member/login.jhtml?redirectURL=${encodeURIComponent(options.url)}`,
+        { waitUntil: 'domcontentloaded', timeout: 45_000 }
+      )
+      const postAuthGate = await resolveGate(
+        { kind: 'auth', reason: '淘宝/天猫评价需要登录后读取，请在浏览器窗口完成登录' },
+        true
+      )
+      if (postAuthGate.kind === 'risk') {
+        riskTriggered = false
+        triggerRisk(postAuthGate.reason ?? '淘宝弹出滑块验证')
+        throw collectorError('PLATFORM_BLOCKED', `淘宝触发安全验证（${riskReason}），已立即关窗停机并进入 6 小时冷却`)
+      }
+      await openReviewSection()
+    }
 
     const filterClicks: Partial<Record<ReviewFilter, RegExp[]>> = {
       negative: [/差评/],
@@ -260,15 +403,22 @@ export async function captureTaobaoReviewsInBrowser(
 
     let step = 0
     while (!options.signal.aborted && !riskTriggered && payloads.length < maxPages && step < maxPages) {
-      const gate = await inspectPageGate(page)
+      let gate = await inspectPageGate(page)
+      if (gate.kind !== 'ok' && options.interactive && payloads.length < maxPages) {
+        gate = await resolveGate(gate, true)
+        if (gate.kind === 'ok') continue
+      }
       if (gate.kind === 'risk') { triggerRisk(gate.reason ?? '淘宝翻页命中滑块验证'); break }
       if (gate.kind === 'auth') {
         if (payloads.length === 0) throw collectorError('AUTH_REQUIRED', gate.reason ?? '淘宝需要登录')
         break
       }
       const beforeCount = payloads.length
-      const nextClicked = await clickFirstVisible(page, [/下一页/, /查看更多评价/])
-      if (!nextClicked) await page.mouse.wheel(0, randomInt(700, 1_100))
+      const nextClicked = await clickFirstVisible(page, [/下一页/, /查看更多评价/, /加载更多/])
+      if (!nextClicked) {
+        await page.mouse.move(640, 480).catch(() => undefined)
+        await page.mouse.wheel(0, randomInt(700, 1_100))
+      }
       await page.waitForTimeout(randomInt(3_000, 4_800))
       step += 1
       if (payloads.length === beforeCount && !nextClicked) break
@@ -293,5 +443,6 @@ export async function captureTaobaoReviewsInBrowser(
   } finally {
     options.signal.removeEventListener('abort', onAbort)
     await closeAll()
+    releaseLock?.()
   }
 }

@@ -30,6 +30,7 @@ const loading = ref(false)
 const error = ref<string | null>(null)
 const copiedId = ref(false)
 const recollecting = ref(false)
+const recollectNeedsHuman = ref(false)
 const recollectProgress = ref<string | null>(null)
 const recollectError = ref<string | null>(null)
 let copyTimer: ReturnType<typeof setTimeout> | null = null
@@ -93,6 +94,7 @@ watch(
       clearPollTimer()
       activeJobId = null
       recollecting.value = false
+      recollectNeedsHuman.value = false
       recollectProgress.value = null
       recollectError.value = null
       detail.value = null
@@ -115,17 +117,24 @@ async function pollRecollectJob(jobId: string) {
     if (activeJobId !== jobId) return
 
     if (view.status === 'queued' || view.status === 'running') {
-      recollectProgress.value = view.total > 0
-        ? `采集中 ${view.progress}% · ${view.total} 条`
-        : `采集中 ${view.progress}%`
+      recollectNeedsHuman.value = Boolean(view.cursor.needsHuman)
+      if (view.cursor.needsHuman) {
+        recollectProgress.value = `请在弹出窗口操作：${view.cursor.humanReason || view.cursor.statusMessage || '完成登录/验证后自动继续'}`
+      } else {
+        const stage = view.cursor.statusMessage || '采集中'
+        recollectProgress.value = view.total > 0
+          ? `${stage} ${view.progress}% · ${view.total} 条`
+          : `${stage} ${view.progress}%`
+      }
       pollTimer = setTimeout(() => {
         void pollRecollectJob(jobId)
-      }, 1200)
+      }, 1000)
       return
     }
 
     activeJobId = null
     recollecting.value = false
+    recollectNeedsHuman.value = false
     recollectProgress.value = null
     if (view.status === 'completed') {
       await loadRecord(true)
@@ -140,6 +149,7 @@ async function pollRecollectJob(jobId: string) {
     if (activeJobId !== jobId) return
     activeJobId = null
     recollecting.value = false
+    recollectNeedsHuman.value = false
     recollectProgress.value = null
     recollectError.value = cause instanceof Error ? cause.message : '查询重新采集进度失败'
   }
@@ -148,31 +158,37 @@ async function pollRecollectJob(jobId: string) {
 async function recollect() {
   const rec = detail.value?.record
   if (recollecting.value || !rec?.url) return
-  if (GUARDED_PLATFORMS.has(rec.platform)) {
-    void router.push(`/collect?tab=social&url=${encodeURIComponent(rec.url)}`)
-    return
-  }
 
   clearPollTimer()
   recollecting.value = true
+  recollectNeedsHuman.value = false
   recollectError.value = null
   recollectProgress.value = '准备重新采集…'
   try {
     const budget = readSavedBudget()
+    const isGuarded = GUARDED_PLATFORMS.has(rec.platform)
     const created = await createCommentJob({
       url: rec.url,
-      maxComments: Math.max(60, budget.maxParentPages * 20),
+      maxComments:
+        rec.platform === 'xiaohongshu'
+          ? Math.min(60, Math.max(20, budget.maxParentPages * 20))
+          : Math.max(60, budget.maxParentPages * 20),
       includeReplies: budget.includeReplies,
       sortMode: budget.sortMode,
-      maxParentPages: budget.maxParentPages,
+      maxParentPages: isGuarded ? Math.min(4, budget.maxParentPages) : budget.maxParentPages,
       maxReplyRoots: budget.maxReplyRoots,
-      maxReplyPagesPerRoot: budget.maxReplyPagesPerRoot
+      maxReplyPagesPerRoot: budget.maxReplyPagesPerRoot,
+      ...(rec.platform === 'xiaohongshu' ? { xhsMode: 'guarded_comments' as const, interactive: true } : {}),
+      ...(rec.platform === 'taobao' || rec.platform === 'jd'
+        ? { ecomMode: 'guarded_comments' as const, interactive: true }
+        : {})
     })
     activeJobId = created.id
     void pollRecollectJob(created.id)
   } catch (cause) {
     activeJobId = null
     recollecting.value = false
+    recollectNeedsHuman.value = false
     recollectProgress.value = null
     recollectError.value = cause instanceof Error ? cause.message : '启动重新采集失败'
   }
@@ -183,6 +199,7 @@ async function stopRecollect() {
   clearPollTimer()
   activeJobId = null
   recollecting.value = false
+  recollectNeedsHuman.value = false
   recollectProgress.value = null
   if (!jobId) return
   try {
@@ -287,7 +304,7 @@ onBeforeUnmount(() => {
 
         <div class="crl__actions">
           <template v-if="detail?.record.url">
-            <span v-if="recollecting" class="crl__progress">{{ recollectProgress || '采集中…' }}</span>
+            <span v-if="recollecting" class="crl__progress" :class="{ 'is-human': recollectNeedsHuman }">{{ recollectProgress || '采集中…' }}</span>
             <button
               v-if="recollecting"
               type="button"
@@ -408,6 +425,7 @@ onBeforeUnmount(() => {
 .crl__recollect-btn:hover { border-color: var(--os-primary); color: var(--os-primary); }
 .crl__stop-btn { border-color: var(--os-danger); color: var(--os-danger); }
 .crl__progress { font-size: 11.5px; color: var(--os-primary); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.crl__progress.is-human { color: var(--os-warn); font-weight: 500; }
 .crl__copy-id {
   height: 28px; padding: 0 10px;
   border: 1px solid color-mix(in srgb, var(--os-primary) 35%, transparent); border-radius: 7px;

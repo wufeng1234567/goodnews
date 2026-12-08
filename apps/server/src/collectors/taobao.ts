@@ -7,6 +7,7 @@ import type {
   ReviewFilter
 } from '@goodnews/contracts'
 import { asArray, asNumber, asRecord, asString, collectorError, normalizeIpLocation } from './base.js'
+import type { BrowserStageEvent } from './browser-human-gate.js'
 import {
   captureTaobaoReviewsInBrowser,
   cleanTaobaoTitle,
@@ -50,10 +51,12 @@ export type TaobaoFetchOptions = {
   maxParentPages?: number
   cookie?: string
   profileDir?: string
+  interactive?: boolean
   signal: AbortSignal
   fetchFn?: typeof fetch
   browserCaptureFn?: (opts: TaobaoBrowserCaptureOptions) => Promise<TaobaoBrowserCaptureResult>
   onProgress?: (fetched: number) => void
+  onStatus?: (event: BrowserStageEvent) => void
 }
 
 async function jitterDelay(minMs: number, maxMs: number, signal: AbortSignal): Promise<void> {
@@ -520,7 +523,9 @@ export async function fetchTaobaoProductReviews(options: TaobaoFetchOptions): Pr
     try {
       res = await captureFn({
         url: canonicalUrl, itemId, maxPages: cap, cookie: options.cookie, profileDir: options.profileDir,
-        sortMode, reviewFilter, signal: options.signal, onRisk: () => recordTaobaoRiskCooldown()
+        sortMode, reviewFilter, signal: options.signal, onRisk: () => recordTaobaoRiskCooldown(),
+        ...(options.interactive !== undefined ? { interactive: options.interactive } : {}),
+        ...(options.onStatus ? { onStatus: options.onStatus } : {})
       })
     } catch (err) {
       if (err && typeof err === 'object' && 'code' in err && err.code === 'PLATFORM_BLOCKED') recordTaobaoRiskCooldown()
