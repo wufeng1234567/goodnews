@@ -149,22 +149,21 @@ function collectTaobaoItems(list: unknown[], out: ReviewCollector): void {
       replyCount: Math.max(parseCount(r.replyCount), (appendText ? 1 : 0) + (replyText ? 1 : 0)),
       isReply: false
     })
-    if (appendText) {
-      out.push({
-        id: `${rootId}:append`,
-        parentId: rootAdded ? rootId : null,
-        text: `[追评] ${appendText}`,
-        author,
-        likeCount: parseCount(appendObj?.likeCount ?? appendObj?.useful),
-        replyCount: 0,
-        isReply: rootAdded,
-        isFollowUp: true
-      })
-    }
-    if (replyText && rootAdded) {
+    const appendAdded = Boolean(appendText) && out.push({
+      id: `${rootId}:append`,
+      parentId: rootAdded ? rootId : null,
+      text: `[追评] ${appendText}`,
+      author,
+      likeCount: parseCount(appendObj?.likeCount ?? appendObj?.useful),
+      replyCount: 0,
+      isReply: rootAdded,
+      isFollowUp: true
+    })
+    const replyTargetId = rootAdded ? rootId : appendAdded ? `${rootId}:append` : null
+    if (replyText && replyTargetId) {
       out.push({
         id: `${rootId}:reply`,
-        parentId: rootId,
+        parentId: replyTargetId,
         text: `[商家回复] ${replyText}`,
         author: '商家回复',
         likeCount: 0,
@@ -200,25 +199,24 @@ function collectJdItems(list: unknown[], out: ReviewCollector): void {
       replyCount: Math.max(parseCount(r.replyCount), replyList.length + (appendText ? 1 : 0)),
       isReply: false
     })
-    if (appendText) {
-      out.push({
-        id: `${rootId}:append`,
-        parentId: rootAdded ? rootId : null,
-        text: `[${afterDays > 0 ? `${afterDays}天后追评` : '买家追评'}] ${appendText}`,
-        author,
-        likeCount: parseCount(afterObj?.usefulVoteCount ?? afterObj?.likeCount),
-        replyCount: 0,
-        isReply: rootAdded,
-        isFollowUp: true
-      })
-    }
+    const appendAdded = Boolean(appendText) && out.push({
+      id: `${rootId}:append`,
+      parentId: rootAdded ? rootId : null,
+      text: `[${afterDays > 0 ? `${afterDays}天后追评` : '买家追评'}] ${appendText}`,
+      author,
+      likeCount: parseCount(afterObj?.usefulVoteCount ?? afterObj?.likeCount),
+      replyCount: 0,
+      isReply: rootAdded,
+      isFollowUp: true
+    })
+    const replyTargetId = rootAdded ? rootId : appendAdded ? `${rootId}:append` : null
     replyList.forEach((subRaw, idx) => {
       const sub = asRec(subRaw)
       const replyText = sub ? cleanText(asStr(sub.content) || asStr(sub.text)) : ''
-      if (!sub || !replyText || !rootAdded) return
+      if (!sub || !replyText || !replyTargetId) return
       out.push({
         id: out.nextId(`${rootId}:r${idx}`, asStr(sub.id)),
-        parentId: rootId,
+        parentId: replyTargetId,
         text: `[互动回复] ${replyText}`,
         author: asStr(sub.nickname) || asStr(sub.author) || null,
         likeCount: parseCount(sub.usefulVoteCount ?? sub.likeCount),

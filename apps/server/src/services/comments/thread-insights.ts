@@ -66,11 +66,11 @@ export const DISCUSSION_DIMENSIONS: readonly InsightDimensionDef[] = [
 ]
 
 const DISCUSSION_NEGATED_COMPLAINT_RE =
-  /(?:不算|并非|不是|没有|没|不)(?:胡说|瞎说|造谣|扯淡|离谱|误导|双标|洗地|带节奏|瞎扯|槽点)/g
+  /(?:不算|并非|不是|没有|没|不)(?:胡说|瞎说|造谣|扯淡|离谱|误导|双标|洗地|带节奏|瞎扯|槽点)|(?:强|好|牛|香|帅|稳|准|便宜)得离谱/g
 
-// 注意避免包含单字「坑」或泛词「争议」，防止生活案例与中立追问被误判为质疑
+// 注意避免包含单字「坑」或泛词「争议」「辟谣」，防止生活案例与感谢辟谣被误判为质疑
 const DISCUSSION_COMPLAINT_RE =
-  /胡说|瞎说|造谣|辟谣|扯淡|胡扯|太离谱|离谱|不严谨|不科学|不专业|不合理|不符合|不对吧|说错了|讲错了|搞错了|误导|带节奏|洗地|双标|敷衍|拉胯|魔幻|太假|假的吧|无语|降智|槽点|硬伤|漏洞|穿帮|扯犊子|没这么|根本不是|完全不对|站不住脚|太扯|胡闹|瞎扯|槽多无口|太坑|坑人|坑爹/g
+  /胡说|瞎说|造谣|扯淡|胡扯|太离谱|离谱|不严谨|不科学|不专业|不合理|不符合|不对吧|说错了|讲错了|搞错了|误导|带节奏|洗地|双标|敷衍|拉胯|魔幻|太假|假的吧|无语|降智|槽点|硬伤|漏洞|穿帮|扯犊子|没这么|根本不是|完全不对|站不住脚|太扯|胡闹|瞎扯|槽多无口|太坑|坑人|坑爹/g
 
 const DISCUSSION_NEGATED_PRAISE_RE =
   /(?:不专业|没道理|不客观|不认同|不赞同|不真实|不硬核)|(?:说得对|讲得好|有道理|专业|真实|客观)(?:吗|么|呢)?[？?]/g
@@ -134,7 +134,7 @@ export function detectInsightScene(params: {
 
   const commerceHits = texts.reduce((acc, text) => acc + (COMMERCE_BODY_CUE_RE.test(text) ? 1 : 0), 0)
   const total = Math.max(1, texts.length)
-  if (commerceHits >= 2 && (commerceHits / total >= 0.15 || commerceHits >= 5)) return 'commerce'
+  if (commerceHits >= 3 && (commerceHits / total >= 0.2 || commerceHits >= 6)) return 'commerce'
   if (mode === 'pasted_text' && texts.length <= 3 && commerceHits >= 1) return 'commerce'
   return 'discussion'
 }
@@ -409,16 +409,21 @@ export function buildDiscussionTopicIdeas(params: {
     }
   }
 
-  const topComplaint = [...dimensions]
-    .filter((d) => d.complaintCount > 0)
-    .sort((a, b) => b.complaintCount - a.complaintCount)[0]
-  if ((topComplaint?.complaintCount ?? stats.complaintCount) >= 2) {
+  const nonMemeComplaintDims = [...dimensions]
+    .filter((d) => d.key !== 'meme_humor' && d.complaintCount > 0)
+    .sort((a, b) => b.complaintCount - a.complaintCount)
+  const topComplaint = nonMemeComplaintDims[0]
+  const memeOnlyComplaints =
+    !topComplaint &&
+    dimensions.some((d) => d.key === 'meme_humor' && d.complaintCount >= stats.complaintCount)
+  if ((topComplaint?.complaintCount ?? 0) >= 2 || (!memeOnlyComplaints && stats.complaintCount >= 2)) {
     const label = topComplaint?.label ?? '核心争议点'
+    const count = topComplaint?.complaintCount ?? stats.complaintCount
     push(
       '争议焦点拆解',
       `围绕${subject}，评论区集中质疑「${label}」的真实原因梳理`,
-      `回应评论区 ${topComplaint?.complaintCount ?? stats.complaintCount} 条高频质疑与不同观点`,
-      topComplaint?.complaintCount ?? stats.complaintCount
+      `回应评论区 ${count} 条高频质疑与不同观点`,
+      count
     )
   }
   if (faqItems.length > 0) {

@@ -71,6 +71,7 @@ const REPLY_COUNT_RE = /(?:回复|评论)\s*[(（]?\s*(\d+)\s*[)）]?/
 const FOLLOWUP_PREFIX_RE = /^(?:(?:\d+\s*天后|当天|用户|买家)?(?:追评|追加评论|追加评价))\s*[:：]?\s*/
 const EXPLICIT_FOLLOWUP_PREFIX_RE =
   /^(?:(?:\d+\s*天后|当天|买家)追评|(?:\d+\s*天后|当天|用户|买家)?(?:追加评论|追加评价))\s*[:：]?\s*/
+const MERCHANT_REPLY_PREFIX_RE = /^(?:商家|掌柜|官方|卖家|店铺)回复\s*[:：]\s*/
 const REPLY_PREFIX_RE = /^(?:[└↳]\s*)?(?:回复\s*@?[^\s:：]{1,24}\s*[:：]\s*)|^[└↳]\s*/
 const LIST_BULLET_RE = /^(?:\d{1,3}[.、]\s+|[-*•]\s+)/
 
@@ -83,18 +84,18 @@ const WATER_EXACT_RE = new RegExp(
 )
 
 const STRONG_QUESTION_RE =
-  /[？?]|(?:吗|呢)(?:[？?！!。，,\s]|$)|怎么样|咋样|能洗|能用吗|伤手吗|怎么用|如何用|多少钱|哪里买|哪儿买|会不会|有没有|能不能|可不可以|好不好|值不值|推荐吗|靠谱吗|真假|请问|想问|求问|问下|问一下|适合[吗不么]|(?:适合|孕妇|真丝|羊毛).{0,6}(?:用|洗|吗|不|么|呢)|(?:可以|能否|能).{0,6}(?:孕妇|真丝|羊毛|宝宝|敏感肌)/
+  /[？?]|(?:吗|呢)(?:[？?！!。，,\s]|$)|怎么样|咋样|能洗|能用吗|伤手吗|怎么用|如何用|多少钱|哪里买|哪儿买|会不会|有没有|能不能|可不可以|好不好|值不值|推荐吗|靠谱吗|真假|请问|想问|求问|问下|问一下|适合[吗不么]|(?:适合|孕妇|真丝|羊毛).{0,6}(?:能|可以)(?:用|洗)|(?:适合|孕妇|真丝|羊毛).{0,6}(?:吗|么)(?:[？?！!。，,\s]|$)|(?:可以|能否|能).{0,6}(?:孕妇|真丝|羊毛|宝宝|敏感肌)/
 
 const SOFT_QUESTION_TOPIC_RE = /孕妇|真丝|羊毛|羊绒|适合/
 
 const NEGATED_COMPLAINT_RE =
-  /(?:不会|并不|完全不|一点也不|一点不|绝不|没|没有|无|不)(?:刺鼻|太浓|难闻|假滑|发硬|漏液|起球|过敏|烧手|伤手|踩雷|翻车|太稀|坑|失望|退货|缩水|褪色)/g
+  /(?:不会|并不|完全不|一点也不|一点不|绝不|没|没有|无|不)(?:刺鼻|太浓|难闻|假滑|发硬|漏液|起球|过敏|烧手|伤手|踩雷|翻车|太稀|坑|失望|退货|缩水|褪色|生锈|卡死|打不开|锁不上|掉漆|开裂|变形|松动|异响|失灵|发烫|死机|充不进电)/g
 
 const HYPOTHETICAL_COMPLAINT_RE =
-  /(?:会不会|会|容易|是不是|是否)?(?:刺鼻|太浓|难闻|假滑|冲不干净|洗不掉|洗不干净|发硬|漏液|起球|过敏|烧手|伤手|智商税|踩雷|翻车|太稀|不留香|退货|缩水|褪色)(?:(?:吗|么|呢|呀|啊)?[？?]|(?:吗|么)(?:[！!。，,\s]|$))|(?:会不会|是否会?|容易)(?:刺鼻|假滑|发硬|漏液|起球|过敏|烧手|伤手|褪色|缩水)/g
+  /(?:会不会|会|容易|是不是|是否)?(?:刺鼻|太浓|难闻|假滑|冲不干净|洗不掉|洗不干净|发硬|漏液|起球|过敏|烧手|伤手|智商税|踩雷|翻车|太稀|不留香|退货|缩水|褪色|生锈|卡死|打不开|锁不上|掉漆|开裂|变形|松动|异响|失灵|发烫|死机|充不进电)(?:(?:吗|么|呢|呀|啊)?[？?]|(?:吗|么)(?:[！!。，,\s]|$))|(?:会不会|是否会?|容易)(?:刺鼻|假滑|发硬|漏液|起球|过敏|烧手|伤手|褪色|缩水|生锈|卡死|打不开|锁不上|掉漆|开裂|变形|松动|异响|失灵|发烫|死机)/g
 
 const COMPLAINT_RE =
-  /刺鼻|太浓|香味太重|味道太冲|难闻|香精味重|化工味|假滑|冲不干净|漂不干净|洗不掉|洗不太掉|去污一般|去渍一般|清洁力一般|清洁一般|去油污一般|洗不干净|发硬|漏液|漏了|洒了|破损|起球|过敏|发痒|红疹|烧手|伤手|蜕皮|脱皮|智商税|踩雷|避雷|不好用|难用|翻车|太稀|稀得像水|像水一样|不留香|没香味|没味道|散味快|一般般|很一般|失望|太坑|好坑|很坑|坑人|坑爹|踩坑|真坑|巨坑|血坑|差评|退货|退款|发错货|少发|漏发|缩水|褪色|掉色|太贵|不划算|不值|不好闻|不柔顺|不推荐|不温和|拉胯|敷衍|割韭菜|虚假宣传|货不对板|质量差|做工差|售后差|客服差/g
+  /刺鼻|太浓|香味太重|味道太冲|难闻|香精味重|化工味|假滑|冲不干净|漂不干净|洗不掉|洗不太掉|去污一般|去渍一般|清洁力一般|清洁一般|去油污一般|洗不干净|发硬|漏液|漏了|洒了|破损|起球|过敏|发痒|红疹|烧手|伤手|蜕皮|脱皮|智商税|踩雷|避雷|不好用|难用|翻车|太稀|稀得像水|像水一样|不留香|没香味|没味道|散味快|一般般|很一般|失望|太坑|好坑|很坑|坑人|坑爹|踩坑|真坑|巨坑|血坑|差评|退货|退款|发错货|少发|漏发|缩水|褪色|掉色|生锈|卡死|打不开|锁不上|太薄|掉漆|开裂|变形|松动|异响|失灵|发烫|死机|充不进电|太贵|不划算|不值|不好闻|不柔顺|不推荐|不温和|拉胯|敷衍|割韭菜|虚假宣传|货不对板|质量差|做工差|售后差|客服差/g
 
 const CONTRAST_NEGATIVE_RE =
   /(?:但是|不过|就是|可惜|唯一缺点|美中不足).{0,14}(?:一般|偏浓|偏贵|差了点|不够|有点滑|有点稀|不太行|不行|弱|偏淡|难冲|费水)/
@@ -167,6 +168,7 @@ export function parsePastedReviewsText(rawText: string): ParsedReviewItem[] {
     const line = rawLine.replace(/\u200b/g, '').trim()
     if (!line) {
       pendingAuthor = null
+      lastRootId = null
       continue
     }
     if (ACTION_LINE_RE.test(line)) {
@@ -191,6 +193,7 @@ export function parsePastedReviewsText(rawText: string): ParsedReviewItem[] {
 
     let isReply = false
     let isFollowUp = false
+    let forcedAuthor: string | null = null
     let cleaned = line.replace(LIST_BULLET_RE, '').trim()
     if (FOLLOWUP_PREFIX_RE.test(cleaned)) {
       const explicitFollowUp = EXPLICIT_FOLLOWUP_PREFIX_RE.test(cleaned)
@@ -199,6 +202,10 @@ export function parsePastedReviewsText(rawText: string): ParsedReviewItem[] {
       cleaned = explicitFollowUp ? `[追评] ${body}` : body
       isFollowUp = true
       if (lastRootId !== null && !pendingAuthor) isReply = true
+    } else if (MERCHANT_REPLY_PREFIX_RE.test(cleaned)) {
+      cleaned = `[商家回复] ${cleaned.replace(MERCHANT_REPLY_PREFIX_RE, '').trim()}`
+      forcedAuthor = '商家回复'
+      isReply = lastRootId !== null
     } else if (REPLY_PREFIX_RE.test(cleaned)) {
       cleaned = cleaned.replace(REPLY_PREFIX_RE, '').trim()
       isReply = true
@@ -215,7 +222,7 @@ export function parsePastedReviewsText(rawText: string): ParsedReviewItem[] {
       id,
       parentId: isReply ? lastRootId : null,
       text: cleaned,
-      author: pendingAuthor,
+      author: forcedAuthor ?? pendingAuthor,
       likeCount: 0,
       replyCount: 0,
       isReply,
@@ -237,7 +244,7 @@ function isWaterComment(text: string): boolean {
   return core.length <= 1 || WATER_EXACT_RE.test(core)
 }
 
-function classifyStance(text: string): CommentInsightStance {
+function classifyStance(text: string, category: 'daily_care' | 'general' = 'general'): CommentInsightStance {
   const forComplaint = text
     .replace(NEGATED_COMPLAINT_RE, ' ')
     .replace(HYPOTHETICAL_COMPLAINT_RE, ' ')
@@ -246,7 +253,11 @@ function classifyStance(text: string): CommentInsightStance {
   const praiseHits = text.replace(NEGATED_PRAISE_RE, ' ').match(PRAISE_RE)?.length ?? 0
   const hasStrongQuestion = STRONG_QUESTION_RE.test(text)
   const hasSoftQuestionOnly =
-    !hasStrongQuestion && complaintHits === 0 && praiseHits === 0 && SOFT_QUESTION_TOPIC_RE.test(text)
+    category === 'daily_care' &&
+    !hasStrongQuestion &&
+    complaintHits === 0 &&
+    praiseHits === 0 &&
+    SOFT_QUESTION_TOPIC_RE.test(text)
 
   if (complaintHits > 0) return 'complaint'
   if (hasStrongQuestion || hasSoftQuestionOnly) return 'question'
@@ -420,10 +431,11 @@ function buildComplianceReminders(
 ): string[] {
   if (scene === 'discussion') return []
   const reminders: string[] = []
-  if (/除菌|抑菌|杀菌|除螨|抗螨|144小时|72小时|48小时|99\.9%|99%|留香\d+/.test(corpus)) {
+  if (/(?:除菌|抑菌|杀菌|除螨).{0,12}99%|99%\s*(?:有效|除菌|抑菌|杀菌|除螨)|除菌|抑菌|杀菌|除螨|抗螨|144小时|72小时|48小时|99\.9%|留香\d+/.test(corpus)) {
     reminders.push('量化/功效宣称提示：内容涉及除菌、抑菌、除螨或量化留香时长（如 99.9%、144小时），宣推引用时务必标注「特定实验室测试条件及菌种」星号说明并保留检测报告依据。')
   }
-  if (/第一|最好|最强|最香|极致|顶级|国家级|万能|根治|治愈|医用|药用|消炎|治疗|零刺激|100%安全/.test(corpus)) {
+  const adCorpus = corpus.replace(/第(?:一次|一天|一时|一回|一眼|一批|一个|一步|一遍)/g, ' ')
+  if (/第一|最好|最强|最香|极致|顶级|国家级|万能|根治|治愈|医用|药用|消炎|治疗|零刺激|100%安全/.test(adCorpus)) {
     reminders.push('广告法红线提示：检测到极限词或医疗宣称词（如「第一/最/根治/医用」），发布笔记、短视频或详情页前请替换为客观体验表述，避免违规限流与处罚。')
   }
   if (/碾压|吊打|完爆|智商税|三无|假货/.test(corpus)) {
@@ -473,6 +485,26 @@ export async function analyzeCommentInsights(
 
   const warnings: string[] = []
   const includeReplies = input.includeReplies ?? true
+  if (input.contentId && !input.forceRefresh) {
+    const cachedDetail = deps.contents.getRecordDetail(input.contentId)
+    const cached = cachedDetail?.insights
+    if (cached && cachedDetail) {
+      const reqProduct = input.productName?.trim() || null
+      const reqCat = input.category ?? 'auto'
+      const reqScene = input.sceneOverride ?? 'auto'
+      const countOk = includeReplies
+        ? cached.stats.totalRaw === cachedDetail.record.commentCount
+        : cachedDetail.record.replyCount === 0 && cached.stats.totalRaw === cachedDetail.record.commentCount
+      if (
+        countOk &&
+        (reqProduct === null || cached.source.productName === reqProduct) &&
+        (reqCat === 'auto' || cached.source.category === reqCat) &&
+        (reqScene === 'auto' || cached.source.scene === reqScene)
+      ) {
+        return cached
+      }
+    }
+  }
   let mode: CommentInsightsResult['source']['mode']
   let platform: CommentInsightSourcePlatform
   let title: string
@@ -540,14 +572,16 @@ export async function analyzeCommentInsights(
     else effectiveRaw.push(item)
   }
 
-  const corpus = [input.productName ?? '', title, ...effectiveRaw.map((c) => c.text)].join('\n')
+  const headerCue = DAILY_CARE_CUE_RE.test(`${input.productName ?? ''}\n${title}`)
+  const bodyCareHits = effectiveRaw.reduce((acc, c) => acc + (DAILY_CARE_CUE_RE.test(c.text) ? 1 : 0), 0)
+  const autoDailyCare =
+    headerCue ||
+    (effectiveRaw.length > 0 &&
+      bodyCareHits >= 3 &&
+      (bodyCareHits / effectiveRaw.length >= 0.1 || bodyCareHits >= 4))
   const requestedCategory = input.category ?? 'auto'
   const category: 'daily_care' | 'general' =
-    requestedCategory === 'auto'
-      ? DAILY_CARE_CUE_RE.test(corpus)
-        ? 'daily_care'
-        : 'general'
-      : requestedCategory
+    requestedCategory === 'auto' ? (autoDailyCare ? 'daily_care' : 'general') : requestedCategory
 
   const detectedScene = detectInsightScene({
     mode,
@@ -570,7 +604,7 @@ export async function analyzeCommentInsights(
     const stance =
       scene === 'discussion'
         ? classifyDiscussionStance(item.text, STRONG_QUESTION_RE.test(item.text))
-        : classifyStance(item.text)
+        : classifyStance(item.text, category)
     const dimensions = dimensionDefs.filter(([, , re]) => re.test(item.text)).map(([key]) => key)
     return { ...item, parentId: item.parentId ?? null, stance, dimensions, score: computeSignalScore(item, dimensions) }
   })
@@ -609,7 +643,7 @@ export async function analyzeCommentInsights(
     threadDebates: threadInsights.threadDebates
   })
   const complianceReminders = buildComplianceReminders(
-    [productName ?? '', title, ...rawItems.map((c) => c.text)].join('\n'),
+    [productName ?? '', title, ...effectiveRaw.map((c) => c.text)].join('\n'),
     category,
     scene
   )
