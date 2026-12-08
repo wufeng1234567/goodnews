@@ -18,6 +18,7 @@ import { platformCapabilityList } from '../src/collectors/capabilities.js'
 import {
   extractAwemeId,
   fetchDouyinComments,
+  fetchDouyinShareMeta,
   getDouyinCooldownUntil,
   parseDouyinRouterDataHtml,
   resetDouyinCooldownForTest
@@ -294,6 +295,108 @@ describe('douyin.ts _ROUTER_DATA parsing and 15-min cooldown', () => {
     mockFetch.mockResolvedValueOnce(jsonRes({}, 403))
     await expect(fetchDouyinComments(opts)).rejects.toMatchObject({ code: 'PLATFORM_BLOCKED' })
     expect(getDouyinCooldownUntil()).not.toBeNull()
+  })
+
+  it('registers anonymous guest ttwid for iesdouyin share page without leaking sessionid, handles refresh & slides fallback, and rejects generic desktop titles', async () => {
+    const sharePayload = {
+      loaderData: {
+        'video_(id)/page': {
+          videoInfoRes: {
+            item_list: [
+              {
+                aweme_id: '7714376571141917971',
+                desc: '特厨探店|这是天津第一饼？？',
+                create_time: 1733196600,
+                author: {
+                  nickname: '特厨隋坡',
+                  unique_id: '49226450213',
+                  sec_uid: 'MS4wLjABAAAA_TEST_SEC_UID'
+                },
+                statistics: { digg_count: 1000, comment_count: 50 }
+              }
+            ]
+          }
+        }
+      }
+    }
+    const emptyShell = `<html><script>window._ROUTER_DATA = {"loaderData":{"video_(id)/page":{"itemId":"7714376571141917971"}}};</script></html>`
+    const fullShare = `<html><script>window._ROUTER_DATA = ${JSON.stringify(sharePayload)};</script></html>`
+
+    // 1. 传入含 sessionid 的旧 Cookie，验证仅注册并发送匿名 ttwid，绝不把 sessionid 发给 iesdouyin
+    mockFetch.mockImplementation(async (input) => {
+      const url = String(input)
+      if (url.includes('/ttwid/union/register/')) {
+        return new Response('{}', {
+          status: 200,
+          headers: { 'set-cookie': 'ttwid=anon_guest_ttwid_1; Path=/; HttpOnly' }
+        })
+      }
+      if (url.includes('iesdouyin.com/share/video/')) {
+        return htmlRes(fullShare)
+      }
+      return htmlRes('<html></html>', 404)
+    })
+
+    const meta = await fetchDouyinShareMeta(
+      '7714376571141917971',
+      new AbortController().signal,
+      'sessionid=secret_user_session; odin_tt=secret'
+    )
+    expect(meta).toMatchObject({
+      title: '特厨探店|这是天津第一饼？？',
+      author: '特厨隋坡',
+      authorUid: '49226450213',
+      authorSecUid: 'MS4wLjABAAAA_TEST_SEC_UID',
+      stats: { likes: 1000, comments: 50 }
+    })
+
+    const shareCall = mockFetch.mock.calls.find(([u]) => String(u).includes('iesdouyin.com/share/video/'))
+    const shareCookie = (shareCall?.[1]?.headers as Record<string, string>)?.cookie ?? ''
+    expect(shareCookie).toBe('ttwid=anon_guest_ttwid_1')
+    expect(shareCookie).not.toContain('sessionid')
+
+    // 2. 旧 ttwid 返回空壳时强制刷新 ttwid，且 /share/video 无数据时回退 /share/slides
+    mockFetch.mockReset()
+    mockFetch.mockImplementation(async (input, init) => {
+      const url = String(input)
+      const ck = (init?.headers as Record<string, string> | undefined)?.cookie ?? ''
+      if (url.includes('/ttwid/union/register/')) {
+        return new Response('{}', { status: 200, headers: { 'set-cookie': 'ttwid=fresh_ttwid_2; Path=/' } })
+      }
+      if (url.includes('/share/video/') && ck.includes('stale_ttwid')) {
+        return htmlRes(emptyShell)
+      }
+      if (url.includes('/share/video/')) {
+        return htmlRes(emptyShell)
+      }
+      if (url.includes('/share/slides/')) {
+        return htmlRes(fullShare)
+      }
+      return htmlRes('<html></html>', 404)
+    })
+
+    const slideMeta = await fetchDouyinShareMeta(
+      '7714376571141917971',
+      new AbortController().signal,
+      'ttwid=stale_ttwid; sessionid=keep_private'
+    )
+    expect(slideMeta?.author).toBe('特厨隋坡')
+    const slidesCall = mockFetch.mock.calls.find(([u]) => String(u).includes('/share/slides/'))
+    expect((slidesCall?.[1]?.headers as Record<string, string>)?.cookie).toBe('ttwid=fresh_ttwid_2')
+
+    // 3. 桌面页仅返回泛型壳标题时应拒绝并返回 null
+    mockFetch.mockReset()
+    mockFetch.mockImplementation(async (input) => {
+      const url = String(input)
+      if (url.includes('/ttwid/union/register/')) {
+        return new Response('{}', { status: 200, headers: { 'set-cookie': 'ttwid=anon_3; Path=/' } })
+      }
+      if (url.includes('iesdouyin.com/')) return htmlRes(emptyShell)
+      return htmlRes('<html><head><title>在抖音记录美好生活20261208 - 抖音</title></head></html>')
+    })
+
+    const fallbackNull = await fetchDouyinShareMeta('7714376571141917971', new AbortController().signal)
+    expect(fallbackNull).toBeNull()
   })
 })
 

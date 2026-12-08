@@ -452,9 +452,12 @@ export async function fetchDouyinComments(options: DouyinCommentsOptions): Promi
 }
 
 export type DouyinShareMeta = {
-  title: string; author: string | null; authorUid?: string | null; publishedAt: string | null
+  title: string; author: string | null; authorUid?: string | null; authorSecUid?: string | null
+  publishedAt: string | null
   stats?: { likes?: number; comments?: number; collects?: number; shares?: number }; coverUrl?: string | null
 }
+
+const GENERIC_DOUYIN_TITLE_RE = /^(?:在?抖音.*记录美好生活|抖音|验证码|安全验证)/i
 
 function findAwemeMeta(value: unknown, awemeId: string, depth = 0): DouyinShareMeta | null {
   if (!value || typeof value !== 'object' || depth > 12) return null
@@ -463,24 +466,34 @@ function findAwemeMeta(value: unknown, awemeId: string, depth = 0): DouyinShareM
     return null
   }
   const rec = value as Record<string, unknown>
-  const desc = typeof rec.desc === 'string' ? rec.desc.trim() : ''
+  const desc =
+    (typeof rec.desc === 'string' ? rec.desc.trim() : '') ||
+    (typeof rec.preview_title === 'string' ? rec.preview_title.trim() : '') ||
+    (typeof rec.item_title === 'string' ? rec.item_title.trim() : '')
   const itemAwemeId = asString(rec.aweme_id) || asString(rec.awemeId)
   const authorRec = asRecord(rec.author)
   const nickname = asString(authorRec.nickname).trim() || null
+  const authorSecUid = asString(authorRec.sec_uid).trim() || null
   const authorUid =
-    asString(authorRec.sec_uid).trim() ||
     asString(authorRec.uid).trim() ||
     asString(authorRec.unique_id).trim() ||
+    asString(authorRec.short_id).trim() ||
+    authorSecUid ||
     null
   const s = asRecord(rec.statistics)
   const hasStats = s.digg_count !== undefined || s.comment_count !== undefined || s.collect_count !== undefined || s.share_count !== undefined
 
-  if (desc && (itemAwemeId === awemeId || itemAwemeId || nickname || hasStats)) {
+  const title = desc || (itemAwemeId === awemeId && nickname ? `${nickname} 的抖音作品` : '')
+  if (title && (itemAwemeId === awemeId || itemAwemeId || nickname || hasStats)) {
     const coverList = asArray(asRecord(asRecord(rec.video).cover).url_list)
     const imgCoverList = asArray(asRecord(asArray(rec.images)[0]).url_list)
     const coverUrl = asString(coverList[0]) || asString(imgCoverList[0]) || null
     return {
-      title: desc, author: nickname, ...(authorUid ? { authorUid } : {}), publishedAt: unixToIso(rec.create_time),
+      title,
+      author: nickname,
+      ...(authorUid ? { authorUid } : {}),
+      ...(authorSecUid ? { authorSecUid } : {}),
+      publishedAt: unixToIso(rec.create_time),
       ...(hasStats ? {
         stats: {
           ...(s.digg_count !== undefined ? { likes: parseCount(s.digg_count) } : {}),
@@ -509,18 +522,52 @@ export function parseDouyinRouterDataHtml(html: string, awemeId: string): Douyin
   try { return findAwemeMeta(JSON.parse(rawJson) as unknown, awemeId) } catch { return null }
 }
 
-/**
- * 优先免登录请求移动端分享页 `_ROUTER_DATA` 提取完整详情（零账号风险），失败时回退 Web `RENDER_DATA` / `<title>`。
- */
-export async function fetchDouyinShareMeta(awemeId: string, signal: AbortSignal, cookie?: string): Promise<DouyinShareMeta | null> {
-  // 第一优先级：完全免登录请求 iesdouyin 移动分享页，绝不附带用户登录 Cookie
+async function fetchIesdouyinSharePage(
+  path: string,
+  awemeId: string,
+  ttwid: string,
+  signal: AbortSignal
+): Promise<DouyinShareMeta | null> {
   try {
-    const mobileRes = await fetch(`https://www.iesdouyin.com/share/video/${awemeId}`, {
-      headers: { 'user-agent': MOBILE_UA, accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.8', 'accept-language': 'zh-CN,zh;q=0.9' },
+    // 分享页仅携带匿名访客 ttwid，绝不发送用户登录 sessionid
+    const mobileRes = await fetch(`https://www.iesdouyin.com${path}`, {
+      headers: {
+        'user-agent': MOBILE_UA,
+        accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.8',
+        'accept-language': 'zh-CN,zh;q=0.9',
+        ...(ttwid ? { cookie: `ttwid=${ttwid}` } : {})
+      },
       signal
     })
-    if (mobileRes.ok) { const parsed = parseDouyinRouterDataHtml(await mobileRes.text(), awemeId); if (parsed) return parsed }
-  } catch { /* 继续尝试桌面页面兜底 */ }
+    return mobileRes.ok ? parseDouyinRouterDataHtml(await mobileRes.text(), awemeId) : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * 优先使用匿名访客 `ttwid` 请求移动端分享页 `_ROUTER_DATA` 提取完整详情（零账号风险），失败时回退 Web `RENDER_DATA` / `<title>`。
+ */
+export async function fetchDouyinShareMeta(awemeId: string, signal: AbortSignal, cookie?: string): Promise<DouyinShareMeta | null> {
+  const existingTtwid = cookieMap(cookie).get('ttwid') ?? ''
+  let guestTtwid = existingTtwid || (await ensureTtwid(undefined, signal).catch(() => ''))
+
+  const first = await fetchIesdouyinSharePage(`/share/video/${awemeId}/`, awemeId, guestTtwid, signal)
+  if (first) return first
+
+  // 若复用了旧 ttwid 未下发 videoInfoRes，强制注册新匿名 ttwid 再重试一次
+  if (existingTtwid) {
+    const freshTtwid = await ensureTtwid(undefined, signal).catch(() => '')
+    if (freshTtwid && freshTtwid !== existingTtwid) {
+      guestTtwid = freshTtwid
+      const retried = await fetchIesdouyinSharePage(`/share/video/${awemeId}/`, awemeId, guestTtwid, signal)
+      if (retried) return retried
+    }
+  }
+
+  // 图文作品兜底分享页
+  const slides = await fetchIesdouyinSharePage(`/share/slides/${awemeId}/`, awemeId, guestTtwid, signal)
+  if (slides) return slides
 
   // 第二优先级：桌面分享页 RENDER_DATA / <title> 兜底
   try {
@@ -536,7 +583,7 @@ export async function fetchDouyinShareMeta(awemeId: string, signal: AbortSignal,
     const rawTitle = html.match(/<title[^>]*>([^<]+)<\/title>/i)?.[1]?.trim()
     if (!rawTitle) return null
     const title = rawTitle.replace(/\s*[-–—]\s*抖音.*$/i, '').trim()
-    return title ? { title, author: null, publishedAt: null } : null
+    return title && !GENERIC_DOUYIN_TITLE_RE.test(title) ? { title, author: null, publishedAt: null } : null
   } catch { return null }
 }
 

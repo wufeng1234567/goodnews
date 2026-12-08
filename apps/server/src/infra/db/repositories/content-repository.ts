@@ -130,6 +130,11 @@ function mapRecordSummary(row: RecordListRow): CollectRecordSummary {
   }
 }
 
+function isPlaceholderContentTitle(title: string | null | undefined): boolean {
+  const trimmed = (title ?? '').trim()
+  return !trimmed || /^(?:抖音视频|小红书笔记|淘宝商品|京东商品)\s+\S+$/.test(trimmed)
+}
+
 export class ContentRepository {
   constructor(private readonly db: Db) {}
 
@@ -138,19 +143,27 @@ export class ContentRepository {
     meta?: { fetchStats?: CommentFetchStats; warnings?: string[] }
   ): StoredContent {
     const existing = this.db
-      .prepare('SELECT id, author_uid, published_at FROM contents WHERE platform = ? AND content_id = ?')
+      .prepare('SELECT id, title, author, author_uid, published_at FROM contents WHERE platform = ? AND content_id = ?')
       .get(content.platform, content.contentId) as
-      | { id: string; author_uid: string | null; published_at: string | null }
+      | { id: string; title: string | null; author: string | null; author_uid: string | null; published_at: string | null }
       | undefined
 
     const collectedAt = new Date().toISOString()
     const rawJson = JSON.stringify(content.raw ?? {}).slice(0, 200_000)
 
     if (existing) {
+      const nextTitle =
+        isPlaceholderContentTitle(content.title) &&
+        existing.title &&
+        !isPlaceholderContentTitle(existing.title)
+          ? existing.title
+          : content.title
+      const nextAuthor = content.author ?? existing.author ?? null
+
       const sets = [
         'url = ?',
         'title = ?',
-        'author = ?',
+        'author = COALESCE(?, author)',
         'author_uid = COALESCE(?, author_uid)',
         'published_at = COALESCE(?, published_at)',
         'collected_at = ?',
@@ -158,7 +171,7 @@ export class ContentRepository {
       ]
       const params: unknown[] = [
         content.url,
-        content.title,
+        nextTitle,
         content.author,
         content.authorUid ?? null,
         content.publishedAt,
@@ -181,8 +194,8 @@ export class ContentRepository {
         platform: content.platform,
         contentId: content.contentId,
         url: content.url,
-        title: content.title,
-        author: content.author,
+        title: nextTitle,
+        author: nextAuthor,
         authorUid: content.authorUid ?? existing.author_uid ?? null,
         publishedAt: content.publishedAt ?? existing.published_at ?? null,
         collectedAt

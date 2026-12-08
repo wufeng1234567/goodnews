@@ -376,4 +376,59 @@ describe('collect records API, comment query filtering, conflict enrichment & ex
     expect(delRes.statusCode).toBe(200)
     expect(repo.countComments(first.id)).toBe(0)
   })
+
+  it('upgrades placeholder Douyin title/author on re-collect and prevents regression back to placeholder', () => {
+    const repo = setup()
+    const initial = repo.upsertContent({
+      platform: 'douyin',
+      contentId: '7714376571141917971',
+      url: 'https://www.douyin.com/video/7714376571141917971',
+      title: '抖音视频 7714376571141917971',
+      author: null,
+      publishedAt: null,
+      raw: {}
+    })
+    expect(initial.title).toBe('抖音视频 7714376571141917971')
+    expect(initial.author).toBeNull()
+
+    const upgraded = repo.upsertContent({
+      platform: 'douyin',
+      contentId: '7714376571141917971',
+      url: 'https://www.douyin.com/video/7714376571141917971',
+      title: '特厨探店|这是天津第一饼？？',
+      author: '特厨隋坡',
+      authorUid: '49226450213',
+      publishedAt: '2026-12-03T03:30:00.000Z',
+      raw: { authorUrl: 'https://www.douyin.com/user/MS4wLjABAAA' }
+    })
+    expect(upgraded).toMatchObject({
+      id: initial.id,
+      title: '特厨探店|这是天津第一饼？？',
+      author: '特厨隋坡',
+      authorUid: '49226450213',
+      publishedAt: '2026-12-03T03:30:00.000Z'
+    })
+
+    // 后续某次重采若仅拿到占位标题和空作者，不能覆盖已有真实标题/作者
+    const preserved = repo.upsertContent({
+      platform: 'douyin',
+      contentId: '7714376571141917971',
+      url: 'https://www.douyin.com/video/7714376571141917971',
+      title: '抖音视频 7714376571141917971',
+      author: null,
+      publishedAt: null,
+      raw: {}
+    })
+    expect(preserved).toMatchObject({
+      id: initial.id,
+      title: '特厨探店|这是天津第一饼？？',
+      author: '特厨隋坡',
+      authorUid: '49226450213'
+    })
+    expect(repo.getRecordDetail(initial.id)?.record).toMatchObject({
+      title: '特厨探店|这是天津第一饼？？',
+      author: '特厨隋坡',
+      authorUid: '49226450213'
+    })
+  })
 })

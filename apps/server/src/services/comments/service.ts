@@ -180,7 +180,13 @@ export class CommentService {
         raw: share
           ? {
               ...(share.stats ? { stats: share.stats } : {}),
-              ...(share.coverUrl ? { coverUrl: share.coverUrl } : {})
+              ...(share.coverUrl ? { coverUrl: share.coverUrl } : {}),
+              ...(share.authorSecUid
+                ? {
+                    authorSecUid: share.authorSecUid,
+                    authorUrl: `https://www.douyin.com/user/${share.authorSecUid}`
+                  }
+                : {})
             }
           : {}
       }
