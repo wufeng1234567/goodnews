@@ -273,6 +273,179 @@ b***2
     const debunk = result.threadDebates?.find((d) => d.kind === 'debunk')
     expect(debunk).toBeDefined()
     expect(debunk?.rootId).toBe(parsed[2]?.id)
+    expect(debunk?.kindLabel).toBe('楼中楼反转质疑')
+    expect(result.source.scene).toBe('commerce')
+  })
+})
+
+describe('scene-adaptive comment insights (discussion vs commerce)', () => {
+  const cleanups: Array<() => void> = []
+
+  afterEach(() => {
+    while (cleanups.length > 0) cleanups.pop()?.()
+  })
+
+  it('adapts current-affairs Bilibili threads without shopping copy, adds hot_discussion, caches insights, and supports sceneOverride', async () => {
+    const db = openDatabase(':memory:')
+    runMigrations(db)
+    cleanups.push(() => db.close())
+    const contents = new ContentRepository(db)
+
+    const stored = contents.upsertContent({
+      platform: 'bilibili',
+      contentId: 'BV1politic999',
+      url: 'https://www.bilibili.com/video/BV1politic999',
+      title: '印度载人航天与科研投入深度观察',
+      author: '时政观察员',
+      authorUid: '10086',
+      publishedAt: '2026-12-06T08:00:00.000Z',
+      raw: {}
+    })
+
+    contents.insertComments(stored.id, [
+      {
+        platformCommentId: 'pol-1',
+        parentPlatformCommentId: null,
+        text: '谁说印度没载人上过太空的？有图有真相列出来了啊',
+        likeCount: 286,
+        replyCount: 19,
+        publishedAt: '2026-12-06T09:00:00.000Z',
+        depth: 1,
+        authorName: '深空观察',
+        authorUid: '20001',
+        ipLocation: '广东',
+        replies: [
+          {
+            platformCommentId: 'pol-1-r1',
+            parentPlatformCommentId: 'pol-1',
+            text: '那个是早期联合飞行任务，算不算独立载人还有争议',
+            likeCount: 55,
+            replyCount: 0,
+            publishedAt: '2026-12-06T09:10:00.000Z',
+            depth: 2,
+            authorName: '航天迷',
+            authorUid: '20002',
+            ipLocation: '北京',
+            replies: []
+          }
+        ]
+      },
+      {
+        platformCommentId: 'pol-2',
+        parentPlatformCommentId: null,
+        text: '为什么这个时间点要突然提国家科技第一的目标？',
+        likeCount: 120,
+        replyCount: 4,
+        publishedAt: null,
+        depth: 1,
+        authorName: '吃瓜观众',
+        authorUid: '20003',
+        ipLocation: '上海',
+        replies: [
+          {
+            platformCommentId: 'pol-2-r1',
+            parentPlatformCommentId: 'pol-2',
+            text: '是不是要配合新一轮预算案通过？',
+            likeCount: 30,
+            replyCount: 0,
+            publishedAt: null,
+            depth: 2,
+            authorName: '追问路人',
+            authorUid: '20004',
+            ipLocation: '浙江',
+            replies: []
+          }
+        ]
+      },
+      {
+        platformCommentId: 'pol-3',
+        parentPlatformCommentId: null,
+        text: '科研工业体系靠一代代积累，国家级项目尤其需要长期主义投入。',
+        likeCount: 410,
+        replyCount: 8,
+        publishedAt: null,
+        depth: 1,
+        authorName: '观察者A',
+        authorUid: '20005',
+        ipLocation: '四川',
+        replies: [
+          {
+            platformCommentId: 'pol-3-r1',
+            parentPlatformCommentId: 'pol-3',
+            text: '确实，基础工业底座跟不上光靠外部采购很难持续突破',
+            likeCount: 68,
+            replyCount: 0,
+            publishedAt: null,
+            depth: 2,
+            authorName: '观察者B',
+            authorUid: '20006',
+            ipLocation: '江苏',
+            replies: []
+          },
+          {
+            platformCommentId: 'pol-3-r2',
+            parentPlatformCommentId: 'pol-3',
+            text: '看十年后的产业链兑现能力才更客观',
+            likeCount: 25,
+            replyCount: 0,
+            publishedAt: null,
+            depth: 2,
+            replies: []
+          }
+        ]
+      }
+    ])
+
+    const result = await analyzeCommentInsights(
+      { contentId: stored.id },
+      { comments: mockCommentService, contents }
+    )
+
+    expect(result.source.scene).toBe('discussion')
+    expect(result.source.category).toBe('general')
+    expect(result.complianceReminders).toEqual([])
+
+    const serialized = JSON.stringify(result)
+    expect(serialized).not.toContain('买前追问')
+    expect(serialized).not.toContain('实测解答')
+    expect(serialized).not.toContain('拔草')
+    expect(serialized).not.toContain('详情页与置顶')
+    expect(serialized).not.toContain('这款产品')
+    expect(serialized).not.toContain('不花冤枉钱')
+    expect(serialized).not.toContain('连续使用7天')
+
+    const qaRespond = result.threadDebates?.find((d) => d.rootId === 'pol-1')
+    expect(qaRespond?.kind).toBe('answered_qa')
+    expect(qaRespond?.kindLabel).toBe('追问与回应')
+    expect(qaRespond?.rootAuthor).toBe('深空观察')
+    expect(qaRespond?.rootIpLocation).toBe('广东')
+    expect(qaRespond?.topReplies[0]?.author).toBe('航天迷')
+    expect(qaRespond?.takeaway).toContain('关注焦点')
+
+    const qaFollow = result.threadDebates?.find((d) => d.rootId === 'pol-2')
+    expect(qaFollow?.kindLabel).toBe('追问与回应')
+    expect(qaFollow?.takeaway).toContain('继续追问')
+
+    const hotDiscussion = result.threadDebates?.find((d) => d.kind === 'hot_discussion')
+    expect(hotDiscussion).toBeDefined()
+    expect(hotDiscussion?.kindLabel).toBe('楼中楼热议')
+    expect(hotDiscussion?.rootId).toBe('pol-3')
+
+    // 确认问句不会被硬塞进电商消费 FAQ 桶
+    expect(result.faqItems.some((f) => f.question.includes('值不值得入手'))).toBe(false)
+    expect(result.faqItems.some((f) => f.question.includes('哪里买'))).toBe(false)
+
+    // 验证报告已缓存到数据库
+    const cachedDetail = contents.getRecordDetail(stored.id)
+    expect(cachedDetail?.insights?.source.scene).toBe('discussion')
+
+    // 支持手动切换 sceneOverride
+    const overrideRes = await analyzeCommentInsights(
+      { contentId: stored.id, sceneOverride: 'commerce' },
+      { comments: mockCommentService, contents }
+    )
+    expect(overrideRes.source.scene).toBe('commerce')
+    expect(overrideRes.threadDebates?.find((d) => d.kind === 'answered_qa')?.kindLabel).toBe('疑问与回应')
   })
 })
 

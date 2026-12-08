@@ -3,6 +3,8 @@ export type ParsedReviewItem = {
   parentId?: string | null
   text: string
   author: string | null
+  authorUid?: string | null
+  ipLocation?: string | null
   likeCount: number
   replyCount: number
   isReply: boolean

@@ -1,6 +1,7 @@
 import type {
   CommentInsightDimensionSummary,
   CommentInsightFaqItem,
+  CommentInsightScene,
   CommentInsightSnippet,
   CommentInsightSourcePlatform,
   CommentInsightStance,
@@ -11,7 +12,13 @@ import type {
 import type { CollectedComment } from '../../collectors/types.js'
 import type { ContentRepository } from '../../infra/db/repositories/content-repository.js'
 import type { CommentService } from './service.js'
-import { analyzeThreadInsights, appendThreadInsightsMarkdown } from './thread-insights.js'
+import { buildMarkdownBrief } from './insights-brief.js'
+import {
+  analyzeThreadInsights,
+  appendThreadInsightsMarkdown,
+  buildDiscussionTopicIdeas,
+  detectInsightScene
+} from './thread-insights.js'
 import {
   DEFAULT_PLACEHOLDER_RE,
   normalizeDedupKey,
@@ -253,8 +260,15 @@ function computeSignalScore(item: ParsedReviewItem, dimensions: string[]): numbe
 
 function toSnippet(item: EnrichedComment): CommentInsightSnippet {
   return {
-    id: item.id, text: item.text, author: item.author, likeCount: item.likeCount,
-    replyCount: item.replyCount, stance: item.stance, dimensions: item.dimensions,
+    id: item.id,
+    text: item.text,
+    author: item.author,
+    ...(item.authorUid ? { authorUid: item.authorUid } : {}),
+    ...(item.ipLocation ? { ipLocation: item.ipLocation } : {}),
+    likeCount: item.likeCount,
+    replyCount: item.replyCount,
+    stance: item.stance,
+    dimensions: item.dimensions,
     ...(item.isReply ? { isReply: true } : {}),
     ...(item.parentId ? { parentId: item.parentId } : {})
   }
@@ -287,12 +301,21 @@ function buildDimensionSummaries(enriched: EnrichedComment[], defs: readonly Dim
   return summaries.sort((a, b) => b.totalHits - a.totalHits || b.complaintCount - a.complaintCount)
 }
 
-function buildFaqItems(enriched: EnrichedComment[], category: 'daily_care' | 'general'): CommentInsightFaqItem[] {
+function buildFaqItems(
+  enriched: EnrichedComment[],
+  category: 'daily_care' | 'general',
+  scene: CommentInsightScene = 'commerce'
+): CommentInsightFaqItem[] {
   const questionPool = enriched
     .filter((c) => c.stance === 'question' || STRONG_QUESTION_RE.test(c.text))
     .sort((a, b) => b.score - a.score)
   if (questionPool.length === 0) return []
-  const buckets = category === 'daily_care' ? DAILY_CARE_FAQ_BUCKETS : GENERAL_FAQ_BUCKETS
+  const buckets =
+    scene === 'discussion'
+      ? []
+      : category === 'daily_care'
+        ? DAILY_CARE_FAQ_BUCKETS
+        : GENERAL_FAQ_BUCKETS
   const grouped = new Map<string, CommentInsightFaqItem & { topScore: number }>()
   for (const item of questionPool) {
     const matched = buckets.find(([, re]) => re.test(item.text))
@@ -314,11 +337,16 @@ function buildFaqItems(enriched: EnrichedComment[], category: 'daily_care' | 'ge
 function buildTopicIdeas(params: {
   subject: string
   category: 'daily_care' | 'general'
+  scene: CommentInsightScene
   dimensions: CommentInsightDimensionSummary[]
   faqItems: CommentInsightFaqItem[]
   stats: CommentInsightsResult['stats']
+  threadDebates?: CommentInsightsResult['threadDebates']
 }): CommentInsightTopicIdea[] {
-  const { subject, category, dimensions, faqItems, stats } = params
+  const { subject, category, scene, dimensions, faqItems, stats, threadDebates } = params
+  if (scene === 'discussion') {
+    return buildDiscussionTopicIdeas({ subject, dimensions, faqItems, stats, threadDebates })
+  }
   const ideas: CommentInsightTopicIdea[] = []
   const byKey = new Map(dimensions.map((d) => [d.key, d]))
   const push = (angle: string, hookTitle: string, targetPain: string, evidenceCount: number) => {
@@ -381,7 +409,12 @@ function buildTopicIdeas(params: {
   return ideas
 }
 
-function buildComplianceReminders(corpus: string, category: 'daily_care' | 'general'): string[] {
+function buildComplianceReminders(
+  corpus: string,
+  category: 'daily_care' | 'general',
+  scene: CommentInsightScene = 'commerce'
+): string[] {
+  if (scene === 'discussion') return []
   const reminders: string[] = []
   if (/除菌|抑菌|杀菌|除螨|抗螨|144小时|72小时|48小时|99\.9%|99%|留香\d+/.test(corpus)) {
     reminders.push('量化/功效宣称提示：内容涉及除菌、抑菌、除螨或量化留香时长（如 99.9%、144小时），宣推引用时务必标注「特定实验室测试条件及菌种」星号说明并保留检测报告依据。')
@@ -401,85 +434,6 @@ function buildComplianceReminders(corpus: string, category: 'daily_care' | 'gene
   return reminders
 }
 
-function escapeYaml(value: string): string {
-  return value.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\r?\n/g, ' ')
-}
-
-function pct(part: number, total: number): string {
-  return total > 0 ? `${Math.round((part / total) * 100)}%` : '0%'
-}
-
-function buildMarkdownBrief(result: Omit<CommentInsightsResult, 'markdownBrief'>): string {
-  const { source, stats, dimensions, topComplaints, topPraises, topicIdeas, faqItems, complianceReminders } =
-    result
-  const dimRows =
-    dimensions.length === 0
-      ? ['- 暂无命中预设消费维度的评论。']
-      : [
-          '| 维度 | 命中数 | 夸赞 | 吐槽 | 疑问 | 代表原话 |',
-          '| --- | ---: | ---: | ---: | ---: | --- |',
-          ...dimensions.map((d) => {
-            const q = d.sampleQuotes[0]?.replace(/\|/g, '\\|').replace(/\r?\n/g, ' ') ?? '-'
-            return `| ${d.label} | ${d.totalHits} | ${d.praiseCount} | ${d.complaintCount} | ${d.questionCount} | ${q} |`
-          })
-        ]
-
-  const renderSnippets = (list: CommentInsightSnippet[], empty: string) =>
-    list.length === 0 ? [empty] : list.map((c) => `- ${truncateQuote(c.text, 140)}（赞 ${c.likeCount}）`)
-
-  return [
-    '---',
-    `title: "${escapeYaml(source.title)}"`,
-    'type: comment-insights',
-    `mode: ${source.mode}`,
-    `platform: ${source.platform}`,
-    `category: ${source.category}`,
-    `product: "${escapeYaml(source.productName ?? source.title)}"`,
-    `generated_at: "${result.generatedAt}"`,
-    `effective_comments: ${stats.effectiveCount}`,
-    `praise_count: ${stats.praiseCount}`,
-    `complaint_count: ${stats.complaintCount}`,
-    `question_count: ${stats.questionCount}`,
-    '---',
-    '',
-    `# ${source.title} — 评论口碑洞察简报`,
-    '',
-    '## 1. 数据概览',
-    `- 来源模式：\`${source.mode}\` ｜ 平台：\`${source.platform}\` ｜ 品类维度：\`${source.category}\``,
-    ...(source.url ? [`- 来源链接：${source.url}`] : []),
-    `- 样本统计：原始 **${stats.totalRaw}** 条 ｜ 有效 **${stats.effectiveCount}** 条 ｜ 自动折叠水评 **${stats.collapsedWaterCount}** 条`,
-    `- 立场分布：正向夸赞 **${stats.praiseCount}**（${pct(stats.praiseCount, stats.effectiveCount)}）｜ 负面吐槽 **${stats.complaintCount}**（${pct(stats.complaintCount, stats.effectiveCount)}）｜ 高频疑问 **${stats.questionCount}**（${pct(stats.questionCount, stats.effectiveCount)}）｜ 中性描述 **${stats.neutralCount}**`,
-    '',
-    '## 2. 消费维度聚类',
-    ...dimRows,
-    '',
-    '## 3. 高频负面吐槽（优先排雷）',
-    ...renderSnippets(topComplaints, '- 暂无明显负面吐槽。'),
-    '',
-    '## 4. 高频正向夸赞（核心卖点）',
-    ...renderSnippets(topPraises, '- 暂无明确正向夸赞。'),
-    '',
-    '## 5. 自媒体宣推选题钩子',
-    ...topicIdeas.flatMap((idea, idx) => [
-      `${idx + 1}. **【${idea.angle}】${idea.hookTitle}**`,
-      `   - 针对痛点：${idea.targetPain}（证据线索：${idea.evidenceCount}）`
-    ]),
-    '',
-    '## 6. 评论区高频 FAQ（建议置顶答疑）',
-    ...(faqItems.length === 0
-      ? ['- 暂无高频提问。']
-      : faqItems.flatMap((f) => [
-          `- **Q：${f.question}**（提及 ${f.frequency} 次）`,
-          `  > 原话参考：${f.sampleComment}`
-        ])),
-    '',
-    '## 7. 广告法与平台合规提醒',
-    ...(complianceReminders.length === 0
-      ? ['- 未检测到高风险违禁词，发布前请常规复核价格与功效措辞。']
-      : complianceReminders.map((r) => `- ${r}`))
-  ].join('\n')
-}
-
 function flattenCollectedComments(comments: CollectedComment[], includeReplies: boolean): ParsedReviewItem[] {
   const flat: ParsedReviewItem[] = []
   const seen = new Set<string>()
@@ -489,8 +443,15 @@ function flattenCollectedComments(comments: CollectedComment[], includeReplies: 
     if ((!includeReplies && isReply) || seen.has(item.platformCommentId)) return
     seen.add(item.platformCommentId)
     flat.push({
-      id: item.platformCommentId, parentId, text: item.text, author: null,
-      likeCount: item.likeCount, replyCount: item.replyCount, isReply
+      id: item.platformCommentId,
+      parentId,
+      text: item.text,
+      author: item.authorName ?? null,
+      ...(item.authorUid ? { authorUid: item.authorUid } : {}),
+      ...(item.ipLocation ? { ipLocation: item.ipLocation } : {}),
+      likeCount: item.likeCount,
+      replyCount: item.replyCount,
+      isReply
     })
     if (includeReplies) for (const reply of item.replies) visit(reply, item.platformCommentId)
   }
@@ -529,8 +490,14 @@ export async function analyzeCommentInsights(
       .listComments(stored.id, input.maxComments ?? 2000)
       .filter((c) => includeReplies || !c.parentPlatformCommentId)
       .map((c) => ({
-        id: c.platformCommentId || c.id, parentId: c.parentPlatformCommentId ?? null,
-        text: c.text, author: null, likeCount: c.likeCount, replyCount: c.replyCount,
+        id: c.platformCommentId || c.id,
+        parentId: c.parentPlatformCommentId ?? null,
+        text: c.text,
+        author: c.authorName ?? null,
+        ...(c.authorUid ? { authorUid: c.authorUid } : {}),
+        ...(c.ipLocation ? { ipLocation: c.ipLocation } : {}),
+        likeCount: c.likeCount,
+        replyCount: c.replyCount,
         isReply: Boolean(c.parentPlatformCommentId)
       }))
     if (rawItems.length === 0) warnings.push('该内容暂无本地评论记录')
@@ -598,19 +565,44 @@ export async function analyzeCommentInsights(
     questionCount: questions.length,
     neutralCount: enriched.length - praises.length - complaints.length - questions.length
   }
+  const detectedScene = detectInsightScene({
+    mode,
+    platform,
+    category,
+    productName: input.productName,
+    title,
+    texts: effectiveRaw.map((c) => c.text)
+  })
+  const scene: CommentInsightScene =
+    input.sceneOverride && input.sceneOverride !== 'auto' ? input.sceneOverride : detectedScene
   const dimensions = buildDimensionSummaries(enriched, dimensionDefs)
-  const faqItems = buildFaqItems(enriched, category)
+  const faqItems = buildFaqItems(enriched, category, scene)
+  const threadInsights = analyzeThreadInsights(enriched, stats, rawItems, scene)
   const productName = input.productName?.trim() || null
-  const subject = productName || (category === 'daily_care' ? '这款洗护' : '这款产品')
-  const topicIdeas = buildTopicIdeas({ subject, category, dimensions, faqItems, stats })
+  const cleanTitle =
+    title && !/^https?:\/\//i.test(title) && !/^(?:已采集内容评论|粘贴评价口碑分析)$/.test(title)
+      ? `「${truncateQuote(title, 18)}」`
+      : '该话题'
+  const subject =
+    productName ||
+    (category === 'daily_care' ? '这款洗护' : scene === 'commerce' ? '这款产品' : cleanTitle)
+  const topicIdeas = buildTopicIdeas({
+    subject,
+    category,
+    scene,
+    dimensions,
+    faqItems,
+    stats,
+    threadDebates: threadInsights.threadDebates
+  })
   const complianceReminders = buildComplianceReminders(
     [productName ?? '', title, ...rawItems.map((c) => c.text)].join('\n'),
-    category
+    category,
+    scene
   )
-  const threadInsights = analyzeThreadInsights(enriched, stats, rawItems)
   const base: Omit<CommentInsightsResult, 'markdownBrief'> = {
     ok: true,
-    source: { mode, platform, title, url, author, contentId, productName, category },
+    source: { mode, platform, title, url, author, contentId, productName, category, scene },
     stats,
     dimensions,
     topPraises: praises.slice(0, 8).map(toSnippet),
@@ -623,5 +615,12 @@ export async function analyzeCommentInsights(
     generatedAt: new Date().toISOString(),
     ...threadInsights
   }
-  return { ...base, markdownBrief: appendThreadInsightsMarkdown(buildMarkdownBrief(base), threadInsights) }
+  const finalResult: CommentInsightsResult = {
+    ...base,
+    markdownBrief: appendThreadInsightsMarkdown(buildMarkdownBrief(base), threadInsights, scene)
+  }
+  if (contentId && rawItems.length > 0) {
+    deps.contents.saveInsights(contentId, finalResult)
+  }
+  return finalResult
 }
