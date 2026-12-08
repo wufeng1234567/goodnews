@@ -135,9 +135,38 @@ export async function extractRenderedXhsDomComments(page: Page): Promise<Collect
         const uidMatch = href.match(/\/user\/profile\/([0-9a-zA-Z]+)/)
         const authorUid = uidMatch?.[1] ?? null
         const authorUrl = authorUid ? `https://www.xiaohongshu.com/user/profile/${authorUid}` : null
+        const avatarRaw = (
+          el.querySelector('.author-wrapper img, img.avatar, [class*="avatar"] img')?.getAttribute('src') ?? ''
+        ).trim()
+        const authorAvatar = avatarRaw ? (avatarRaw.startsWith('//') ? `https:${avatarRaw}` : avatarRaw) : null
         const locRaw = (el.querySelector('.info .date .location, .location, [class*="location"]')?.textContent ?? '').trim()
         const ipLocation = locRaw.replace(/^(?:IP\s*属地|属地)\s*[:：]?\s*/i, '').trim() || null
-        return { authorName, authorUid, authorUrl, ipLocation }
+        const tagText = (el.querySelector('.author-wrapper .tag, [class*="author-tag"], [class*="badge"]')?.textContent ?? '').trim()
+        const dateText = (el.querySelector('.info .date span:first-child, .info .date, .date, [class*="time"]')?.textContent ?? '').trim()
+        return { authorName, authorUid, authorAvatar, authorUrl, ipLocation, isAuthor: tagText === '作者', dateText }
+      }
+      const parseRelativeDate = (raw: string): string | null => {
+        const t = raw.replace(/(?:IP\s*属地|属地).*$/i, '').trim()
+        if (!t) return null
+        const isoMatch = t.match(/(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?:\s+(\d{1,2}):(\d{2}))?/)
+        if (isoMatch) {
+          const d = new Date(Number(isoMatch[1]), Number(isoMatch[2]) - 1, Number(isoMatch[3]), Number(isoMatch[4] ?? 0), Number(isoMatch[5] ?? 0))
+          return Number.isNaN(d.getTime()) ? null : d.toISOString()
+        }
+        const mmdd = t.match(/^(\d{1,2})-(\d{1,2})$/)
+        if (mmdd) {
+          const now = new Date()
+          const d = new Date(now.getFullYear(), Number(mmdd[1]) - 1, Number(mmdd[2]))
+          if (d.getTime() > now.getTime() + 86_400_000) d.setFullYear(now.getFullYear() - 1)
+          return Number.isNaN(d.getTime()) ? null : d.toISOString()
+        }
+        const mins = t.match(/^(\d+)\s*分钟前$/)
+        if (mins) return new Date(Date.now() - Number(mins[1]) * 60_000).toISOString()
+        const hrs = t.match(/^(\d+)\s*小时前$/)
+        if (hrs) return new Date(Date.now() - Number(hrs[1]) * 3_600_000).toISOString()
+        const days = t.match(/^(\d+)\s*天前$/)
+        if (days) return new Date(Date.now() - Number(days[1]) * 86_400_000).toISOString()
+        return null
       }
 
       const containers = Array.from(doc.querySelectorAll('.parent-comment, [class*="parent-comment"], .comment-item')).filter((el) => {
@@ -162,19 +191,26 @@ export async function extractRenderedXhsDomComments(page: Page): Promise<Collect
           const subText = pickText(subEl)
           if (!subText || subText === rootText || seenSub.has(subId)) return
           seenSub.add(subId)
+          const subAuthor = pickAuthor(subEl)
           replies.push({
             platformCommentId: subId,
             parentPlatformCommentId: rootId,
             text: subText,
             likeCount: pickLikes(subEl),
             replyCount: 0,
-            publishedAt: null,
+            publishedAt: parseRelativeDate(subAuthor.dateText),
             depth: 1,
-            ...pickAuthor(subEl),
+            authorName: subAuthor.authorName,
+            authorUid: subAuthor.authorUid,
+            ...(subAuthor.authorAvatar ? { authorAvatar: subAuthor.authorAvatar } : {}),
+            authorUrl: subAuthor.authorUrl,
+            ipLocation: subAuthor.ipLocation,
+            ...(subAuthor.isAuthor ? { authorMeta: { isAuthor: true } } : {}),
             replies: []
           })
         })
 
+        const rootAuthor = pickAuthor(rootEl)
         const hint = (rootEl.textContent ?? '').match(/展开\s*(\d+)\s*条回复/)
         out.push({
           platformCommentId: rootId,
@@ -182,9 +218,14 @@ export async function extractRenderedXhsDomComments(page: Page): Promise<Collect
           text: rootText,
           likeCount: pickLikes(rootEl),
           replyCount: Math.max(replies.length, hint?.[1] ? Number(hint[1]) || 0 : 0),
-          publishedAt: null,
+          publishedAt: parseRelativeDate(rootAuthor.dateText),
           depth: 0,
-          ...pickAuthor(rootEl),
+          authorName: rootAuthor.authorName,
+          authorUid: rootAuthor.authorUid,
+          ...(rootAuthor.authorAvatar ? { authorAvatar: rootAuthor.authorAvatar } : {}),
+          authorUrl: rootAuthor.authorUrl,
+          ipLocation: rootAuthor.ipLocation,
+          ...(rootAuthor.isAuthor ? { authorMeta: { isAuthor: true } } : {}),
           replies
         })
       })
@@ -196,9 +237,15 @@ export async function extractRenderedXhsDomComments(page: Page): Promise<Collect
 export async function readNoteFromState(page: Page, noteId: string | null): Promise<Record<string, unknown> | null> {
   return page
     .evaluate((targetId) => {
+      type UserLike = { user_id?: string; userId?: string; userid?: string; nickname?: string; name?: string }
       type NoteLike = {
-        note_id?: string; display_title?: string; title?: string; desc?: string; time?: number
-        user?: { nickname?: string }; __v_isRef?: boolean; _rawValue?: NoteLike; _value?: NoteLike
+        note_id?: string; noteId?: string; display_title?: string; displayTitle?: string
+        title?: string; desc?: string; time?: number; create_time?: number; createTime?: number
+        lastUpdateTime?: number; user?: UserLike
+        imageList?: unknown[]; image_list?: unknown[]
+        tagList?: unknown[]; tag_list?: unknown[]
+        interactInfo?: Record<string, unknown>; interact_info?: Record<string, unknown>
+        __v_isRef?: boolean; _rawValue?: NoteLike; _value?: NoteLike
       }
       const map = (globalThis as unknown as { __INITIAL_STATE__?: { note?: { noteDetailMap?: Record<string, { note?: NoteLike }> } } })
         .__INITIAL_STATE__?.note?.noteDetailMap
@@ -207,11 +254,24 @@ export async function readNoteFromState(page: Page, noteId: string | null): Prom
       for (const entry of preferred ? [preferred, ...Object.values(map)] : Object.values(map)) {
         const raw = entry?.note
         const note = raw?.__v_isRef ? (raw._rawValue ?? raw._value) : raw
-        if (!note || (!note.note_id && !note.display_title && !note.desc)) continue
+        if (!note) continue
+        const resolvedId = note.note_id ?? note.noteId ?? targetId ?? null
+        const resolvedTitle = note.display_title ?? note.displayTitle ?? note.title ?? null
+        if (!resolvedId && !resolvedTitle && !note.desc) continue
+        const userId = note.user?.user_id ?? note.user?.userId ?? note.user?.userid ?? null
         return {
-          note_id: note.note_id ?? targetId ?? null, display_title: note.display_title ?? null,
-          title: note.title ?? null, desc: note.desc ?? null, time: note.time ?? null,
-          user: { nickname: note.user?.nickname ?? null }
+          note_id: resolvedId,
+          display_title: resolvedTitle,
+          title: note.title ?? null,
+          desc: note.desc ?? null,
+          time: note.time ?? note.create_time ?? note.createTime ?? note.lastUpdateTime ?? null,
+          user: {
+            nickname: note.user?.nickname ?? note.user?.name ?? null,
+            ...(userId ? { user_id: userId } : {})
+          },
+          imageList: note.imageList ?? note.image_list ?? [],
+          tagList: note.tagList ?? note.tag_list ?? [],
+          interactInfo: note.interactInfo ?? note.interact_info ?? {}
         }
       }
       return null

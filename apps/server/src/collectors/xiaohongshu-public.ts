@@ -10,7 +10,10 @@ export const XHS_RISK_COOLDOWN_MS = 6 * 60 * 60 * 1000
 
 const RISK_TEXT_RE = /访问频次异常|安全验证|滑块|账号异常|请勿频繁操作|环境异常/i
 const RISK_CODES = new Set([300013, -100, 300011])
-const LOGIN_REDIRECT_MARKERS = ['/login', 'website-login', 'passport', 'captcha', 'verify']
+const LOGIN_REDIRECT_MARKERS = ['/login', 'website-login', 'passport']
+const RISK_REDIRECT_MARKERS = ['captcha', 'verify', '/404/sec_', 'xhs_sec_server']
+const MIN_VALID_EPOCH_MS = 946_684_800_000
+const MAX_VALID_EPOCH_MS = 8.64e15
 
 type RiskCooldownState = {
   cooldownUntilMs: number
@@ -103,11 +106,21 @@ export function parseXhsCount(value: unknown): number {
   return Number.isFinite(numeric) ? numeric : 0
 }
 
-export function toXhsIso(value: unknown, unit: 'ms' | 's'): string | null {
-  const numeric = typeof value === 'number' ? value : Number(value)
+export function toXhsIso(value: unknown, unit: 'ms' | 's' | 'auto' = 'auto'): string | null {
+  const numeric = typeof value === 'number' ? value : Number(String(value ?? '').trim())
   if (!Number.isFinite(numeric) || numeric <= 0) return null
-  const ms = unit === 'ms' ? numeric : numeric * 1000
-  if (ms < 1_000_000_000_000) return null
+  // 兼容 13 位毫秒与 10 位秒戳，避免 13 位毫秒被误乘 1000 溢出或 10 位秒变 1970 年
+  const ms =
+    unit === 'ms'
+      ? numeric
+      : unit === 's'
+        ? numeric >= 1e12
+          ? numeric
+          : numeric * 1000
+        : numeric < 1e12
+          ? numeric * 1000
+          : numeric
+  if (ms < MIN_VALID_EPOCH_MS || ms > MAX_VALID_EPOCH_MS) return null
   return new Date(ms).toISOString()
 }
 
@@ -115,7 +128,8 @@ export function findXhsNoteCard(payloads: unknown[]): Record<string, unknown> | 
   for (const payload of payloads) {
     const data = asRecord(asRecord(payload).data)
     for (const item of asArray(data.items)) {
-      const card = asRecord(asRecord(item).note_card)
+      const rec = asRecord(item)
+      const card = asRecord(rec.note_card ?? rec.noteCard)
       if (Object.keys(card).length > 0) return card
     }
     const note = asRecord(data.note)
@@ -143,10 +157,7 @@ export function toXhsPlaywrightCookies(header: string) {
 }
 
 function toIsoTime(value: unknown): string | null {
-  const numeric = typeof value === 'number' ? value : Number(value)
-  if (!Number.isFinite(numeric) || numeric <= 0) return null
-  const ms = numeric < 1_000_000_000_000 ? numeric * 1000 : numeric
-  return new Date(ms).toISOString()
+  return toXhsIso(value, 'auto')
 }
 
 export function extractXhsNoteIdFromAnyUrl(input: string): string | null {
@@ -327,27 +338,27 @@ export function parseXiaohongshuInitialStateHtml(
     const firstLine = desc.split(/\r?\n/).map((line) => line.trim()).find(Boolean) ?? ''
     const title = (titleRaw || firstLine || `小红书笔记 ${noteId || 'unknown'}`).slice(0, 300)
 
-    const images = asArray(note.imageList)
+    const images = asArray(note.imageList ?? note.image_list)
       .map((img) => {
         const rec = asRecord(img)
-        return asString(rec.urlDefault) || asString(rec.urlPre) || asString(rec.url)
+        return asString(rec.urlDefault) || asString(rec.url_default) || asString(rec.urlPre) || asString(rec.url_pre) || asString(rec.url)
       })
       .filter(Boolean)
 
-    const tags = asArray(note.tagList)
+    const tags = asArray(note.tagList ?? note.tag_list)
       .map((t) => asString(asRecord(t).name).trim())
       .filter(Boolean)
 
-    const interact = asRecord(note.interactInfo)
+    const interact = asRecord(note.interactInfo ?? note.interact_info)
+    const liked = interact.likedCount ?? interact.liked_count
+    const collected = interact.collectedCount ?? interact.collected_count
+    const commented = interact.commentCount ?? interact.comment_count
+    const shared = interact.shareCount ?? interact.share_count
     const metrics = {
-      ...(interact.likedCount !== undefined ? { likes: parseXhsCount(interact.likedCount) } : {}),
-      ...(interact.collectedCount !== undefined
-        ? { collects: parseXhsCount(interact.collectedCount) }
-        : {}),
-      ...(interact.commentCount !== undefined
-        ? { comments: parseXhsCount(interact.commentCount) }
-        : {}),
-      ...(interact.shareCount !== undefined ? { shares: parseXhsCount(interact.shareCount) } : {})
+      ...(liked !== undefined ? { likes: parseXhsCount(liked) } : {}),
+      ...(collected !== undefined ? { collects: parseXhsCount(collected) } : {}),
+      ...(commented !== undefined ? { comments: parseXhsCount(commented) } : {}),
+      ...(shared !== undefined ? { shares: parseXhsCount(shared) } : {})
     }
 
     const initialComments = extractInitialComments(asRecord(entry.comments).list)
@@ -360,7 +371,7 @@ export function parseXiaohongshuInitialStateHtml(
         title,
         author,
         ...(authorUid ? { authorUid } : {}),
-        publishedAt: toIsoTime(note.time ?? note.create_time ?? note.lastUpdateTime),
+        publishedAt: toIsoTime(note.time ?? note.create_time ?? note.createTime ?? note.lastUpdateTime),
         raw: {
           noteId,
           title: titleRaw || title,
@@ -399,14 +410,26 @@ export async function fetchXiaohongshuPublicNote(
   })
 
   const finalUrl = (response.url || url).toLowerCase()
+  if (RISK_REDIRECT_MARKERS.some((marker) => finalUrl.includes(marker))) {
+    throw collectorError(
+      'PLATFORM_BLOCKED',
+      '小红书公开页触发安全验证或风控拦截，免登录模式已立即停止以保护账号安全；请改用「评价文本导入」'
+    )
+  }
   if (LOGIN_REDIRECT_MARKERS.some((marker) => finalUrl.includes(marker))) {
     throw collectorError(
       'AUTH_REQUIRED',
-      '该小红书链接跳转到了登录/校验页（可能缺少有效 xsec_token），免登录模式已自动停止以保护账号安全'
+      '该小红书链接跳转到了登录页（xsec_token 可能失效或需登录访问），免登录模式已自动停止以保护账号安全'
     )
   }
 
   if (!response.ok) {
+    if (response.status === 403 || response.status === 429) {
+      throw collectorError('PLATFORM_BLOCKED', `小红书公开页返回风控状态 HTTP ${response.status}，已跳过避免继续请求`)
+    }
+    if (response.status === 404) {
+      throw collectorError('EMPTY_RESULT', '小红书公开页返回 404，笔记可能已删除或链接无效')
+    }
     throw collectorError(
       'NETWORK_TIMEOUT',
       `小红书页面请求返回 HTTP ${response.status}，已跳过避免继续请求`

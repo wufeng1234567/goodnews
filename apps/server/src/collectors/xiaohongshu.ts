@@ -66,18 +66,44 @@ function randomInt(min: number, max: number): number {
 export function parseXiaohongshuContent(payloads: unknown[], sourceUrl: string): CollectedContent | null {
   const note = findXhsNoteCard(payloads)
   if (!note) return null
-  const noteId = asString(note.note_id) || asString(note.id) || parseXiaohongshuNoteId(sourceUrl) || ''
+  const noteId = asString(note.note_id) || asString(note.noteId) || asString(note.id) || parseXiaohongshuNoteId(sourceUrl) || ''
   if (!noteId) return null
 
   const user = asRecord(note.user)
   const desc = asString(note.desc)
   const firstLine = desc.split(/\r?\n/).map((line) => line.trim()).find(Boolean) ?? ''
-  const title = asString(note.display_title) || asString(note.title) || firstLine || `小红书笔记 ${noteId}`
+  const title =
+    asString(note.display_title) ||
+    asString(note.displayTitle) ||
+    asString(note.title) ||
+    firstLine ||
+    `小红书笔记 ${noteId}`
   const authorUid =
     asString(user.user_id).trim() ||
     asString(user.userId).trim() ||
     asString(user.userid).trim() ||
     null
+
+  const tags = asArray(note.tagList ?? note.tag_list)
+    .map((t) => asString(asRecord(t).name).trim())
+    .filter(Boolean)
+  const images = asArray(note.imageList ?? note.image_list)
+    .map((img) => {
+      const rec = asRecord(img)
+      return asString(rec.urlDefault) || asString(rec.url_default) || asString(rec.urlPre) || asString(rec.url_pre) || asString(rec.url)
+    })
+    .filter(Boolean)
+  const interact = asRecord(note.interactInfo ?? note.interact_info)
+  const liked = interact.likedCount ?? interact.liked_count
+  const collected = interact.collectedCount ?? interact.collected_count
+  const commented = interact.commentCount ?? interact.comment_count
+  const shared = interact.shareCount ?? interact.share_count
+  const metrics = {
+    ...(liked !== undefined ? { likes: parseXhsCount(liked) } : {}),
+    ...(collected !== undefined ? { collects: parseXhsCount(collected) } : {}),
+    ...(commented !== undefined ? { comments: parseXhsCount(commented) } : {}),
+    ...(shared !== undefined ? { shares: parseXhsCount(shared) } : {})
+  }
 
   return {
     platform: 'xiaohongshu',
@@ -86,8 +112,15 @@ export function parseXiaohongshuContent(payloads: unknown[], sourceUrl: string):
     title: title.slice(0, 300),
     author: asString(user.nickname) || asString(user.name) || null,
     ...(authorUid ? { authorUid } : {}),
-    publishedAt: toXhsIso(note.time, 'ms') ?? toXhsIso(note.create_time, 's'),
-    raw: note
+    publishedAt:
+      toXhsIso(note.time, 'auto') ??
+      toXhsIso(note.create_time ?? note.createTime ?? note.lastUpdateTime, 'auto'),
+    raw: {
+      ...note,
+      ...(tags.length > 0 ? { tags } : {}),
+      ...(images.length > 0 ? { images } : {}),
+      ...(Object.keys(metrics).length > 0 ? { metrics } : {})
+    }
   }
 }
 
@@ -96,16 +129,16 @@ function parseCommentRecord(
   depth: number,
   parentId: string | null
 ): CollectedComment | null {
-  const id = asString(raw.id) || asString(raw.comment_id)
+  const id = asString(raw.id) || asString(raw.comment_id) || asString(raw.commentId)
   if (!id) return null
 
   return {
     platformCommentId: id,
     parentPlatformCommentId: parentId,
     text: asString(raw.content),
-    likeCount: parseXhsCount(raw.like_count),
-    replyCount: parseXhsCount(raw.sub_comment_count ?? raw.reply_count),
-    publishedAt: toXhsIso(raw.create_time, 's'),
+    likeCount: parseXhsCount(raw.like_count ?? raw.likeCount),
+    replyCount: parseXhsCount(raw.sub_comment_count ?? raw.subCommentCount ?? raw.reply_count ?? raw.replyCount),
+    publishedAt: toXhsIso(raw.create_time ?? raw.createTime, 'auto'),
     depth,
     ...extractXhsCommentAuthor(raw),
     replies: []
@@ -145,8 +178,10 @@ export function parseXiaohongshuComments(
       total += 1
 
       if (includeReplies) {
-        if (Number(record.sub_comment_has_more) === 1) repliesIncomplete = true
-        for (const subEntry of asArray(record.sub_comments)) {
+        if (Number(record.sub_comment_has_more ?? record.subCommentHasMore) === 1 || record.subCommentHasMore === true) {
+          repliesIncomplete = true
+        }
+        for (const subEntry of asArray(record.sub_comments ?? record.subComments)) {
           const reply = parseCommentRecord(
             asRecord(subEntry),
             1,
@@ -194,7 +229,8 @@ export function parseXiaohongshuSubComments(pages: XiaohongshuSubPage[]): {
     }
 
     replies.set(page.rootId, list)
-    if (data.has_more === true || Number(data.has_more) === 1) hasMore.add(page.rootId)
+    const hasMoreFlag = data.has_more ?? data.hasMore
+    if (hasMoreFlag === true || Number(hasMoreFlag) === 1) hasMore.add(page.rootId)
   }
 
   return { replies, hasMore }
@@ -238,28 +274,39 @@ function mergeDomComments(
 ): void {
   if (domComments.length === 0) return
   const byId = new Map(roots.map((r) => [r.platformCommentId, r]))
-  const byText = new Map(roots.map((r) => [r.text.trim(), r]))
+  const byAuthorText = new Map(
+    roots.map((r) => [`${r.authorName ?? ''}::${r.text.trim()}`, r])
+  )
   let total = countXhsComments(roots)
 
   for (const domItem of domComments) {
     const normText = domItem.text.trim()
     if (!normText) continue
-    const existing = byId.get(domItem.platformCommentId) ?? byText.get(normText)
+    const existing =
+      byId.get(domItem.platformCommentId) ??
+      (domItem.platformCommentId.startsWith('dom-root-')
+        ? byAuthorText.get(`${domItem.authorName ?? ''}::${normText}`)
+        : undefined)
     if (existing) {
       existing.likeCount = Math.max(existing.likeCount, domItem.likeCount)
       existing.replyCount = Math.max(existing.replyCount, domItem.replyCount)
       existing.authorName = existing.authorName ?? domItem.authorName ?? null
       existing.authorUid = existing.authorUid ?? domItem.authorUid ?? null
+      existing.authorAvatar = existing.authorAvatar ?? domItem.authorAvatar ?? null
       existing.authorUrl = existing.authorUrl ?? domItem.authorUrl ?? null
       existing.ipLocation = existing.ipLocation ?? domItem.ipLocation ?? null
+      if (!existing.authorMeta && domItem.authorMeta) existing.authorMeta = domItem.authorMeta
       if (includeReplies) {
         const seenSubIds = new Set(existing.replies.map((r) => r.platformCommentId))
-        const seenSubText = new Set(existing.replies.map((r) => r.text.trim()))
+        const seenSubAuthorText = new Set(existing.replies.map((r) => `${r.authorName ?? ''}::${r.text.trim()}`))
         for (const sub of domItem.replies) {
           if (total >= maxComments) break
-          if (seenSubIds.has(sub.platformCommentId) || seenSubText.has(sub.text.trim())) continue
+          const subKey = `${sub.authorName ?? ''}::${sub.text.trim()}`
+          if (seenSubIds.has(sub.platformCommentId) || (sub.platformCommentId.includes('-sub-') && seenSubAuthorText.has(subKey))) {
+            continue
+          }
           seenSubIds.add(sub.platformCommentId)
-          seenSubText.add(sub.text.trim())
+          seenSubAuthorText.add(subKey)
           existing.replies.push({ ...sub, parentPlatformCommentId: existing.platformCommentId })
           total += 1
         }
@@ -279,7 +326,7 @@ function mergeDomComments(
     }
     const added: CollectedComment = { ...domItem, replies: keptReplies }
     byId.set(added.platformCommentId, added)
-    byText.set(normText, added)
+    byAuthorText.set(`${added.authorName ?? ''}::${normText}`, added)
     roots.push(added)
   }
 }
@@ -407,6 +454,7 @@ export async function fetchXiaohongshuNote(options: XiaohongshuFetchOptions): Pr
   const feedPayloads: unknown[] = []
   const commentPayloads: unknown[] = []
   const subPages: XiaohongshuSubPage[] = []
+  const pendingParses: Promise<void>[] = []
   let riskTriggered = false
   let riskReason = ''
 
@@ -417,7 +465,7 @@ export async function fetchXiaohongshuNote(options: XiaohongshuFetchOptions): Pr
     const isSubComment = SUB_COMMENT_ENDPOINTS.some((ep) => url.includes(ep))
     if (!isFeed && !isComment && !isSubComment) return
 
-    void response
+    const task = response
       .json()
       .then((payload: unknown) => {
         const risk = isXiaohongshuRiskPayload(payload)
@@ -437,6 +485,7 @@ export async function fetchXiaohongshuNote(options: XiaohongshuFetchOptions): Pr
         commentPayloads.push(payload)
       })
       .catch(() => undefined)
+    pendingParses.push(task)
   }
 
   const closeOnAbort = () => {
@@ -477,7 +526,9 @@ export async function fetchXiaohongshuNote(options: XiaohongshuFetchOptions): Pr
       else { idleRounds = 0; lastCount = parsed.totalFetched }
       if (idleRounds >= 3) break
 
-      const pageResponse = page.waitForResponse((res) => res.url().includes('/api/sns/web/v2/comment/page'), { timeout: 2_500 }).catch(() => null)
+      const pageResponse = page
+        .waitForResponse((res) => COMMENT_ENDPOINTS.some((ep) => res.url().includes(ep)), { timeout: 2_500 })
+        .catch(() => null)
       await page.mouse.wheel(0, randomInt(550, 900))
       await pageResponse
       await page.waitForTimeout(randomInt(2_200, 4_000))
@@ -492,6 +543,7 @@ export async function fetchXiaohongshuNote(options: XiaohongshuFetchOptions): Pr
       await page.waitForTimeout(1_200)
     }
 
+    await Promise.allSettled(pendingParses)
     const stateNote = await readNoteFromState(page, parseXiaohongshuNoteId(options.url))
     if (stateNote) feedPayloads.push({ data: { note: stateNote } })
 
@@ -517,7 +569,8 @@ export async function fetchXiaohongshuNote(options: XiaohongshuFetchOptions): Pr
     }
 
     const repliesIncomplete = options.includeReplies && parsed.comments.some((c) => c.replyCount > c.replies.length)
-    const subCommentsBlocked = riskTriggered || page.url().includes('website-login/error')
+    const subCommentsBlocked =
+      options.includeReplies && (riskTriggered || page.url().includes('website-login/error'))
     if (!content && parsed.totalFetched === 0) {
       throw collectorError('EMPTY_RESULT', '没有从页面捕获到小红书笔记数据，可能被风控拦截或链接缺少 xsec_token')
     }

@@ -24,13 +24,20 @@ import {
   resetDouyinCooldownForTest
 } from '../src/collectors/douyin.js'
 import { containsSupportedUrl, detectPlatformByUrl, extractFirstUrl, isShortUrl } from '../src/collectors/url.js'
-import { fetchXiaohongshuNote, isXiaohongshuUrl } from '../src/collectors/xiaohongshu.js'
 import {
+  fetchXiaohongshuNote,
+  isXiaohongshuUrl,
+  parseXiaohongshuComments,
+  parseXiaohongshuContent
+} from '../src/collectors/xiaohongshu.js'
+import {
+  fetchXiaohongshuPublicNote,
   getXiaohongshuRiskState,
   isXiaohongshuRiskPayload,
   parseXiaohongshuInitialStateHtml,
   recordXiaohongshuRiskCooldown,
-  resetXiaohongshuRiskStateForTest
+  resetXiaohongshuRiskStateForTest,
+  toXhsIso
 } from '../src/collectors/xiaohongshu-public.js'
 
 vi.mock('undici', async (importOriginal) => {
@@ -506,6 +513,107 @@ describe('xiaohongshu-public.ts and xiaohongshu.ts zero-login and circuit breake
     ).rejects.toMatchObject({ code: 'PLATFORM_BLOCKED', message: expect.stringMatching(/冷却/) })
     expect(mockFetch).not.toHaveBeenCalled()
     expect(playwrightLaunchSpy).not.toHaveBeenCalled()
+  })
+
+  it('handles 13-digit ms and 10-digit s timestamps safely without 55841-year overflow, supports camelCase fields, and classifies /404/sec_ and 403/404/login redirects', async () => {
+    const expectedMsIso = new Date(1_733_500_200_000).toISOString()
+    expect(toXhsIso(1_733_500_200_000, 's')).toBe(expectedMsIso)
+    expect(toXhsIso(1_733_500_200, 's')).toBe(expectedMsIso)
+    expect(toXhsIso(9e15, 'auto')).toBeNull()
+    expect(toXhsIso(12345, 'auto')).toBeNull()
+
+    const parsedComments = parseXiaohongshuComments(
+      [
+        {
+          data: {
+            comments: [
+              {
+                commentId: 'c-ms',
+                content: '13位毫秒戳和camelCase兼容测试',
+                likeCount: '1.5k',
+                subCommentCount: 1,
+                createTime: 1_733_500_200_000,
+                userInfo: { nickname: '小红薯测试', userId: 'uid-camel-1' },
+                subComments: [
+                  {
+                    commentId: 'c-sub',
+                    content: '10位秒戳子评',
+                    create_time: 1_733_500_200,
+                    like_count: 5
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      20,
+      true
+    )
+    expect(parsedComments.comments[0]).toMatchObject({
+      platformCommentId: 'c-ms',
+      likeCount: 1500,
+      publishedAt: expectedMsIso,
+      authorName: '小红薯测试',
+      authorUid: 'uid-camel-1'
+    })
+    expect(parsedComments.comments[0]?.replies[0]?.publishedAt).toBe(expectedMsIso)
+
+    const content = parseXiaohongshuContent(
+      [
+        {
+          data: {
+            items: [
+              {
+                noteCard: {
+                  noteId: '6aebc8870000000003007fc3',
+                  displayTitle: '小红书 CamelCase 笔记',
+                  time: 1_733_500_200,
+                  user: { userId: 'u-xhs-1', nickname: '测试博主' },
+                  tagList: [{ name: '实测' }],
+                  interactInfo: { likedCount: '2k' }
+                }
+              }
+            ]
+          }
+        }
+      ],
+      'https://www.xiaohongshu.com/explore/6aebc8870000000003007fc3'
+    )
+    expect(content).toMatchObject({
+      contentId: '6aebc8870000000003007fc3',
+      title: '小红书 CamelCase 笔记',
+      author: '测试博主',
+      authorUid: 'u-xhs-1',
+      publishedAt: expectedMsIso,
+      raw: { tags: ['实测'], metrics: { likes: 2000 } }
+    })
+
+    const targetUrl =
+      'https://www.xiaohongshu.com/explore/6aebc8870000000003007fc3?xsec_token=ABm5ElSESNF3cOBwFbO8jQ3gIcdIe8GKzXRC73YTepMp4=&xsec_source=pc_feed'
+    mockFetch.mockResolvedValueOnce(
+      htmlRes('<html></html>', 200, 'https://www.xiaohongshu.com/404/sec_abc?source=xhs_sec_server')
+    )
+    await expect(fetchXiaohongshuPublicNote(targetUrl, new AbortController().signal)).rejects.toMatchObject({
+      code: 'PLATFORM_BLOCKED'
+    })
+
+    mockFetch.mockResolvedValueOnce(new Response('', { status: 429 }))
+    await expect(fetchXiaohongshuPublicNote(targetUrl, new AbortController().signal)).rejects.toMatchObject({
+      code: 'PLATFORM_BLOCKED'
+    })
+
+    mockFetch.mockResolvedValueOnce(new Response('', { status: 404 }))
+    await expect(fetchXiaohongshuPublicNote(targetUrl, new AbortController().signal)).rejects.toMatchObject({
+      code: 'EMPTY_RESULT'
+    })
+
+    mockFetch.mockResolvedValueOnce(
+      htmlRes('<html></html>', 200, 'https://www.xiaohongshu.com/login?redirectPath=...')
+    )
+    await expect(fetchXiaohongshuPublicNote(targetUrl, new AbortController().signal)).rejects.toMatchObject({
+      code: 'AUTH_REQUIRED'
+    })
   })
 })
 
