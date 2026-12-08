@@ -14,6 +14,7 @@ import {
   type SocialLinkPlatform
 } from '../composables/detect-social-link'
 import { type SuggestedCollectBudget, useCollect } from '../composables/useCollect'
+import { formatCollectWarning } from '../composables/collect-record-context'
 import CollectBudgetPopover from './CollectBudgetPopover.vue'
 import CollectHistoryList from './CollectHistoryList.vue'
 import PlatformSafetyStrip from './PlatformSafetyStrip.vue'
@@ -406,7 +407,7 @@ onMounted(() => {
       </header>
 
       <ul v-if="creatorFeed.warnings.length > 0" class="stc-creator__warn">
-        <li v-for="w in creatorFeed.warnings" :key="w">{{ w }}</li>
+        <li v-for="w in creatorFeed.warnings" :key="w">{{ formatCollectWarning(w) }}</li>
       </ul>
 
       <ul v-if="!creatorCollapsed" class="stc-creator__list">

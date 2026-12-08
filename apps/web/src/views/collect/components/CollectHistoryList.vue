@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onActivated, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onActivated, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { deleteCollectRecord, listCollectRecords, type CollectRecordSummary } from '@/api/resources'
 import { confirmAction } from '@/composables/useDialog'
@@ -18,9 +18,11 @@ const PLATFORM_TABS = [
   { id: 'jd', label: '京东' }
 ] as const
 
+const PAGE_SIZE = 30
 const router = useRouter()
 const platformFilter = ref('')
 const keyword = ref('')
+const page = ref(1)
 const loading = ref(false)
 const hasLoaded = ref(false)
 const error = ref<string | null>(null)
@@ -29,33 +31,50 @@ const total = ref(0)
 const copiedId = ref<string | null>(null)
 let searchTimer: ReturnType<typeof setTimeout> | null = null
 let copyTimer: ReturnType<typeof setTimeout> | null = null
+let loadSeq = 0
+
+const totalPages = computed(() => Math.max(1, Math.ceil(total.value / PAGE_SIZE)))
 
 async function load(silent = false) {
+  const reqId = ++loadSeq
   if (!silent) loading.value = true
   error.value = null
   try {
     const res = await listCollectRecords({
       ...(platformFilter.value ? { platform: platformFilter.value } : {}),
       ...(keyword.value.trim() ? { q: keyword.value.trim() } : {}),
-      limit: 50
+      limit: PAGE_SIZE,
+      offset: (page.value - 1) * PAGE_SIZE
     })
+    if (reqId !== loadSeq) return
     items.value = res.items
     total.value = res.total
     hasLoaded.value = true
   } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : '加载采集历史失败'
+    if (reqId === loadSeq) {
+      error.value = cause instanceof Error ? cause.message : '加载采集历史失败'
+    }
   } finally {
-    if (!silent) loading.value = false
+    if (!silent && reqId === loadSeq) loading.value = false
   }
 }
 
+function goToPage(nextPage: number) {
+  const target = Math.min(totalPages.value, Math.max(1, nextPage))
+  if (target === page.value) return
+  page.value = target
+  void load(true)
+}
+
 watch(platformFilter, () => {
+  page.value = 1
   void load(!hasLoaded.value ? false : true)
 })
 
 watch(keyword, () => {
   if (searchTimer) clearTimeout(searchTimer)
   searchTimer = setTimeout(() => {
+    page.value = 1
     void load(true)
   }, 240)
 })
@@ -89,6 +108,12 @@ async function removeRecord(item: CollectRecordSummary) {
     await deleteCollectRecord(item.id)
     items.value = items.value.filter((row) => row.id !== item.id)
     total.value = Math.max(0, total.value - 1)
+    if (items.value.length === 0 && page.value > 1) {
+      page.value -= 1
+      void load(true)
+    } else if (total.value > PAGE_SIZE && items.value.length < PAGE_SIZE) {
+      void load(true)
+    }
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : '删除采集记录失败'
   }
@@ -214,6 +239,12 @@ defineExpose({
         </div>
       </li>
     </ul>
+
+    <footer v-if="totalPages > 1" class="chl__pager">
+      <button type="button" :disabled="page <= 1" @click="goToPage(page - 1)">上一页</button>
+      <span>第 {{ page }} / {{ totalPages }} 页（共 {{ total }} 条）</span>
+      <button type="button" :disabled="page >= totalPages" @click="goToPage(page + 1)">下一页</button>
+    </footer>
   </section>
 </template>
 
@@ -296,5 +327,16 @@ defineExpose({
 .chl__btn--accent { border-color: color-mix(in srgb, var(--os-primary) 40%, transparent); color: var(--os-primary); }
 .chl__btn--accent:hover { background: var(--gn-accent-soft); }
 .chl__btn--danger:hover { border-color: var(--os-danger); color: var(--os-danger); }
+.chl__pager {
+  display: flex; align-items: center; justify-content: center; gap: 10px;
+  padding-top: 6px; border-top: 1px solid var(--os-border-soft);
+  font-size: 12px; color: var(--os-text-3);
+}
+.chl__pager button {
+  height: 26px; padding: 0 10px; border: 1px solid var(--os-border); border-radius: 6px;
+  background: var(--gn-card); color: var(--os-text-2); font-size: 11.5px; cursor: pointer;
+}
+.chl__pager button:hover:not(:disabled) { border-color: var(--os-primary); color: var(--os-primary); }
+.chl__pager button:disabled { opacity: 0.45; cursor: not-allowed; }
 @keyframes chl-shimmer { 0% { background-position: 200% 0; } 100% { background-position: -200% 0; } }
 </style>

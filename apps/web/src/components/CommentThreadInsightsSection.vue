@@ -80,21 +80,22 @@ function toggleExpand(rootId: string): void {
   }
 }
 
-function isLongText(text: string, limit: number): boolean {
-  const trimmed = text.trim()
+function isLongText(text: string | undefined, limit: number): boolean {
+  const trimmed = (text ?? '').trim()
   if (trimmed.length > limit) return true
   const lineBreaks = trimmed.match(/\n/g)?.length ?? 0
   return lineBreaks >= 3
 }
 
 function hasOverflowContent(item: CommentThreadDebateItem): boolean {
-  if (isLongText(item.rootText, 110)) return true
-  return item.topReplies.slice(0, 2).some((rep) => isLongText(rep.text, 80))
+  if (isLongText(item.rootText ?? '', 110)) return true
+  return (item.topReplies ?? []).slice(0, 2).some((rep) => isLongText(rep.text ?? '', 80))
 }
 
-function formatCardText(text: string, expanded: boolean): string {
-  if (expanded) return text
-  return text.replace(/\n{2,}/g, '\n').trim()
+function formatCardText(text: string | undefined, expanded: boolean): string {
+  const safe = text ?? ''
+  if (expanded) return safe
+  return safe.replace(/\n{2,}/g, '\n').trim()
 }
 </script>
 

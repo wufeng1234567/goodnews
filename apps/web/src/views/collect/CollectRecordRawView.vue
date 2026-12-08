@@ -52,6 +52,7 @@ const remoteRows = ref<StoredCommentRow[]>([])
 const remoteFilteredTotal = ref(0)
 let searchTimer: ReturnType<typeof setTimeout> | null = null
 let uidTimer: ReturnType<typeof setTimeout> | null = null
+let fetchSeq = 0
 
 const record = computed(() => ctx.detail.value?.record ?? null)
 const isLocalMode = computed(() => (record.value?.commentCount ?? 0) <= LOCAL_THRESHOLD)
@@ -88,7 +89,10 @@ watch(viewMode, (val) => {
 async function fetchComments() {
   const rec = record.value
   if (!rec) return
+  const reqId = ++fetchSeq
   if (rec.commentCount === 0) {
+    loading.value = false
+    error.value = null
     localAllRows.value = []
     remoteRows.value = []
     remoteFilteredTotal.value = 0
@@ -100,6 +104,7 @@ async function fetchComments() {
   try {
     if (isLocalMode.value) {
       const res = await listStoredComments(rec.id, LOCAL_THRESHOLD)
+      if (reqId !== fetchSeq) return
       localAllRows.value = res.comments
     } else {
       localAllRows.value = null
@@ -110,13 +115,16 @@ async function fetchComments() {
         limit: PAGE_SIZE,
         offset: (page.value - 1) * PAGE_SIZE
       })
+      if (reqId !== fetchSeq) return
       remoteRows.value = res.comments
       remoteFilteredTotal.value = res.filteredTotal
     }
   } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : '加载评论数据失败'
+    if (reqId === fetchSeq) {
+      error.value = cause instanceof Error ? cause.message : '加载评论数据失败'
+    }
   } finally {
-    loading.value = false
+    if (reqId === fetchSeq) loading.value = false
   }
 }
 
@@ -124,6 +132,9 @@ watch(
   [() => record.value?.id, () => record.value?.collectedAt],
   ([nextId, nextCollectedAt], [prevId, prevCollectedAt]) => {
     if (nextId !== prevId) {
+      fetchSeq += 1
+      loading.value = false
+      error.value = null
       page.value = 1
       search.value = ''
       level.value = 'all'
@@ -187,14 +198,28 @@ const filteredTotal = computed(() =>
 
 const totalPages = computed(() => Math.max(1, Math.ceil(filteredTotal.value / PAGE_SIZE)))
 
-type TreeGroup = { root: StoredCommentRow; replies: StoredCommentRow[]; orphan?: boolean }
+watch(totalPages, (max) => {
+  if (page.value > max) page.value = max
+  if (page.value < 1) page.value = 1
+})
+
+watch(viewMode, () => {
+  if (page.value > totalPages.value) page.value = totalPages.value
+})
+
+type TreeGroup = { root: StoredCommentRow; replies: StoredCommentRow[]; orphanHint?: string }
+
+function clipShortText(text: string, max = 24): string {
+  const clean = text.replace(/\s+/g, ' ').trim()
+  return clean.length > max ? `${clean.slice(0, max - 1)}…` : clean
+}
 
 const treeGroups = computed<TreeGroup[]>(() => {
   const source = isLocalMode.value ? localFilteredRows.value : remoteRows.value
-  const allByParent = new Map<string, StoredCommentRow[]>()
   const q = search.value.trim().toLowerCase()
 
   if (isLocalMode.value && level.value === 'all' && !q) {
+    const allByParent = new Map<string, StoredCommentRow[]>()
     const roots = sortRows(source.filter((r) => !r.parentPlatformCommentId))
     for (const r of source) {
       if (!r.parentPlatformCommentId) continue
@@ -209,7 +234,7 @@ const treeGroups = computed<TreeGroup[]>(() => {
     const rootIdSet = new Set(roots.map((r) => r.platformCommentId))
     for (const row of source) {
       if (row.parentPlatformCommentId && !rootIdSet.has(row.parentPlatformCommentId)) {
-        groups.push({ root: row, replies: [], orphan: true })
+        groups.push({ root: row, replies: [], orphanHint: `↳ ${replyTerm.value}` })
       }
     }
     return groups.slice((page.value - 1) * PAGE_SIZE, page.value * PAGE_SIZE)
@@ -218,7 +243,32 @@ const treeGroups = computed<TreeGroup[]>(() => {
   const pageSlice = isLocalMode.value
     ? source.slice((page.value - 1) * PAGE_SIZE, page.value * PAGE_SIZE)
     : source
-  return pageSlice.map((row) => ({ root: row, replies: [], orphan: Boolean(row.parentPlatformCommentId) }))
+  const sliceRoots = pageSlice.filter((r) => !r.parentPlatformCommentId)
+  const sliceRootIds = new Set(sliceRoots.map((r) => r.platformCommentId))
+  const byParent = new Map<string, StoredCommentRow[]>()
+  for (const r of pageSlice) {
+    if (r.parentPlatformCommentId && sliceRootIds.has(r.parentPlatformCommentId)) {
+      const list = byParent.get(r.parentPlatformCommentId) ?? []
+      list.push(r)
+      byParent.set(r.parentPlatformCommentId, list)
+    }
+  }
+  const localTextById = new Map(
+    (localAllRows.value ?? []).map((r) => [r.platformCommentId, clipShortText(r.text)])
+  )
+  const groups: TreeGroup[] = []
+  for (const row of pageSlice) {
+    if (!row.parentPlatformCommentId) {
+      groups.push({ root: row, replies: sortRows(byParent.get(row.platformCommentId) ?? []) })
+    } else if (!sliceRootIds.has(row.parentPlatformCommentId)) {
+      const parentPreview = localTextById.get(row.parentPlatformCommentId)
+      const orphanHint = parentPreview
+        ? `回应「${parentPreview}」`
+        : `${replyTerm.value} #${row.parentPlatformCommentId.slice(-6)}`
+      groups.push({ root: row, replies: [], orphanHint })
+    }
+  }
+  return groups
 })
 
 const tablePageRows = computed(() => {
@@ -240,7 +290,10 @@ const activeExportFilter = computed<ExportFilter>(() => ({
 
 async function copyUid(uid: string) {
   const ok = await copyPlainText(uid)
-  if (!ok) return
+  if (!ok) {
+    window.prompt('复制用户 UID', uid)
+    return
+  }
   copiedUid.value = uid
   if (uidTimer) clearTimeout(uidTimer)
   uidTimer = setTimeout(() => {
@@ -289,10 +342,25 @@ onBeforeUnmount(() => {
     </section>
 
     <div v-if="record.commentCount === 0" class="crr__empty-box">
-      <p>本次采集未抓取到评论数据（已保存内容正文与公开元数据）。</p>
-      <button type="button" class="crr__go-btn" @click="void router.push('/collect?tab=reviews')">
-        去「评价文本导入」分析复制的评论 →
-      </button>
+      <p>本次采集未抓取到评论数据（已保存内容正文与公开元信息）。</p>
+      <div class="crr__empty-meta">
+        <span>作者：{{ record.author || '未知' }}<template v-if="record.authorUid"> · UID {{ record.authorUid }}</template></span>
+        <span>采集时间：{{ formatShortTime(record.collectedAt) }}</span>
+      </div>
+      <div class="crr__empty-ops">
+        <button
+          v-if="record.url"
+          type="button"
+          class="crr__go-btn"
+          :disabled="ctx.recollecting.value"
+          @click="void ctx.recollect()"
+        >
+          {{ ctx.recollecting.value ? '采集中…' : '重新采集' }}
+        </button>
+        <button type="button" class="crr__go-btn" @click="void router.push('/collect?tab=reviews')">
+          去「评价文本导入」分析 →
+        </button>
+      </div>
     </div>
 
     <template v-else>
@@ -334,7 +402,10 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
-      <p v-if="error" class="crr__err">{{ error }}</p>
+      <div v-if="error" class="crr__err-row">
+        <span>{{ error }}</span>
+        <button type="button" class="crr__retry-btn" @click="void fetchComments()">重试</button>
+      </div>
       <div v-if="hasLegacyMissingAuthors" class="crr__legacy-bar">
         <span>旧版历史记录尚未保存评论者昵称/UID</span>
         <button
@@ -380,7 +451,7 @@ onBeforeUnmount(() => {
             </button>
             <span v-if="group.root.ipLocation" class="crr__chip">{{ group.root.ipLocation }}</span>
             <span v-for="b in formatAuthorMetaBadges(group.root.authorMeta)" :key="b" class="crr__chip is-meta">{{ b }}</span>
-            <span v-if="group.orphan" class="crr__chip is-reply">↳ {{ replyTerm }}</span>
+            <span v-if="group.orphanHint" class="crr__chip is-reply">{{ group.orphanHint }}</span>
             <span class="crr__nums">{{ group.root.likeCount }} 赞 · {{ group.root.replyCount }} 评 · {{ formatShortTime(group.root.publishedAt) }}</span>
           </header>
           <p class="crr__text">{{ group.root.text }}</p>
@@ -508,10 +579,14 @@ onBeforeUnmount(() => {
   padding: 20px; border: 1px dashed var(--os-border); border-radius: 10px;
   background: var(--gn-card); text-align: center; font-size: 12.5px; color: var(--os-text-2);
 }
+.crr__empty-box p { margin: 0 0 6px; }
+.crr__empty-meta { display: flex; justify-content: center; flex-wrap: wrap; gap: 6px 14px; font-size: 11.5px; color: var(--os-text-3); }
+.crr__empty-ops { margin-top: 10px; display: flex; justify-content: center; gap: 8px; flex-wrap: wrap; }
 .crr__go-btn {
-  margin-top: 8px; height: 28px; padding: 0 12px; border: 1px solid var(--os-primary);
+  height: 28px; padding: 0 12px; border: 1px solid var(--os-primary);
   border-radius: 7px; background: var(--gn-card); color: var(--os-primary); font-size: 12px; cursor: pointer;
 }
+.crr__go-btn:disabled { opacity: 0.55; cursor: not-allowed; }
 .crr__bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
 .crr__levels { display: flex; flex-wrap: wrap; gap: 5px; }
 .crr__pill {
@@ -535,7 +610,15 @@ onBeforeUnmount(() => {
   background: transparent; color: var(--os-text-3); font-size: 12px; cursor: pointer;
 }
 .crr__view-seg button.is-active { background: var(--gn-card); color: var(--os-text); font-weight: 500; }
-.crr__err { margin: 0; font-size: 12px; color: var(--os-danger); }
+.crr__err-row {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  font-size: 12px; color: var(--os-danger);
+}
+.crr__retry-btn {
+  height: 24px; padding: 0 8px; border: 1px solid var(--os-border); border-radius: 6px;
+  background: var(--gn-card); color: var(--os-text-2); font-size: 11.5px; cursor: pointer;
+}
+.crr__retry-btn:hover { border-color: var(--os-primary); color: var(--os-primary); }
 .crr__legacy-bar {
   display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
   padding: 7px 12px; border: 1px solid var(--os-border-soft); border-radius: 8px;

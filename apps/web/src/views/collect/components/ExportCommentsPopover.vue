@@ -86,12 +86,17 @@ const scope = ref<'all' | 'filtered'>('all')
 const selectedFields = ref<ExportField[]>(loadSavedFields())
 const exporting = ref(false)
 const exportTip = ref<string | null>(null)
+let unmounted = false
 
 const hasFilterActive = computed(
   () =>
     (props.activeFilter.level && props.activeFilter.level !== 'all') ||
     Boolean(props.activeFilter.q?.trim())
 )
+
+watch(hasFilterActive, (active) => {
+  if (!active && scope.value === 'filtered') scope.value = 'all'
+})
 
 watch(format, (val) => {
   try {
@@ -114,12 +119,24 @@ watch(
 )
 
 function toggleField(field: ExportField) {
-  if (selectedFields.value.includes(field)) {
-    if (selectedFields.value.length === 1) return
-    selectedFields.value = selectedFields.value.filter((f) => f !== field)
+  const nextSet = new Set(selectedFields.value)
+  if (nextSet.has(field)) {
+    if (nextSet.size <= 1) return
+    nextSet.delete(field)
   } else {
-    selectedFields.value = [...selectedFields.value, field]
+    nextSet.add(field)
   }
+  selectedFields.value = FIELD_OPTIONS.map((f) => f.id).filter((id) => nextSet.has(id))
+}
+
+function triggerDownload(url: string) {
+  const link = document.createElement('a')
+  link.href = url
+  link.download = ''
+  link.rel = 'noopener'
+  document.body.appendChild(link)
+  link.click()
+  link.remove()
 }
 
 function selectAllFields() {
@@ -131,7 +148,14 @@ function resetFields() {
 }
 
 async function runExport() {
-  if (exporting.value || !props.recordId || props.totalCount === 0) return
+  if (
+    exporting.value ||
+    !props.recordId ||
+    props.totalCount === 0 ||
+    (scope.value === 'filtered' && props.filteredCount === 0)
+  ) {
+    return
+  }
   exporting.value = true
   exportTip.value = '正在生成文件…'
   try {
@@ -147,10 +171,12 @@ async function runExport() {
     })
     for (let attempt = 0; attempt < 25; attempt += 1) {
       await new Promise((r) => setTimeout(r, 350))
+      if (unmounted) return
       const view = await getExport(created.id)
+      if (unmounted) return
       if (view.status === 'completed') {
-        exportTip.value = '已生成，正在下载'
-        window.open(downloadUrl(created.id), '_blank')
+        exportTip.value = '已生成，开始下载'
+        triggerDownload(downloadUrl(created.id))
         return
       }
       if (view.status === 'failed') {
@@ -158,11 +184,11 @@ async function runExport() {
         return
       }
     }
-    exportTip.value = '导出超时，请稍后重试'
+    if (!unmounted) exportTip.value = '导出超时，请稍后重试'
   } catch (cause) {
-    exportTip.value = cause instanceof Error ? cause.message : '导出失败'
+    if (!unmounted) exportTip.value = cause instanceof Error ? cause.message : '导出失败'
   } finally {
-    exporting.value = false
+    if (!unmounted) exporting.value = false
   }
 }
 
@@ -180,6 +206,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  unmounted = true
   window.removeEventListener('pointerdown', onDocPointerDown)
   window.removeEventListener('keydown', onDocKeyDown)
 })
@@ -267,7 +294,7 @@ onBeforeUnmount(() => {
         <button
           type="button"
           class="ecp-submit"
-          :disabled="exporting || totalCount === 0"
+          :disabled="exporting || totalCount === 0 || (scope === 'filtered' && filteredCount === 0)"
           @click="void runExport()"
         >
           {{ exporting ? '生成中…' : '立即生成并下载' }}

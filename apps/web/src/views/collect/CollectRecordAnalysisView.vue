@@ -3,7 +3,7 @@ import { computed, inject, onBeforeUnmount, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { analyzeCommentInsights, type CommentInsightsResult } from '@/api/resources'
 import CommentInsightsPanel from '@/components/CommentInsightsPanel.vue'
-import { COLLECT_RECORD_CTX_KEY } from './composables/collect-record-context'
+import { COLLECT_RECORD_CTX_KEY, formatCollectWarning } from './composables/collect-record-context'
 
 type PerspectiveMode = 'auto' | 'discussion' | 'commerce' | 'daily_care'
 
@@ -122,6 +122,7 @@ watch(
     const [prevId, prevCollectedAt] = prev ?? ['', '']
     controller?.abort()
     controller = null
+    loading.value = false
     error.value = null
     const detail = ctx.detail.value
     if (!nextId || !detail) {
@@ -169,12 +170,18 @@ onBeforeUnmount(() => {
   <div v-if="record" class="cra">
     <div v-if="record.commentCount === 0" class="cra__empty">
       <p>当前记录暂无评论数据，无法生成评论分析报告。</p>
+      <ul v-if="record.warnings.length > 0" class="cra__warns">
+        <li v-for="w in record.warnings" :key="w">{{ formatCollectWarning(w) }}</li>
+      </ul>
       <div class="cra__empty-ops">
         <button type="button" @click="void router.push(`/collect/records/${encodeURIComponent(record.id)}/raw`)">
-          查看已提取正文
+          查看内容详情
+        </button>
+        <button v-if="record.url" type="button" :disabled="ctx.recollecting.value" @click="void ctx.recollect()">
+          {{ ctx.recollecting.value ? '采集中…' : '重新采集' }}
         </button>
         <button type="button" class="is-primary" @click="void router.push('/collect?tab=reviews')">
-          去「评价文本导入」分析复制的评论 →
+          去「评价文本导入」分析 →
         </button>
       </div>
     </div>
@@ -266,6 +273,10 @@ onBeforeUnmount(() => {
 .cra__pill:hover:not(:disabled) { border-color: var(--os-primary); color: var(--os-primary); }
 .cra__pill.is-active { border-color: transparent; background: var(--os-text); color: var(--gn-card); font-weight: 500; }
 .cra__pill:disabled { opacity: 0.5; cursor: not-allowed; }
+.cra__warns {
+  margin: 8px auto 0; max-width: 560px; padding-left: 18px; text-align: left;
+  color: var(--os-warn); font-size: 12px; line-height: 1.5;
+}
 .cra__detected {
   padding: 2px 8px; border-radius: 999px; background: var(--os-bg-subtle);
   color: var(--os-text-3); font-size: 11px; white-space: nowrap;

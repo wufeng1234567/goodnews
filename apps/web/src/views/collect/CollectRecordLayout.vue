@@ -13,6 +13,7 @@ import {
 import {
   COLLECT_RECORD_CTX_KEY,
   copyPlainText,
+  formatCollectWarning,
   formatPlatformLabel,
   formatShortTime
 } from './composables/collect-record-context'
@@ -236,6 +237,10 @@ async function copyCurrentId() {
 const activeTab = computed<'raw' | 'analysis'>(() =>
   route.name === 'collect-record-analysis' ? 'analysis' : 'raw'
 )
+const replyTerm = computed(() => {
+  const p = detail.value?.record.platform
+  return p === 'taobao' || p === 'jd' ? '追评/回复' : '楼中楼'
+})
 
 function switchTab(target: 'raw' | 'analysis') {
   if (!recordId.value) return
@@ -332,11 +337,16 @@ onBeforeUnmount(() => {
           <span :title="detail.record.authorUid ? `原作者 UID: ${detail.record.authorUid}` : ''">
             {{ detail.record.author || '未知作者' }}<template v-if="detail.record.authorUid"> (UID {{ detail.record.authorUid }})</template>
           </span>
-          <span>共 {{ detail.record.commentCount }} 条（父评 {{ detail.record.parentCount }} · 楼中楼 {{ detail.record.replyCount }}）</span>
+          <span>共 {{ detail.record.commentCount }} 条（父评 {{ detail.record.parentCount }} · {{ replyTerm }} {{ detail.record.replyCount }}）</span>
           <span v-if="detail.record.fetchStats">
             请求 {{ detail.record.fetchStats.totalRequestsUsed }}/{{ detail.record.fetchStats.requestBudget }} 次
           </span>
           <span>采集于 {{ formatShortTime(detail.record.collectedAt) }}</span>
+        </div>
+        <div v-if="detail.record.warnings.length > 0" class="crl__warns" role="note">
+          <span v-for="w in detail.record.warnings" :key="w" class="crl__warn-chip">
+            {{ formatCollectWarning(w) }}
+          </span>
         </div>
       </div>
 
@@ -418,6 +428,11 @@ onBeforeUnmount(() => {
 .crl__meta {
   display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 11.5px;
   color: var(--os-text-3); font-variant-numeric: tabular-nums;
+}
+.crl__warns { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 2px; }
+.crl__warn-chip {
+  padding: 2px 8px; border-radius: 6px; background: var(--dsw-static-amber-100);
+  color: var(--os-warn); font-size: 11.5px; line-height: 1.4;
 }
 .crl__sk {
   height: 44px; border-radius: 8px;
