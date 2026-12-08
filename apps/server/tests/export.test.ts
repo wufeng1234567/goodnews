@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import ExcelJS from 'exceljs'
 import { openDatabase, type Db } from '../src/infra/db/connection.js'
 import { runMigrations } from '../src/infra/db/migrate.js'
 import { ContentRepository } from '../src/infra/db/repositories/content-repository.js'
@@ -174,5 +175,80 @@ describe('export writer', () => {
       ipLocation: '上海',
       authorMeta: { level: 6, isUp: false }
     })
+  })
+
+  it('sanitizes XLSX >32767 chars and control chars, prevents CSV formula injection, indents multiline MD/TXT, and records JSON filter', async () => {
+    const content = repo.getContent(contentId)
+    if (!content) throw new Error('missing content')
+    const ctrl = String.fromCharCode(0, 7, 27)
+    const longText = `${ctrl}=SUM(A1)\n第二行内容 ${'字'.repeat(33_000)}`
+    repo.insertComments(contentId, [
+      {
+        platformCommentId: '333',
+        parentPlatformCommentId: '111',
+        text: `${ctrl}-1+1\n楼中楼第二行`,
+        likeCount: 9,
+        replyCount: 0,
+        publishedAt: null,
+        depth: 2,
+        authorName: '@hacker',
+        authorUid: 'u3003',
+        replies: []
+      },
+      {
+        platformCommentId: '444',
+        parentPlatformCommentId: null,
+        text: longText,
+        likeCount: 12,
+        replyCount: 0,
+        publishedAt: '2026-10-03T00:00:00.000Z',
+        depth: 1,
+        authorName: '+admin',
+        authorUid: 'u4004',
+        replies: []
+      }
+    ])
+
+    const all = repo.listComments(contentId)
+
+    // 1) XLSX > 32767 + control chars
+    const xlsxPath = join(dir, 'safe.xlsx')
+    await writeExportFile({ format: 'xlsx', filePath: xlsxPath, content, comments: all })
+    const wb = new ExcelJS.Workbook()
+    await wb.xlsx.readFile(xlsxPath)
+    const sheet = wb.getWorksheet('评论')
+    expect(sheet).toBeDefined()
+    const texts = sheet!.getRows(2, all.length)?.map((r) => String(r.getCell(7).value ?? '')) ?? []
+    expect(texts.some((t) => t.length === 32_767 && t.endsWith('…'))).toBe(true)
+    expect(texts.every((t) => !t.includes(String.fromCharCode(0)) && !t.includes(String.fromCharCode(27)))).toBe(true)
+
+    // 2) CSV formula injection defense
+    const csvPath = join(dir, 'safe.csv')
+    await writeExportFile({ format: 'csv', filePath: csvPath, content, comments: all })
+    const csvBody = readFileSync(csvPath, 'utf8')
+    expect(csvBody).toContain("'+admin")
+    expect(csvBody).toContain("'@hacker")
+    expect(csvBody).toContain("'=SUM(A1)")
+    expect(csvBody).toContain("'-1+1")
+
+    // 3) MD multiline indentation under nested tree
+    const mdPath = join(dir, 'safe.md')
+    await writeExportFile({ format: 'md', filePath: mdPath, content, comments: all })
+    const mdBody = readFileSync(mdPath, 'utf8')
+    expect(mdBody).toContain('    楼中楼第二行')
+
+    // 4) JSON includes filter when specified
+    const jsonPath = join(dir, 'filtered.json')
+    await writeExportFile({
+      format: 'json',
+      filePath: jsonPath,
+      content,
+      comments: all,
+      filter: { level: 'parent', sort: 'likes', q: '测试' }
+    })
+    const parsedJson = JSON.parse(readFileSync(jsonPath, 'utf8')) as {
+      filter?: { level?: string; sort?: string; q?: string }
+    }
+    expect(parsedJson.filter).toEqual({ level: 'parent', sort: 'likes', q: '测试' })
   })
 })

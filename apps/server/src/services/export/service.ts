@@ -125,7 +125,8 @@ export class ExportService {
         filePath,
         content,
         comments,
-        ...(input.fields ? { fields: input.fields } : {})
+        ...(input.fields ? { fields: input.fields } : {}),
+        ...(input.filter ? { filter: input.filter } : {})
       })
 
       this.db

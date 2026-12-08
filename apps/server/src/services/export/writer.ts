@@ -1,5 +1,5 @@
 import { writeFile } from 'node:fs/promises'
-import type { CommentAuthorMeta, ExportField, ExportFormat } from '@goodnews/contracts'
+import type { CommentAuthorMeta, ExportField, ExportFilter, ExportFormat } from '@goodnews/contracts'
 import ExcelJS from 'exceljs'
 import type {
   StoredComment,
@@ -108,13 +108,74 @@ function buildTextLineMeta(comment: StoredComment, fieldSet: Set<ExportField>): 
   return `${prefix}${body}${linkSuffix}`.trim()
 }
 
+const XLSX_MAX_CELL_CHARS = 32_767
+
+function stripXmlControlChars(text: string): string {
+  let out = ''
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i)
+    if (code === 0x09 || code === 0x0a || code === 0x0d || (code >= 0x20 && code !== 0x7f)) {
+      out += text[i]
+    }
+  }
+  return out
+}
+
+function sanitizeXlsxCell(value: unknown): string | number {
+  if (typeof value === 'number' && Number.isFinite(value)) return value
+  const clean = stripXmlControlChars(String(value ?? ''))
+  return clean.length > XLSX_MAX_CELL_CHARS ? `${clean.slice(0, XLSX_MAX_CELL_CHARS - 1)}…` : clean
+}
+
+function buildCommentTreeLines(
+  comments: StoredComment[],
+  fieldSet: Set<ExportField>,
+  markdown: boolean
+): string[] {
+  const presentIds = new Set(comments.map((c) => c.platformCommentId))
+  const childrenByParent = new Map<string, StoredComment[]>()
+  const roots: StoredComment[] = []
+
+  for (const comment of comments) {
+    const parentId = comment.parentPlatformCommentId
+    if (!parentId || !presentIds.has(parentId)) {
+      roots.push(comment)
+      continue
+    }
+    const list = childrenByParent.get(parentId)
+    if (list) list.push(comment)
+    else childrenByParent.set(parentId, [comment])
+  }
+
+  const out: string[] = []
+  const visited = new Set<string>()
+  const walk = (comment: StoredComment, depth: number): void => {
+    if (visited.has(comment.platformCommentId)) return
+    visited.add(comment.platformCommentId)
+    const indent = '  '.repeat(depth)
+    const rendered = buildTextLineMeta(comment, fieldSet)
+    const subLines = rendered.split(/\r?\n/)
+    const firstPrefix = markdown ? `${indent}- ` : indent
+    const contPrefix = markdown ? `${indent}  ` : indent
+    subLines.forEach((part, idx) => {
+      out.push(`${idx === 0 ? firstPrefix : contPrefix}${part}`)
+    })
+    for (const child of childrenByParent.get(comment.platformCommentId) ?? []) {
+      walk(child, depth + 1)
+    }
+  }
+
+  for (const root of roots) walk(root, 0)
+  return out
+}
+
 function buildMarkdown(
   content: StoredContent,
   comments: StoredComment[],
   fields: ExportField[]
 ): string {
   const fieldSet = new Set(fields)
-  const lines: string[] = [
+  return [
     `# ${content.title}`,
     '',
     `- 记录ID：\`${content.id}\``,
@@ -125,26 +186,9 @@ function buildMarkdown(
     `- 采集时间：${content.collectedAt}`,
     `- 评论数：${comments.length}`,
     '',
-    '## 评论'
-  ]
-
-  const presentIds = new Set(comments.map((c) => c.platformCommentId))
-  const roots = comments.filter(
-    (comment) => !comment.parentPlatformCommentId || !presentIds.has(comment.parentPlatformCommentId)
-  )
-  const childrenOf = (id: string) =>
-    comments.filter((comment) => comment.parentPlatformCommentId === id)
-
-  const visited = new Set<string>()
-  const walk = (comment: StoredComment, depth: number): void => {
-    if (visited.has(comment.platformCommentId)) return
-    visited.add(comment.platformCommentId)
-    lines.push(`${'  '.repeat(depth)}- ${buildTextLineMeta(comment, fieldSet)}`)
-    for (const child of childrenOf(comment.platformCommentId)) walk(child, depth + 1)
-  }
-
-  for (const root of roots) walk(root, 0)
-  return lines.join('\n')
+    '## 评论',
+    ...buildCommentTreeLines(comments, fieldSet, true)
+  ].join('\n')
 }
 
 function buildText(
@@ -153,7 +197,7 @@ function buildText(
   fields: ExportField[]
 ): string {
   const fieldSet = new Set(fields)
-  const lines: string[] = [
+  return [
     content.title,
     `记录ID：${content.id}`,
     `平台：${content.platform}`,
@@ -162,30 +206,17 @@ function buildText(
     `发布时间：${formatTime(content.publishedAt)}`,
     `采集时间：${content.collectedAt}`,
     `评论数：${comments.length}`,
-    ''
-  ]
-
-  const presentIds = new Set(comments.map((c) => c.platformCommentId))
-  const roots = comments.filter(
-    (comment) => !comment.parentPlatformCommentId || !presentIds.has(comment.parentPlatformCommentId)
-  )
-  const childrenOf = (id: string) =>
-    comments.filter((comment) => comment.parentPlatformCommentId === id)
-
-  const visited = new Set<string>()
-  const walk = (comment: StoredComment, depth: number): void => {
-    if (visited.has(comment.platformCommentId)) return
-    visited.add(comment.platformCommentId)
-    lines.push(`${'  '.repeat(depth)}${buildTextLineMeta(comment, fieldSet)}`)
-    for (const child of childrenOf(comment.platformCommentId)) walk(child, depth + 1)
-  }
-  for (const root of roots) walk(root, 0)
-  return lines.join('\n')
+    '',
+    ...buildCommentTreeLines(comments, fieldSet, false)
+  ].join('\n')
 }
 
 function escapeCsvCell(value: unknown): string {
-  const str = String(value ?? '')
-  return /[",\r\n]/.test(str) ? `"${str.replace(/"/g, '""')}"` : str
+  if (typeof value === 'number' && Number.isFinite(value)) return String(value)
+  const clean = stripXmlControlChars(String(value ?? ''))
+  // 防止 Excel / WPS 打开 CSV 时把 = / + / - / @ 开头的恶意文本当作公式执行
+  const safe = /^[=+\-@\t\r]/.test(clean) ? `'${clean}` : clean
+  return /[",\r\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe
 }
 
 function buildCsv(comments: StoredComment[], fields: ExportField[]): string {
@@ -199,10 +230,16 @@ function buildCsv(comments: StoredComment[], fields: ExportField[]): string {
   return `\uFEFF${rows.join('\r\n')}`
 }
 
+function hasActiveExportFilter(filter?: ExportFilter): boolean {
+  if (!filter) return false
+  return Boolean((filter.level && filter.level !== 'all') || filter.q?.trim() || filter.sort)
+}
+
 function buildJsonExport(
   content: StoredContent,
   comments: StoredComment[],
-  fields: ExportField[]
+  fields: ExportField[],
+  filter?: ExportFilter
 ): string {
   const fieldSet = new Set(fields)
   const rows = comments.map((c) => {
@@ -235,6 +272,7 @@ function buildJsonExport(
         publishedAt: content.publishedAt,
         collectedAt: content.collectedAt
       },
+      ...(hasActiveExportFilter(filter) ? { filter } : {}),
       total: rows.length,
       fields,
       comments: rows
@@ -254,21 +292,21 @@ async function writeXlsx(
   const info = workbook.addWorksheet('内容信息')
   info.addRows([
     ['字段', '值'],
-    ['记录ID', content.id],
-    ['平台', content.platform],
-    ['标题', content.title],
-    ['作者', content.author ?? '未知'],
-    ['作者UID', content.authorUid ?? ''],
-    ['原链接', content.url],
-    ['发布时间', formatTime(content.publishedAt)],
-    ['采集时间', content.collectedAt],
+    ['记录ID', sanitizeXlsxCell(content.id)],
+    ['平台', sanitizeXlsxCell(content.platform)],
+    ['标题', sanitizeXlsxCell(content.title)],
+    ['作者', sanitizeXlsxCell(content.author ?? '未知')],
+    ['作者UID', sanitizeXlsxCell(content.authorUid ?? '')],
+    ['原链接', sanitizeXlsxCell(content.url)],
+    ['发布时间', sanitizeXlsxCell(formatTime(content.publishedAt))],
+    ['采集时间', sanitizeXlsxCell(content.collectedAt)],
     ['导出评论数', comments.length]
   ])
 
   const sheet = workbook.addWorksheet('评论')
   sheet.addRow(['序号', ...fields.map((f) => FIELD_LABELS[f])])
   comments.forEach((comment, index) => {
-    sheet.addRow([index + 1, ...fields.map((f) => extractFieldCell(comment, f))])
+    sheet.addRow([index + 1, ...fields.map((f) => sanitizeXlsxCell(extractFieldCell(comment, f)))])
   })
 
   await workbook.xlsx.writeFile(filePath)
@@ -280,6 +318,7 @@ export async function writeExportFile(options: {
   content: StoredContent
   comments: StoredComment[]
   fields?: ExportField[]
+  filter?: ExportFilter
 }): Promise<void> {
   const fields = resolveFields(options.fields)
   if (options.format === 'xlsx') {
@@ -290,7 +329,7 @@ export async function writeExportFile(options: {
     options.format === 'csv'
       ? buildCsv(options.comments, fields)
       : options.format === 'json'
-        ? buildJsonExport(options.content, options.comments, fields)
+        ? buildJsonExport(options.content, options.comments, fields, options.filter)
         : options.format === 'md'
           ? buildMarkdown(options.content, options.comments, fields)
           : buildText(options.content, options.comments, fields)

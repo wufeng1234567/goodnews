@@ -41,6 +41,7 @@ type FetchedCommentNode = {
   depth: number
   authorName?: string | null
   authorUid?: string | null
+  authorUrl?: string | null
   ipLocation?: string | null
   authorMeta?: CommentAuthorMeta | null
   replies?: FetchedCommentNode[]
@@ -53,6 +54,7 @@ type FetchCommentsResponse = {
     url: string
     title: string
     author: string | null
+    authorUid?: string | null
     publishedAt: string | null
     raw?: {
       desc?: unknown
@@ -133,6 +135,7 @@ function buildCommentHighlights(
     publishedAt: string | null
     authorName?: string | null
     authorUid?: string | null
+    authorUrl?: string | null
     ipLocation?: string | null
     authorMeta?: CommentAuthorMeta | null
     engagementScore: number
@@ -169,6 +172,7 @@ function buildCommentHighlights(
           publishedAt: node.publishedAt ?? null,
           ...(node.authorName ? { authorName: node.authorName } : {}),
           ...(node.authorUid ? { authorUid: node.authorUid } : {}),
+          ...(node.authorUrl ? { authorUrl: node.authorUrl } : {}),
           ...(node.ipLocation ? { ipLocation: node.ipLocation } : {}),
           ...(node.authorMeta ? { authorMeta: node.authorMeta } : {}),
           engagementScore: likeCount + replyCount * 2
@@ -205,7 +209,9 @@ function buildCommentHighlights(
     replyCount: item.replyCount,
     ...(item.authorName ? { authorName: item.authorName } : {}),
     ...(item.authorUid ? { authorUid: item.authorUid } : {}),
+    ...(item.authorUrl ? { authorUrl: item.authorUrl } : {}),
     ...(item.ipLocation ? { ipLocation: item.ipLocation } : {}),
+    ...(item.authorMeta && Object.keys(item.authorMeta).length > 0 ? { authorMeta: item.authorMeta } : {}),
     ...formatPublishedTimeFields(item.publishedAt, nowMs)
   })
 
@@ -476,6 +482,7 @@ export function registerSocialCommentTools(
           platformLabel,
           title: res.content?.title ?? '',
           author: res.content?.author ?? null,
+          ...(res.content?.authorUid ? { authorUid: res.content.authorUid } : {}),
           url: res.content?.url ?? targetUrl,
           ...contentTimeFields,
           sourceCitation: buildSourceCitation({
