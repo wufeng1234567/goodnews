@@ -1873,7 +1873,7 @@ describe('@goodnews/mcp server protocol integration (Phase 92)', () => {
             threadDebates: [
               {
                 kind: 'answered_qa',
-                kindLabel: '买前追问+实测解答',
+                kindLabel: '疑问与回应',
                 rootId: 'p-2',
                 rootText: '请问真丝睡衣能直接用吗？',
                 rootLikeCount: 95,
@@ -1881,6 +1881,69 @@ describe('@goodnews/mcp server protocol integration (Phase 92)', () => {
                 rootStance: 'question',
                 topReplies: [{ id: 'sub-2', text: '含蛋白酶不建议洗真丝', likeCount: 180, stance: 'complaint' }],
                 takeaway: '真丝慎用含酶配方'
+              }
+            ]
+          } as T
+        }
+        if (method === 'GET' && reqPath === '/comments/records/rec-demo-1') {
+          return {
+            record: {
+              id: 'rec-demo-1',
+              platform: 'bilibili',
+              contentId: 'BV1politic001',
+              url: 'https://www.bilibili.com/video/BV1politic001',
+              title: '全球科技博弈观察',
+              author: '时政评论君',
+              authorUid: '555666',
+              publishedAt: '2026-12-06T08:00:00.000Z',
+              collectedAt: '2026-12-08T10:00:00.000Z',
+              commentCount: 2,
+              parentCount: 1,
+              replyCount: 1,
+              hasInsights: false,
+              scene: 'discussion',
+              fetchStats: null,
+              warnings: [],
+              raw: {}
+            },
+            insights: null,
+            insightsUpdatedAt: null
+          } as T
+        }
+        if (method === 'GET' && reqPath.startsWith('/comments/records/rec-demo-1/comments')) {
+          return {
+            contentId: 'rec-demo-1',
+            total: 2,
+            filteredTotal: 2,
+            parentTotal: 1,
+            replyTotal: 1,
+            comments: [
+              {
+                id: 'row-1',
+                platformCommentId: 'cm-p1',
+                parentPlatformCommentId: null,
+                text: '这条产业链逻辑讲得很透彻',
+                likeCount: 300,
+                replyCount: 1,
+                publishedAt: '2026-12-06T09:00:00.000Z',
+                depth: 1,
+                authorName: '深度观众',
+                authorUid: '888001',
+                ipLocation: '北京',
+                authorMeta: { level: 6 }
+              },
+              {
+                id: 'row-2',
+                platformCommentId: 'cm-r1',
+                parentPlatformCommentId: 'cm-p1',
+                text: '不过上游原材料依赖问题还没提到',
+                likeCount: 45,
+                replyCount: 0,
+                publishedAt: '2026-12-06T09:20:00.000Z',
+                depth: 2,
+                authorName: '补充网友',
+                authorUid: '888002',
+                ipLocation: '广东'
               }
             ]
           } as T
@@ -2077,6 +2140,31 @@ describe('@goodnews/mcp server protocol integration (Phase 92)', () => {
         ecomMode: 'guarded_comments',
         reviewFilter: 'negative'
       }
+    })
+
+    const localRecordRes = await client.callTool({
+      name: 'goodnews_collect_comments',
+      arguments: { recordId: 'rec-demo-1' }
+    })
+    expect(localRecordRes.isError).toBeFalsy()
+    const parsedRecord = JSON.parse((localRecordRes.content[0] as { type: 'text'; text: string }).text) as {
+      mode: string
+      recordId: string
+      authorUid?: string
+      topParentComments: Array<{ authorName?: string; authorUid?: string; ipLocation?: string }>
+      topSubReplies: Array<{ authorName?: string; ipLocation?: string }>
+    }
+    expect(parsedRecord.mode).toBe('local_record')
+    expect(parsedRecord.recordId).toBe('rec-demo-1')
+    expect(parsedRecord.authorUid).toBe('555666')
+    expect(parsedRecord.topParentComments[0]).toMatchObject({
+      authorName: '深度观众',
+      authorUid: '888001',
+      ipLocation: '北京'
+    })
+    expect(parsedRecord.topSubReplies[0]).toMatchObject({
+      authorName: '补充网友',
+      ipLocation: '广东'
     })
   })
 })

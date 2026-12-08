@@ -1,5 +1,6 @@
 import type {
   BilibiliCreatorFeedResult,
+  CommentAuthorMeta,
   CommentFetchStats,
   CommentInsightsInput,
   CommentInsightsResult,
@@ -14,6 +15,7 @@ import {
   formatLocalTime,
   formatPublishedTimeFields
 } from './formatters.js'
+import { readLocalRecordPayload } from './tools-social-records.js'
 import type { RunSafeFn } from './tools-trace.js'
 
 const TOP_COMMENTS_LIMIT = 30
@@ -37,6 +39,10 @@ type FetchedCommentNode = {
   replyCount: number
   publishedAt: string | null
   depth: number
+  authorName?: string | null
+  authorUid?: string | null
+  ipLocation?: string | null
+  authorMeta?: CommentAuthorMeta | null
   replies?: FetchedCommentNode[]
 }
 
@@ -125,6 +131,10 @@ function buildCommentHighlights(
     parentCommentId: string | null
     parentPreview: string | null
     publishedAt: string | null
+    authorName?: string | null
+    authorUid?: string | null
+    ipLocation?: string | null
+    authorMeta?: CommentAuthorMeta | null
     engagementScore: number
   }> = []
   const seenIds = new Set<string>()
@@ -157,6 +167,10 @@ function buildCommentHighlights(
           parentCommentId: isReply ? parentCommentId : null,
           parentPreview,
           publishedAt: node.publishedAt ?? null,
+          ...(node.authorName ? { authorName: node.authorName } : {}),
+          ...(node.authorUid ? { authorUid: node.authorUid } : {}),
+          ...(node.ipLocation ? { ipLocation: node.ipLocation } : {}),
+          ...(node.authorMeta ? { authorMeta: node.authorMeta } : {}),
           engagementScore: likeCount + replyCount * 2
         })
       }
@@ -189,6 +203,9 @@ function buildCommentHighlights(
     text: item.text,
     likeCount: item.likeCount,
     replyCount: item.replyCount,
+    ...(item.authorName ? { authorName: item.authorName } : {}),
+    ...(item.authorUid ? { authorUid: item.authorUid } : {}),
+    ...(item.ipLocation ? { ipLocation: item.ipLocation } : {}),
     ...formatPublishedTimeFields(item.publishedAt, nowMs)
   })
 
@@ -226,15 +243,22 @@ export function registerSocialCommentTools(
     'goodnews_collect_comments',
     {
       description:
-        '五大平台（B站 / 抖音 / 小红书 / 淘宝天猫 / 京东）定向内容与热评采集：支持先传 discoverQuery 发现并甄别 B 站高价值评测候选视频（输出 collectAdvisory 与建议请求预算），再传具体视频/笔记/商品 url 按预算抓取父热评与高赞楼中楼或买家追评/商家回复（亦支持 space.bilibili.com UP 主近期投稿；小红书默认 safe_note_only、淘宝/京东默认 safe_probe 零风控探测）。返回 localContentId（可直接传给 goodnews_comment_insights）、fetchStats、topParentComments、topSubReplies 及 comments。',
+        '五大平台（B站 / 抖音 / 小红书 / 淘宝天猫 / 京东）定向内容与热评采集：支持三种模式——① 传入 recordId 零风控直查本地已保存的采集记录与评论者信息（昵称/UID/IP/等级/规格）；② 传入 discoverQuery 发现并甄别 B 站高价值候选视频；③ 传入 url 按预算抓取父热评与高赞楼中楼或追评（亦支持 UP 主投稿）。返回 localContentId、fetchStats、topParentComments、topSubReplies 及 comments。',
       inputSchema: {
+        recordId: z
+          .string()
+          .trim()
+          .min(1)
+          .max(120)
+          .optional()
+          .describe('可选，页面复制的采集记录 ID（与 url / discoverQuery 三选一）；零外网请求直读本地完整评论与用户信息'),
         url: z
           .string()
           .trim()
           .min(5)
           .max(2000)
           .optional()
-          .describe('B站（含 space UP 主主页）/ 抖音 / 小红书 / 淘宝天猫 / 京东链接（支持短链与 App 分享链接）；与 discoverQuery 二选一'),
+          .describe('B站（含 space UP 主主页）/ 抖音 / 小红书 / 淘宝天猫 / 京东链接（支持短链与 App 分享链接）'),
         discoverQuery: z
           .string()
           .trim()
@@ -309,11 +333,23 @@ export function registerSocialCommentTools(
     async (args) =>
       runSafe(async () => {
         const nowMs = Date.now()
+        const recordId = args.recordId?.trim() || undefined
         const url = args.url?.trim() || undefined
         const discoverQuery = args.discoverQuery?.trim() || undefined
 
-        if (!url && !discoverQuery) {
-          throw new Error('请至少提供 url（视频/笔记/UP主链接）或 discoverQuery（B站视频发现关键词）之一')
+        if (!recordId && !url && !discoverQuery) {
+          throw new Error('请至少提供 recordId（已保存记录 ID）、url（目标链接）或 discoverQuery（B站视频发现关键词）之一')
+        }
+
+        if (recordId) {
+          return readLocalRecordPayload({
+            client,
+            recordId,
+            nowMs,
+            platformLabels: SOCIAL_PLATFORM_LABELS,
+            clipText: clipCommentText,
+            extractNoteExtras
+          })
         }
 
         if (discoverQuery) {
@@ -465,7 +501,7 @@ export function registerSocialCommentTools(
     'goodnews_comment_insights',
     {
       description:
-        '消费评价与社媒评论口碑洞察引擎：支持三种输入模式（三选一）——① 传入 localContentId 复用刚抓好的五大平台本地评论；② 传入 url 一键抓取 B站/抖音/小红书/淘宝/京东评论并分析（支持 sortMode/ecomMode/reviewFilter 与热评预算透传）；③ 传入 rawText 直接分析用户粘贴的淘宝/京东/小红书/抖音/B站网页评价文本或 DevTools Network 抓包 JSON/JSONP（自动提取热评/追评/规格/赞数，零爬虫风控）。自动折叠水评并输出 hotVoice 高赞声量倒挂预警、topParentHot/topReplyHot、threadDebates 楼层交锋（拔草反转/首评好评→追评翻车/买前追问解答/痛点共鸣）、品类维度聚类、宣推选题钩子、FAQ 与 markdownBrief。',
+        '评论与消费评价场景自适应洞察引擎：支持三种输入模式（三选一）——① 传入 localContentId 复用刚抓好的五大平台本地评论；② 传入 url 一键抓取 B站/抖音/小红书/淘宝/京东评论并分析（支持 sortMode/ecomMode/reviewFilter 与热评预算透传）；③ 传入 rawText 直接分析用户粘贴的评价文本或 DevTools Network JSON/JSONP（零爬虫风控）。自动识别通用讨论（discussion）与消费评价（commerce）双场景，折叠水评并输出 hotVoice 高赞声量对比、topParentHot/topReplyHot、threadDebates 楼层交锋（观点或楼中楼反转/首评好评→追评翻车/追问与回应/质疑或痛点共鸣/楼中楼热议）、维度聚类、延展/宣推选题、高频提问与 markdownBrief。',
       inputSchema: {
         contentId: z
           .string()
@@ -499,6 +535,10 @@ export function registerSocialCommentTools(
           .enum(['auto', 'daily_care', 'general'])
           .optional()
           .describe('可选，分析维度模板：auto（默认自动识别）/ daily_care（日化洗护）/ general（通用）'),
+        sceneOverride: z
+          .enum(['auto', 'commerce', 'discussion'])
+          .optional()
+          .describe('可选，分析视角覆盖：auto（默认自动识别）/ commerce（消费评价）/ discussion（通用讨论）'),
         maxComments: z
           .number()
           .int()
@@ -564,6 +604,7 @@ export function registerSocialCommentTools(
           ...(args.sourcePlatform ? { sourcePlatform: args.sourcePlatform } : {}),
           ...(args.productName?.trim() ? { productName: args.productName.trim() } : {}),
           ...(args.category ? { category: args.category } : {}),
+          ...(args.sceneOverride ? { sceneOverride: args.sceneOverride } : {}),
           ...(args.maxComments !== undefined ? { maxComments: args.maxComments } : {}),
           ...(args.includeReplies !== undefined ? { includeReplies: args.includeReplies } : {}),
           ...(args.sortMode ? { sortMode: args.sortMode } : {}),

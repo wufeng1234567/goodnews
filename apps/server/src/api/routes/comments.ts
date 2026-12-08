@@ -144,4 +144,48 @@ export async function commentRoutes(app: FastifyInstance, deps: CommentRouteDeps
     )
     return { contentId, total: deps.contents.countComments(contentId), comments }
   })
+
+  app.get('/comments/records', async (request) => {
+    const qSchema = z.object({
+      platform: z.string().trim().max(30).optional(),
+      q: z.string().trim().max(120).optional(),
+      limit: z.coerce.number().int().min(1).max(100).default(30),
+      offset: z.coerce.number().int().min(0).default(0)
+    })
+    const query = qSchema.parse(request.query ?? {})
+    return deps.contents.listRecords(query)
+  })
+
+  app.get('/comments/records/:id', async (request) => {
+    const { id } = request.params as { id: string }
+    const detail = deps.contents.getRecordDetail(id)
+    if (!detail) throw Object.assign(new Error('采集记录不存在'), { statusCode: 404 })
+    return detail
+  })
+
+  app.get('/comments/records/:id/comments', async (request) => {
+    const { id } = request.params as { id: string }
+    const stored = deps.contents.getContent(id)
+    if (!stored) throw Object.assign(new Error('采集记录不存在'), { statusCode: 404 })
+
+    const qSchema = z.object({
+      level: z.enum(['all', 'parent', 'reply']).default('all'),
+      q: z.string().trim().max(120).optional(),
+      sort: z.enum(['likes', 'replies', 'time']).default('likes'),
+      limit: z.coerce.number().int().min(1).max(200).default(50),
+      offset: z.coerce.number().int().min(0).default(0)
+    })
+    const query = qSchema.parse(request.query ?? {})
+    return {
+      contentId: id,
+      ...deps.contents.queryComments(id, query)
+    }
+  })
+
+  app.delete('/comments/records/:id', async (request) => {
+    const { id } = request.params as { id: string }
+    const removed = deps.contents.deleteContent(id)
+    if (!removed) throw Object.assign(new Error('采集记录不存在'), { statusCode: 404 })
+    return { id, deleted: true }
+  })
 }

@@ -1,16 +1,21 @@
 import { createReadStream, existsSync } from 'node:fs'
 import type { FastifyInstance } from 'fastify'
 import { z } from 'zod'
+import { exportFieldSchema, exportFilterSchema, exportFormatSchema } from '@goodnews/contracts'
 import type { ExportService } from '../../services/export/service.js'
 
 const createSchema = z.object({
   targetType: z.literal('content'),
   targetId: z.string().min(1),
-  format: z.enum(['xlsx', 'md', 'txt'])
+  format: exportFormatSchema,
+  fields: z.array(exportFieldSchema).max(20).optional(),
+  filter: exportFilterSchema.optional()
 })
 
 const MIME: Record<string, string> = {
   xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  csv: 'text/csv; charset=utf-8',
+  json: 'application/json; charset=utf-8',
   md: 'text/markdown; charset=utf-8',
   txt: 'text/plain; charset=utf-8'
 }
@@ -18,7 +23,13 @@ const MIME: Record<string, string> = {
 export async function exportRoutes(app: FastifyInstance, service: ExportService): Promise<void> {
   app.post('/exports', async (request, reply) => {
     const input = createSchema.parse(request.body)
-    const id = service.create(input)
+    const id = service.create({
+      targetType: input.targetType,
+      targetId: input.targetId,
+      format: input.format,
+      ...(input.fields ? { fields: input.fields } : {}),
+      ...(input.filter ? { filter: input.filter } : {})
+    })
     return reply.code(202).send({ id, status: 'queued' })
   })
 
