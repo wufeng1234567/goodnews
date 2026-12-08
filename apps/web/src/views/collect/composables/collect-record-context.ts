@@ -8,6 +8,11 @@ export type CollectRecordContext = {
   error: Ref<string | null>
   refresh: (silent?: boolean) => Promise<void>
   setCachedInsights: (res: CommentInsightsResult) => void
+  recollecting: Ref<boolean>
+  recollectProgress: Ref<string | null>
+  recollectError: Ref<string | null>
+  recollect: () => Promise<void>
+  stopRecollect: () => Promise<void>
 }
 
 export const COLLECT_RECORD_CTX_KEY: InjectionKey<CollectRecordContext> = Symbol('collect-record-ctx')

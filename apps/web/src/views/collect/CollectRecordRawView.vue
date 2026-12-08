@@ -121,14 +121,20 @@ async function fetchComments() {
 }
 
 watch(
-  () => record.value?.id,
-  (id) => {
-    page.value = 1
-    search.value = ''
-    level.value = 'all'
-    expandedReplyThreads.value = {}
-    localAllRows.value = null
-    if (id) void fetchComments()
+  [() => record.value?.id, () => record.value?.collectedAt],
+  ([nextId, nextCollectedAt], [prevId, prevCollectedAt]) => {
+    if (nextId !== prevId) {
+      page.value = 1
+      search.value = ''
+      level.value = 'all'
+      expandedReplyThreads.value = {}
+      localAllRows.value = null
+      if (nextId) void fetchComments()
+      return
+    }
+    if (nextId && nextCollectedAt !== prevCollectedAt) {
+      void fetchComments()
+    }
   },
   { immediate: true }
 )
@@ -218,6 +224,12 @@ const treeGroups = computed<TreeGroup[]>(() => {
 const tablePageRows = computed(() => {
   if (!isLocalMode.value) return remoteRows.value
   return localFilteredRows.value.slice((page.value - 1) * PAGE_SIZE, page.value * PAGE_SIZE)
+})
+
+const hasLegacyMissingAuthors = computed(() => {
+  if (!record.value || record.value.commentCount === 0 || loading.value) return false
+  const sample = isLocalMode.value ? (localAllRows.value ?? []) : remoteRows.value
+  return sample.length > 0 && sample.every((r) => !r.authorName && !r.authorUid)
 })
 
 const activeExportFilter = computed<ExportFilter>(() => ({
@@ -323,6 +335,17 @@ onBeforeUnmount(() => {
       </div>
 
       <p v-if="error" class="crr__err">{{ error }}</p>
+      <div v-if="hasLegacyMissingAuthors" class="crr__legacy-bar">
+        <span>旧版历史记录尚未保存评论者昵称/UID</span>
+        <button
+          type="button"
+          class="crr__legacy-btn"
+          :disabled="ctx.recollecting.value"
+          @click="void ctx.recollect()"
+        >
+          {{ ctx.recollecting.value ? (ctx.recollectProgress.value || '采集中…') : '重新采集补全' }}
+        </button>
+      </div>
       <div v-if="loading && !localAllRows" class="crr__loading">正在加载评论列表…</div>
 
       <div v-else-if="viewMode === 'tree'" class="crr__tree">
@@ -336,9 +359,16 @@ onBeforeUnmount(() => {
               rel="noreferrer"
               class="crr__author-link"
             >
-              {{ group.root.authorName || '匿名用户' }}
+              {{ group.root.authorName || '未记录' }}
             </a>
-            <strong v-else class="crr__author">{{ group.root.authorName || '匿名用户' }}</strong>
+            <strong
+              v-else
+              class="crr__author"
+              :class="{ 'is-missing': !group.root.authorName }"
+              :title="group.root.authorName ? undefined : '旧记录未保存评论者信息，点重新采集即可补全'"
+            >
+              {{ group.root.authorName || '未记录' }}
+            </strong>
             <button
               v-if="group.root.authorUid"
               type="button"
@@ -366,9 +396,16 @@ onBeforeUnmount(() => {
                   rel="noreferrer"
                   class="crr__author-link"
                 >
-                  {{ rep.authorName || '匿名用户' }}
+                  {{ rep.authorName || '未记录' }}
                 </a>
-                <strong v-else class="crr__author">{{ rep.authorName || '匿名用户' }}</strong>
+                <strong
+                  v-else
+                  class="crr__author"
+                  :class="{ 'is-missing': !rep.authorName }"
+                  :title="rep.authorName ? undefined : '旧记录未保存评论者信息，点重新采集即可补全'"
+                >
+                  {{ rep.authorName || '未记录' }}
+                </strong>
                 <button
                   v-if="rep.authorUid"
                   type="button"
@@ -418,8 +455,13 @@ onBeforeUnmount(() => {
             <tr v-for="row in tablePageRows" :key="row.id">
               <td class="is-nowrap">{{ row.parentPlatformCommentId ? replyTerm : '父评' }}</td>
               <td class="is-nowrap">
-                <a v-if="row.authorUrl" :href="row.authorUrl" target="_blank" rel="noreferrer" class="crr__author-link">{{ row.authorName || '匿名' }}</a>
-                <span v-else>{{ row.authorName || '匿名' }}</span>
+                <a v-if="row.authorUrl" :href="row.authorUrl" target="_blank" rel="noreferrer" class="crr__author-link">{{ row.authorName || '未记录' }}</a>
+                <span
+                  v-else
+                  class="crr__author-cell"
+                  :class="{ 'is-missing': !row.authorName }"
+                  :title="row.authorName ? undefined : '旧记录未保存评论者信息，点重新采集即可补全'"
+                >{{ row.authorName || '未记录' }}</span>
               </td>
               <td class="is-nowrap">
                 <button v-if="row.authorUid" type="button" class="crr__uid-btn" @click="void copyUid(row.authorUid)">
@@ -494,6 +536,17 @@ onBeforeUnmount(() => {
 }
 .crr__view-seg button.is-active { background: var(--gn-card); color: var(--os-text); font-weight: 500; }
 .crr__err { margin: 0; font-size: 12px; color: var(--os-danger); }
+.crr__legacy-bar {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  padding: 7px 12px; border: 1px solid var(--os-border-soft); border-radius: 8px;
+  background: var(--os-bg-subtle); color: var(--os-text-3); font-size: 12px;
+}
+.crr__legacy-btn {
+  height: 26px; padding: 0 10px; border: 1px solid var(--os-primary); border-radius: 6px;
+  background: var(--gn-card); color: var(--os-primary); font-size: 12px; cursor: pointer; white-space: nowrap;
+}
+.crr__legacy-btn:hover:not(:disabled) { background: var(--os-primary); color: #fff; }
+.crr__legacy-btn:disabled { opacity: 0.6; cursor: not-allowed; }
 .crr__loading, .crr__none { padding: 20px; text-align: center; font-size: 12.5px; color: var(--os-text-4); }
 
 .crr__tree { display: flex; flex-direction: column; gap: 8px; }
@@ -503,6 +556,7 @@ onBeforeUnmount(() => {
 }
 .crr__user-line { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; font-size: 12px; }
 .crr__author { font-size: 12.5px; color: var(--os-text); font-weight: 600; }
+.crr__author.is-missing, .crr__author-cell.is-missing { color: var(--os-text-4); font-weight: 400; }
 .crr__author-link { font-size: 12.5px; color: var(--os-primary); font-weight: 600; text-decoration: none; }
 .crr__author-link:hover { text-decoration: underline; }
 .crr__uid-btn {

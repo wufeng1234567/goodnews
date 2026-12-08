@@ -1,10 +1,14 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, provide, ref, watch } from 'vue'
+import { computed, onActivated, onBeforeUnmount, provide, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
+  cancelCommentJob,
+  createCommentJob,
+  getCommentJob,
   getCollectRecord,
   type CollectRecordDetail,
-  type CommentInsightsResult
+  type CommentInsightsResult,
+  type CommentSortMode
 } from '@/api/resources'
 import {
   COLLECT_RECORD_CTX_KEY,
@@ -12,6 +16,9 @@ import {
   formatPlatformLabel,
   formatShortTime
 } from './composables/collect-record-context'
+
+const BUDGET_STORAGE_KEY = 'goodnews:collect:budget:v1'
+const GUARDED_PLATFORMS = new Set(['xiaohongshu', 'taobao', 'jd'])
 
 const route = useRoute()
 const router = useRouter()
@@ -21,7 +28,46 @@ const detail = ref<CollectRecordDetail | null>(null)
 const loading = ref(false)
 const error = ref<string | null>(null)
 const copiedId = ref(false)
+const recollecting = ref(false)
+const recollectProgress = ref<string | null>(null)
+const recollectError = ref<string | null>(null)
 let copyTimer: ReturnType<typeof setTimeout> | null = null
+let pollTimer: ReturnType<typeof setTimeout> | null = null
+let activeJobId: string | null = null
+
+function clearPollTimer() {
+  if (pollTimer) {
+    clearTimeout(pollTimer)
+    pollTimer = null
+  }
+}
+
+function readSavedBudget(): {
+  sortMode: CommentSortMode
+  maxParentPages: number
+  includeReplies: boolean
+  maxReplyRoots: number
+  maxReplyPagesPerRoot: number
+} {
+  const clamp = (raw: unknown, min: number, max: number, fallback: number) => {
+    const n = typeof raw === 'number' ? raw : Number(raw)
+    return Number.isFinite(n) ? Math.min(max, Math.max(min, Math.round(n))) : fallback
+  }
+  try {
+    const raw = localStorage.getItem(BUDGET_STORAGE_KEY)
+    if (!raw) throw new Error('empty')
+    const parsed = JSON.parse(raw) as Record<string, unknown>
+    return {
+      sortMode: parsed.sortMode === 'latest' ? 'latest' : 'hot',
+      maxParentPages: clamp(parsed.maxParentPages, 1, 25, 3),
+      includeReplies: typeof parsed.includeReplies === 'boolean' ? parsed.includeReplies : true,
+      maxReplyRoots: clamp(parsed.maxReplyRoots, 0, 30, 5),
+      maxReplyPagesPerRoot: clamp(parsed.maxReplyPagesPerRoot, 1, 5, 1)
+    }
+  } catch {
+    return { sortMode: 'hot', maxParentPages: 3, includeReplies: true, maxReplyRoots: 5, maxReplyPagesPerRoot: 1 }
+  }
+}
 
 async function loadRecord(silent = false) {
   const id = recordId.value
@@ -43,12 +89,107 @@ watch(
   (nextId, prevId) => {
     if (!nextId || !route.path.startsWith('/collect/records/')) return
     if (nextId !== prevId || !detail.value) {
+      clearPollTimer()
+      activeJobId = null
+      recollecting.value = false
+      recollectProgress.value = null
+      recollectError.value = null
       detail.value = null
       void loadRecord(false)
     }
   },
   { immediate: true }
 )
+
+onActivated(() => {
+  if (recordId.value && route.path.startsWith('/collect/records/')) {
+    void loadRecord(true)
+  }
+})
+
+async function pollRecollectJob(jobId: string) {
+  if (activeJobId !== jobId) return
+  try {
+    const view = await getCommentJob(jobId)
+    if (activeJobId !== jobId) return
+
+    if (view.status === 'queued' || view.status === 'running') {
+      recollectProgress.value = view.total > 0
+        ? `采集中 ${view.progress}% · ${view.total} 条`
+        : `采集中 ${view.progress}%`
+      pollTimer = setTimeout(() => {
+        void pollRecollectJob(jobId)
+      }, 1200)
+      return
+    }
+
+    activeJobId = null
+    recollecting.value = false
+    recollectProgress.value = null
+    if (view.status === 'completed') {
+      await loadRecord(true)
+      return
+    }
+    if (view.status === 'cancelled') {
+      recollectError.value = '已停止重新采集'
+      return
+    }
+    recollectError.value = view.error || '重新采集失败'
+  } catch (cause) {
+    if (activeJobId !== jobId) return
+    activeJobId = null
+    recollecting.value = false
+    recollectProgress.value = null
+    recollectError.value = cause instanceof Error ? cause.message : '查询重新采集进度失败'
+  }
+}
+
+async function recollect() {
+  const rec = detail.value?.record
+  if (recollecting.value || !rec?.url) return
+  if (GUARDED_PLATFORMS.has(rec.platform)) {
+    void router.push(`/collect?tab=social&url=${encodeURIComponent(rec.url)}`)
+    return
+  }
+
+  clearPollTimer()
+  recollecting.value = true
+  recollectError.value = null
+  recollectProgress.value = '准备重新采集…'
+  try {
+    const budget = readSavedBudget()
+    const created = await createCommentJob({
+      url: rec.url,
+      maxComments: Math.max(60, budget.maxParentPages * 20),
+      includeReplies: budget.includeReplies,
+      sortMode: budget.sortMode,
+      maxParentPages: budget.maxParentPages,
+      maxReplyRoots: budget.maxReplyRoots,
+      maxReplyPagesPerRoot: budget.maxReplyPagesPerRoot
+    })
+    activeJobId = created.id
+    void pollRecollectJob(created.id)
+  } catch (cause) {
+    activeJobId = null
+    recollecting.value = false
+    recollectProgress.value = null
+    recollectError.value = cause instanceof Error ? cause.message : '启动重新采集失败'
+  }
+}
+
+async function stopRecollect() {
+  const jobId = activeJobId
+  clearPollTimer()
+  activeJobId = null
+  recollecting.value = false
+  recollectProgress.value = null
+  if (!jobId) return
+  try {
+    await cancelCommentJob(jobId)
+  } catch {
+    // 忽略任务已结束情况
+  }
+}
 
 function setCachedInsights(res: CommentInsightsResult) {
   if (!detail.value) return
@@ -70,7 +211,12 @@ provide(COLLECT_RECORD_CTX_KEY, {
   loading,
   error,
   refresh: loadRecord,
-  setCachedInsights
+  setCachedInsights,
+  recollecting,
+  recollectProgress,
+  recollectError,
+  recollect,
+  stopRecollect
 })
 
 async function copyCurrentId() {
@@ -98,6 +244,7 @@ function switchTab(target: 'raw' | 'analysis') {
 
 onBeforeUnmount(() => {
   if (copyTimer) clearTimeout(copyTimer)
+  clearPollTimer()
 })
 </script>
 
@@ -133,15 +280,39 @@ onBeforeUnmount(() => {
           </button>
         </div>
 
-        <button
-          type="button"
-          class="crl__copy-id"
-          title="复制采集记录 ID，发给 AI 可直接查看本次采集与分析"
-          @click="void copyCurrentId()"
-        >
-          {{ copiedId ? '已复制 ID' : `复制 ID · ${recordId.slice(0, 8)}` }}
-        </button>
+        <div class="crl__actions">
+          <template v-if="detail?.record.url">
+            <span v-if="recollecting" class="crl__progress">{{ recollectProgress || '采集中…' }}</span>
+            <button
+              v-if="recollecting"
+              type="button"
+              class="crl__stop-btn"
+              @click="void stopRecollect()"
+            >
+              停止
+            </button>
+            <button
+              v-else
+              type="button"
+              class="crl__recollect-btn"
+              title="重新采集以刷新评论并补全昵称/UID/IP"
+              @click="void recollect()"
+            >
+              重新采集
+            </button>
+          </template>
+          <button
+            type="button"
+            class="crl__copy-id"
+            title="复制采集记录 ID，发给 AI 可直接查看本次采集与分析"
+            @click="void copyCurrentId()"
+          >
+            {{ copiedId ? '已复制 ID' : `复制 ID · ${recordId.slice(0, 8)}` }}
+          </button>
+        </div>
       </div>
+
+      <p v-if="recollectError" class="crl__err">{{ recollectError }}</p>
 
       <div v-if="detail" class="crl__summary">
         <div class="crl__title-line">
@@ -217,8 +388,18 @@ onBeforeUnmount(() => {
   color: var(--os-text-3); font-size: 10.5px; font-variant-numeric: tabular-nums;
 }
 
+.crl__actions {
+  margin-left: auto; display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap;
+}
+.crl__recollect-btn, .crl__stop-btn {
+  height: 28px; padding: 0 10px; border: 1px solid var(--os-border); border-radius: 7px;
+  background: var(--gn-card); color: var(--os-text-2); font-size: 12px; cursor: pointer; white-space: nowrap;
+}
+.crl__recollect-btn:hover { border-color: var(--os-primary); color: var(--os-primary); }
+.crl__stop-btn { border-color: var(--os-danger); color: var(--os-danger); }
+.crl__progress { font-size: 11.5px; color: var(--os-primary); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .crl__copy-id {
-  margin-left: auto; height: 28px; padding: 0 10px;
+  height: 28px; padding: 0 10px;
   border: 1px solid color-mix(in srgb, var(--os-primary) 35%, transparent); border-radius: 7px;
   background: var(--gn-accent-soft); color: var(--os-primary);
   font-size: 11.5px; font-weight: 500; font-family: ui-monospace, monospace; cursor: pointer; white-space: nowrap;
