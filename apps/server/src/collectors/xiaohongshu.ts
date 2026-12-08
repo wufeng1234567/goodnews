@@ -441,6 +441,13 @@ export async function fetchXiaohongshuNote(options: XiaohongshuFetchOptions): Pr
     )
   }
 
+  if (!options.cookie && !(options.profileDir && existsSync(options.profileDir))) {
+    throw collectorError(
+      'AUTH_REQUIRED',
+      '受限评论模式未找到小红书小号登录态，建议直接切回默认免登录正文模式或使用「评价文本导入」'
+    )
+  }
+
   // 先尝试零登录提取正文作为基础底座，减少对登录态 /feed 接口依赖
   const publicFallback = await fetchPublicFn(options.url, options.signal).catch(() => null)
   const safeMax = Math.min(options.maxComments > 0 ? options.maxComments : GUARDED_MAX_COMMENTS, GUARDED_MAX_COMMENTS)

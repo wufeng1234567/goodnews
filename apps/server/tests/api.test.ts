@@ -153,6 +153,7 @@ describe('api routes', () => {
       headers: { origin: 'http://127.0.0.1:3000' },
       payload: {
         url: 'https://www.xiaohongshu.com/explore/abc123',
+        xhsMode: 'guarded_comments',
         maxComments: 10,
         includeReplies: false
       }

@@ -223,7 +223,11 @@ export class CommentService {
 
     if (platform === 'taobao' || platform === 'jd') {
       const ecomMode: EcommerceCollectMode = input.ecomMode ?? 'safe_probe'
-      const cookie = this.credentials?.resolveCookie(platform) ?? undefined
+      // 默认安全探测模式下严格零个人 Cookie，仅在 guarded_comments 时加载已保存的凭据
+      const cookie =
+        ecomMode === 'guarded_comments'
+          ? (this.credentials?.resolveCookie(platform) ?? undefined)
+          : undefined
       const profileDir =
         ecomMode === 'guarded_comments' && this.dataDir
           ? join(this.dataDir, 'browser-profiles', platform)
