@@ -112,13 +112,13 @@ onMounted(() => {
 </script>
 
 <template>
-  <section class="settings__card xsearch-card">
+  <section class="xsearch-card">
     <header class="xsearch-card__head">
       <div>
         <strong>X 免登录采集与免费搜索索引</strong>
-        <p class="xsearch-card__sub">默认通过博主库 + FxEmbed + 网页补搜；配置免费搜索索引可单次召回 10~20+ 推文。</p>
+        <p class="xsearch-card__sub">默认通过博主库与网页补搜；配置免费搜索索引可扩大单次召回量。</p>
       </div>
-      <span class="xsearch-card__badge is-api">零成本 · 默认开启</span>
+      <span class="xsearch-card__badge is-api">默认开启</span>
     </header>
 
     <p v-if="loading" class="xsearch-card__hint">读取中…</p>
@@ -216,70 +216,72 @@ onMounted(() => {
 
 <style scoped>
 .xsearch-card {
-  margin-top: var(--space-5);
-  margin-bottom: var(--space-5);
+  margin: 0;
   display: flex;
   flex-direction: column;
-  gap: var(--space-4);
-  padding: var(--space-6);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-lg);
-  background: var(--color-surface);
+  gap: 14px;
+  padding: 18px 20px;
+  border: 1px solid var(--os-border);
+  border-radius: var(--os-radius);
+  background: var(--gn-card);
 }
 .xsearch-card__head {
   display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap;
 }
-.xsearch-card__head strong { font-size: var(--font-base); color: var(--color-text); }
-.xsearch-card__sub { margin: 4px 0 0; font-size: var(--font-xs); color: var(--color-text-tertiary); }
+.xsearch-card__head strong { font-size: 14.5px; color: var(--os-text); }
+.xsearch-card__sub { margin: 3px 0 0; font-size: 12px; color: var(--os-text-3); }
 .xsearch-card__badge {
-  padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 500;
-  border: 1px solid var(--color-border); color: var(--color-text-secondary); background: var(--color-bg);
+  padding: 2px 9px; border-radius: 999px; font-size: 11.5px; font-weight: 500;
+  border: 1px solid var(--os-border); color: var(--os-text-2); background: var(--os-bg);
 }
 .xsearch-card__badge.is-api {
-  color: var(--color-success);
-  border-color: color-mix(in srgb, var(--color-success) 40%, transparent);
+  color: var(--os-success);
+  border-color: color-mix(in srgb, var(--os-success) 40%, transparent);
 }
 .xsearch-row {
-  display: grid; grid-template-columns: 120px 1fr; align-items: center; gap: var(--space-3);
+  display: grid; grid-template-columns: 112px 1fr; align-items: center; gap: 12px;
 }
-.xsearch-row label { color: var(--color-text-secondary); font-size: var(--font-sm); }
+.xsearch-row label { color: var(--os-text-2); font-size: 13px; }
 .xsearch-row input,
 .xsearch-row select {
-  width: 100%; padding: var(--space-2) var(--space-3);
-  border: 1px solid var(--color-border); border-radius: var(--radius-sm);
-  background: var(--color-bg); color: var(--color-text); font-size: var(--font-sm);
+  width: 100%; height: 34px; padding: 0 10px;
+  border: 1px solid var(--os-border); border-radius: 8px;
+  background: var(--os-bg); color: var(--os-text); font-size: 13px; outline: none;
 }
 .xsearch-inline { display: flex; align-items: center; gap: 8px; min-width: 0; flex-wrap: wrap; }
 .xsearch-inline input { flex: 1; min-width: 180px; }
 .xsearch-mini {
   flex: none; height: 32px; padding: 0 10px;
-  border: 1px solid var(--color-border); border-radius: var(--radius-sm);
-  background: var(--color-surface); color: var(--color-text-secondary); font-size: 12px; cursor: pointer;
+  border: 1px solid var(--os-border); border-radius: 7px;
+  background: var(--gn-card); color: var(--os-text-2); font-size: 12px; cursor: pointer;
 }
-.xsearch-mini:hover:not(:disabled) { border-color: var(--color-primary); color: var(--color-primary); }
+.xsearch-mini:hover:not(:disabled) { border-color: var(--os-primary); color: var(--os-primary); }
 .xsearch-link {
-  flex: none; font-size: 12px; color: var(--color-primary); text-decoration: none; white-space: nowrap;
+  flex: none; font-size: 12px; color: var(--os-primary); text-decoration: none; white-space: nowrap;
 }
 .xsearch-link:hover { text-decoration: underline; }
 .xsearch-card__check {
-  display: inline-flex; align-items: center; gap: 8px; font-size: var(--font-xs);
-  color: var(--color-text-secondary); cursor: pointer;
+  display: inline-flex; align-items: center; gap: 8px; font-size: 12px;
+  color: var(--os-text-2); cursor: pointer;
 }
-.xsearch-card__hint { margin: 0; font-size: var(--font-xs); color: var(--color-text-tertiary); }
-.xsearch-ok { margin: 0; color: var(--color-success); font-size: var(--font-xs); }
-.xsearch-error { margin: 0; color: var(--color-danger); font-size: var(--font-xs); }
-.xsearch-actions { display: flex; gap: var(--space-3); }
+.xsearch-card__hint { margin: 0; font-size: 12px; color: var(--os-text-3); }
+.xsearch-ok { margin: 0; color: var(--os-success); font-size: 12px; }
+.xsearch-error { margin: 0; color: var(--os-danger); font-size: 12px; }
+.xsearch-actions { display: flex; gap: 10px; }
 .xsearch-btn {
-  border: none; border-radius: var(--radius-md); background: var(--color-primary); color: #fff;
-  padding: var(--space-2) var(--space-5); font-size: var(--font-sm); font-weight: 600; cursor: pointer;
+  height: 32px; padding: 0 16px; border: none; border-radius: 8px;
+  background: var(--os-primary); color: #fff; font-size: 13px; font-weight: 500; cursor: pointer;
 }
 .xsearch-btn--ghost {
-  background: var(--color-surface); border: 1px solid var(--color-border); color: var(--color-text-secondary);
+  background: var(--gn-card); border: 1px solid var(--os-border); color: var(--os-text-2); font-weight: 400;
 }
 .xsearch-result {
-  padding: var(--space-3); border-radius: var(--radius-md);
-  background: color-mix(in srgb, var(--color-success) 10%, transparent); font-size: var(--font-sm);
+  padding: 12px; border-radius: 9px;
+  background: color-mix(in srgb, var(--os-success) 10%, transparent); font-size: 13px;
 }
-.xsearch-result--bad { background: color-mix(in srgb, var(--color-danger) 10%, transparent); }
-.xsearch-result p { margin: var(--space-1) 0 0; color: var(--color-text-secondary); font-size: var(--font-xs); }
+.xsearch-result--bad { background: color-mix(in srgb, var(--os-danger) 10%, transparent); }
+.xsearch-result p { margin: 4px 0 0; color: var(--os-text-2); font-size: 12px; }
+@media (max-width: 640px) {
+  .xsearch-row { grid-template-columns: 1fr; gap: 6px; }
+}
 </style>

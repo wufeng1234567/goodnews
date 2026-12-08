@@ -26,7 +26,7 @@ function isActiveLoginStatus(status: string): boolean {
   return status === 'pending' || status === 'needs_human'
 }
 
-export function usePlatformAccounts() {
+export function usePlatformAccounts(options?: { sourceId?: string }) {
   const accounts = ref<PlatformAccountView[]>([])
   const byPlatform = ref<Record<SocialAccountPlatform, PlatformAccountBucketSummary>>({
     bilibili: emptyBucket(),
@@ -54,7 +54,11 @@ export function usePlatformAccounts() {
 
   function emitPoolUpdated() {
     if (typeof window !== 'undefined') {
-      window.dispatchEvent(new Event('goodnews:platform-accounts-updated'))
+      window.dispatchEvent(
+        new CustomEvent('goodnews:platform-accounts-updated', {
+          detail: { sourceId: options?.sourceId }
+        })
+      )
     }
   }
 

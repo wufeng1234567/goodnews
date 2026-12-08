@@ -206,12 +206,13 @@ onBeforeUnmount(() => {
       <button
         type="button"
         class="sb-item"
-        :class="{ 'is-active': route.name === 'settings' }"
+        :class="{ 'is-active': route.meta.nav === 'settings' || route.path.startsWith('/settings') }"
         :title="props.collapsed ? '设置' : ''"
         @click="go('/settings')"
       >
         <span class="sb-ico"><OsIcon name="settings" :size="18" /></span>
         <span v-if="!props.collapsed" class="sb-label">设置</span>
+        <span v-if="props.collapsed && (route.meta.nav === 'settings' || route.path.startsWith('/settings'))" class="sb-pip" />
       </button>
       <p v-if="!props.collapsed" class="sb-status">
         <i class="sb-status__dot" />

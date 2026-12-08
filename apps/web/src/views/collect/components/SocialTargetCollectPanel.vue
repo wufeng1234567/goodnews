@@ -281,7 +281,7 @@ onBeforeUnmount(() => {
       :loading="loading"
       @toggle-finder="showFinder = !showFinder"
       @go-review-import="emit('go-review-import')"
-      @go-account-pool="void router.push('/settings')"
+      @go-account-pool="void router.push(`/settings/accounts/${detectedPlatform ?? 'all'}`)"
     >
       <SocialCandidateFinder
         v-if="showFinder"

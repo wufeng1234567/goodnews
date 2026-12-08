@@ -37,7 +37,7 @@ function syncMobile(event: MediaQueryListEvent | MediaQueryList) {
 watch(
   () => route.path,
   (path) => {
-    if (path === '/' || path === '/settings') {
+    if (path === '/' || path.startsWith('/settings')) {
       if (inspectOpen.value) closeInspect()
       if (readerOpen.value) closeReader()
     }

@@ -1,5 +1,20 @@
 import { createRouter, createWebHistory } from 'vue-router'
 
+const SETTINGS_ROUTE_KEY = 'goodnews:settings:last-route:v1'
+const VALID_SETTINGS_ACCOUNT_ROUTE = /^\/settings\/accounts\/(all|jd|taobao|xiaohongshu|douyin|bilibili|x)$/
+
+function readInitialSettingsRedirect(): string {
+  try {
+    const saved = localStorage.getItem(SETTINGS_ROUTE_KEY)
+    if (saved === '/settings/models' || (saved && VALID_SETTINGS_ACCOUNT_ROUTE.test(saved))) {
+      return saved
+    }
+  } catch {
+    // 忽略无痕模式或存储受限
+  }
+  return '/settings/accounts/all'
+}
+
 export const router = createRouter({
   history: createWebHistory(),
   routes: [
@@ -56,9 +71,30 @@ export const router = createRouter({
     },
     {
       path: '/settings',
-      name: 'settings',
-      component: () => import('@/views/settings/index.vue'),
-      meta: { title: '设置', hint: '模型与连接' }
+      component: () => import('@/views/settings/SettingsLayout.vue'),
+      meta: { title: '设置', hint: '账号池 · 模型与检索', nav: 'settings' },
+      children: [
+        {
+          path: '',
+          redirect: () => readInitialSettingsRedirect()
+        },
+        {
+          path: 'accounts',
+          redirect: '/settings/accounts/all'
+        },
+        {
+          path: 'accounts/:platform',
+          name: 'settings-accounts',
+          component: () => import('@/views/settings/SettingsAccountsView.vue'),
+          meta: { title: '设置', hint: '多平台账号池与登录', nav: 'settings' }
+        },
+        {
+          path: 'models',
+          name: 'settings-models',
+          component: () => import('@/views/settings/SettingsModelsView.vue'),
+          meta: { title: '设置', hint: '模型连接与检索索引', nav: 'settings' }
+        }
+      ]
     }
   ]
 })

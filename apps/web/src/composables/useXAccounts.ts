@@ -26,7 +26,16 @@ function isActiveLoginStatus(status: string): boolean {
   return status === 'pending' || status === 'needs_human'
 }
 
-export function useXAccounts() {
+export function useXAccounts(options?: { sourceId?: string }) {
+  function emitXAccountsUpdated() {
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(
+        new CustomEvent('goodnews:x-accounts-updated', {
+          detail: { sourceId: options?.sourceId }
+        })
+      )
+    }
+  }
   const accounts = ref<XAccountView[]>([])
   const scheduler = ref<XSchedulerConfig>({
     maxConcurrent: 2,
@@ -97,6 +106,7 @@ export function useXAccounts() {
           extras.length > 0
             ? `批量校验完成：${overview.summary.ready}/${overview.summary.total} 可用，${extras.join('，')}`
             : `批量校验完成：${overview.summary.ready}/${overview.summary.total} 可用`
+        emitXAccountsUpdated()
       }
       return overview
     } catch (cause) {
@@ -141,7 +151,10 @@ export function useXAccounts() {
     if (view.status === 'success') {
       notice.value = view.message
       void load()
-    } else if (view.status !== 'cancelled') {
+      emitXAccountsUpdated()
+    } else if (view.status === 'cancelled') {
+      notice.value = view.message || '已取消登录'
+    } else {
       error.value = view.message
     }
   }
@@ -176,6 +189,7 @@ export function useXAccounts() {
     try {
       const created = await createXAccount(input)
       await load()
+      emitXAccountsUpdated()
       notice.value = `已添加 X 账号「${created.label}」`
       return created
     } catch (cause) {
@@ -202,6 +216,7 @@ export function useXAccounts() {
     try {
       await updateXAccount(id, patch)
       await load()
+      emitXAccountsUpdated()
       notice.value = '账号配置已更新'
       return true
     } catch (cause) {
@@ -268,6 +283,7 @@ export function useXAccounts() {
     try {
       await saveXAccountCookie(id, cookie.trim())
       await load()
+      emitXAccountsUpdated()
       notice.value = 'Cookie 已加密保存；点击「校验」可立即识别账号 @handle'
       return true
     } catch (cause) {
@@ -285,6 +301,7 @@ export function useXAccounts() {
     try {
       await saveXAccountAutoAuth(id, input)
       await load()
+      emitXAccountsUpdated()
       notice.value = '自动登录凭据已加密保存'
       return true
     } catch (cause) {
@@ -302,6 +319,7 @@ export function useXAccounts() {
     try {
       await clearXAccountAutoAuth(id)
       await load()
+      emitXAccountsUpdated()
       notice.value = '已清除自动登录凭据'
       return true
     } catch (cause) {
@@ -319,6 +337,7 @@ export function useXAccounts() {
     try {
       const updated = await verifyXAccount(id)
       await load()
+      emitXAccountsUpdated()
       if (updated.healthStatus === 'ready') {
         notice.value = `校验通过：${updated.handle ? `@${updated.handle}` : updated.label}`
       } else {
@@ -340,6 +359,7 @@ export function useXAccounts() {
     try {
       await resetXAccountHealth(id)
       await load()
+      emitXAccountsUpdated()
       notice.value = '已重置账号冷却/健康状态'
     } catch (cause) {
       error.value = cause instanceof Error ? cause.message : '重置失败'
@@ -355,6 +375,7 @@ export function useXAccounts() {
     try {
       await deleteXAccount(id)
       await load()
+      emitXAccountsUpdated()
       notice.value = '已移除该 X 账号'
     } catch (cause) {
       error.value = cause instanceof Error ? cause.message : '删除账号失败'
@@ -368,6 +389,7 @@ export function useXAccounts() {
     error.value = null
     try {
       scheduler.value = await updateXScheduler(patch)
+      emitXAccountsUpdated()
       notice.value = '多账号调度策略已保存'
     } catch (cause) {
       error.value = cause instanceof Error ? cause.message : '更新调度策略失败'

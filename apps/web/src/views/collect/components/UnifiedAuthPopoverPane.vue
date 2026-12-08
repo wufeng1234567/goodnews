@@ -1,16 +1,20 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
-import type {
-  PlatformAccountRole,
-  PlatformAccountView,
-  SocialAccountPlatform
-} from '@/api/platform-accounts'
+import type { PlatformAutoAuthInput } from '@/api/global-hot'
+import type { PlatformAccountRole } from '@/api/platform-accounts'
 import type { PlatformLoginView } from '@/api/resources'
+import {
+  formatShortTime,
+  formatUnifiedHealthLabel,
+  type AccountPoolPlatform,
+  type UnifiedAccountItem
+} from '@/composables/useUnifiedAccounts'
+import XAutoAuthForm from '@/views/settings/components/XAutoAuthForm.vue'
 
 const props = defineProps<{
-  platform: SocialAccountPlatform
-  accounts: PlatformAccountView[]
-  activeLogins: Record<string, PlatformLoginView>
+  platform: AccountPoolPlatform
+  accounts: UnifiedAccountItem[]
+  getActiveLogin: (platform: AccountPoolPlatform, id: string) => PlatformLoginView | null
   busyAccountId: string | null
   verifyingId: string | null
   verifyingAll: boolean
@@ -20,21 +24,39 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (event: 'login', id: string): void
+  (event: 'resume-login', id: string): void
   (event: 'cancel-login', id: string): void
   (event: 'verify', id: string): void
   (event: 'set-default', id: string): void
   (event: 'reset-health', id: string): void
-  (event: 'create-and-login', payload: { label?: string; role: PlatformAccountRole }): void
-  (event: 'create-only', payload: { label?: string; role: PlatformAccountRole }): void
   (event: 'quick-login'): void
-  (event: 'save-cookie', payload: { accountId: string; cookie: string; xsecToken?: string }): void
+  (event: 'create-and-login', payload: { label?: string; role: PlatformAccountRole; email?: string }): void
+  (event: 'create-only', payload: { label?: string; role: PlatformAccountRole; email?: string }): void
+  (
+    event: 'save-cookie',
+    payload: { accountId: string; cookie: string; authToken?: string; ct0?: string; xsecToken?: string }
+  ): void
+  (event: 'save-auto-auth', payload: { accountId: string; input: PlatformAutoAuthInput }): void
+  (event: 'clear-auto-auth', accountId: string): void
 }>()
 
 const showAdd = ref(false)
-const addDraft = reactive<{ label: string; role: PlatformAccountRole }>({ label: '', role: 'worker' })
-const cookieDraft = reactive<{ accountId: string; cookie: string; xsecToken: string }>({
+const addDraft = reactive<{ label: string; role: PlatformAccountRole; email: string }>({
+  label: '',
+  role: 'worker',
+  email: ''
+})
+const cookieDraft = reactive<{
+  accountId: string
+  cookie: string
+  authToken: string
+  ct0: string
+  xsecToken: string
+}>({
   accountId: '',
   cookie: '',
+  authToken: '',
+  ct0: '',
   xsecToken: ''
 })
 
@@ -49,9 +71,13 @@ watch(
   { immediate: true }
 )
 
+const selectedTargetAccount = computed(
+  () => props.accounts.find((a) => a.id === cookieDraft.accountId) ?? props.accounts[0] ?? null
+)
+
 const activeLoginEntry = computed(() => {
   for (const acc of props.accounts) {
-    const view = props.activeLogins[acc.id]
+    const view = props.getActiveLogin(props.platform, acc.id)
     if (view && (view.status === 'pending' || view.status === 'needs_human')) {
       return { account: acc, view }
     }
@@ -59,59 +85,46 @@ const activeLoginEntry = computed(() => {
   return null
 })
 
+const canSubmitCookie = computed(() => {
+  if (props.busyAccountId !== null) return false
+  if (cookieDraft.cookie.trim().length > 0) return true
+  if (props.platform === 'x') {
+    return cookieDraft.authToken.trim().length > 0 && cookieDraft.ct0.trim().length > 0
+  }
+  return false
+})
+
 function isLoginRunning(id: string): boolean {
-  const s = props.activeLogins[id]?.status
+  const s = props.getActiveLogin(props.platform, id)?.status
   return s === 'pending' || s === 'needs_human'
-}
-
-function healthLabel(acc: PlatformAccountView): string {
-  if (!acc.hasCookie) return '未登录'
-  if (acc.healthStatus === 'cooldown') return '冷却'
-  if (acc.healthStatus === 'expired') return '失效'
-  if (acc.healthStatus === 'unknown') return '待校验'
-  return '可用'
-}
-
-function formatShortTime(iso: string | null): string {
-  if (!iso) return ''
-  const d = new Date(iso)
-  if (Number.isNaN(d.getTime())) return ''
-  const pad = (n: number) => String(n).padStart(2, '0')
-  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
-}
-
-function metaBadges(acc: PlatformAccountView): string[] {
-  const m = acc.loginMeta
-  const tags: string[] = []
-  if (typeof m.level === 'number') tags.push(`LV${m.level}`)
-  if (typeof m.levelName === 'string' && m.levelName) tags.push(m.levelName)
-  if (typeof m.vipLabel === 'string' && m.vipLabel) tags.push(m.vipLabel)
-  else if (m.isVip === true) tags.push('大会员')
-  if (m.isPlus === true) tags.push('PLUS会员')
-  if (typeof m.redId === 'string' && m.redId) tags.push(`红书号:${m.redId}`)
-  return tags
 }
 
 function submitAdd(loginNow: boolean) {
   const payload = {
     ...(addDraft.label.trim() ? { label: addDraft.label.trim() } : {}),
-    role: addDraft.role
+    role: addDraft.role,
+    ...(props.platform === 'x' && addDraft.email.trim() ? { email: addDraft.email.trim() } : {})
   }
   addDraft.label = ''
+  addDraft.email = ''
   showAdd.value = false
   if (loginNow) emit('create-and-login', payload)
   else emit('create-only', payload)
 }
 
 function submitCookie() {
-  const targetId = cookieDraft.accountId || props.accounts[0]?.id
-  if (!targetId || !cookieDraft.cookie.trim()) return
+  const targetId = selectedTargetAccount.value?.id
+  if (!targetId || !canSubmitCookie.value) return
   emit('save-cookie', {
     accountId: targetId,
     cookie: cookieDraft.cookie.trim(),
+    ...(cookieDraft.authToken.trim() ? { authToken: cookieDraft.authToken.trim() } : {}),
+    ...(cookieDraft.ct0.trim() ? { ct0: cookieDraft.ct0.trim() } : {}),
     ...(cookieDraft.xsecToken.trim() ? { xsecToken: cookieDraft.xsecToken.trim() } : {})
   })
   cookieDraft.cookie = ''
+  cookieDraft.authToken = ''
+  cookieDraft.ct0 = ''
   cookieDraft.xsecToken = ''
 }
 </script>
@@ -119,21 +132,33 @@ function submitCookie() {
 <template>
   <div class="sap">
     <ul v-if="accounts.length > 0" class="sap-list">
-      <li v-for="acc in accounts" :key="acc.id" class="sap-row">
+      <li v-for="acc in accounts" :key="`${acc.platform}:${acc.id}`" class="sap-row">
         <div class="sap-info">
           <div class="sap-line">
             <span class="sap-role" :class="`is-${acc.role}`">
               {{ acc.role === 'main' ? '主号' : '采集' }}
             </span>
-            <strong>{{ acc.nickname || acc.handle || acc.label }}</strong>
-            <span v-if="acc.accountUid" class="sap-uid">UID {{ acc.accountUid }}</span>
+            <strong>{{ acc.primaryName || acc.label }}</strong>
+            <span v-if="acc.uid" class="sap-uid">UID {{ acc.uid }}</span>
             <span v-if="acc.isDefault" class="sap-def">默认</span>
-            <span class="sap-health" :class="`is-${acc.healthStatus}`">{{ healthLabel(acc) }}</span>
+            <span class="sap-health" :class="`is-${acc.healthStatus}`">
+              {{ formatUnifiedHealthLabel(acc, true) }}
+            </span>
+            <span
+              v-if="acc.platform === 'x' && acc.hasCookie && acc.healthStatus !== 'suspended' && acc.searchStatus === 'restricted'"
+              class="sap-restrict"
+              title="搜索接口受限，公开检索优先调度其他采集号"
+            >
+              搜索受限
+            </span>
           </div>
           <div class="sap-sub">
-            <span>{{ acc.label }}</span>
-            <span v-for="tag in metaBadges(acc)" :key="tag">{{ tag }}</span>
+            <span v-if="acc.primaryName">{{ acc.label }}</span>
+            <span v-if="acc.secondaryName">{{ acc.secondaryName }}</span>
+            <span v-if="acc.email">{{ acc.email }}</span>
+            <span v-for="tag in acc.metaTags" :key="tag">{{ tag }}</span>
             <span v-if="acc.lastLoginAt">登录 {{ formatShortTime(acc.lastLoginAt) }}</span>
+            <span v-else-if="acc.lastCheckedAt">校验 {{ formatShortTime(acc.lastCheckedAt) }}</span>
           </div>
         </div>
         <div class="sap-btns">
@@ -173,13 +198,23 @@ function submitCookie() {
         </div>
       </li>
     </ul>
-    <p v-else class="sap-empty">当前平台尚未登记测试账号，点击「浏览器登录」或新增一个账号开始测试。</p>
+    <p v-else class="sap-empty">当前平台尚未登记账号，点击「浏览器登录」或新增一个账号开始测试。</p>
 
     <div v-if="activeLoginEntry" class="sap-login-bar" role="status">
-      <span>{{ activeLoginEntry.view.message }}</span>
-      <button type="button" class="sap-mini" @click="emit('cancel-login', activeLoginEntry.account.id)">
-        取消
-      </button>
+      <span class="sap-login-bar__msg">{{ activeLoginEntry.view.message }}</span>
+      <div class="sap-login-bar__btns">
+        <button
+          v-if="platform === 'x' && activeLoginEntry.view.status === 'needs_human'"
+          type="button"
+          class="sap-mini sap-mini--warn"
+          @click="emit('resume-login', activeLoginEntry.account.id)"
+        >
+          我已完成验证
+        </button>
+        <button type="button" class="sap-mini" @click="emit('cancel-login', activeLoginEntry.account.id)">
+          取消
+        </button>
+      </div>
     </div>
 
     <div class="sap-actions">
@@ -205,6 +240,9 @@ function submitCookie() {
           <option value="main">主号</option>
         </select>
       </div>
+      <div v-if="platform === 'x'" class="sap-add__row">
+        <input v-model="addDraft.email" type="email" placeholder="绑定邮箱（可选）" />
+      </div>
       <div class="sap-add__row">
         <button
           type="button"
@@ -229,13 +267,17 @@ function submitCookie() {
     <p v-if="notice" class="sap-ok">{{ notice }}</p>
 
     <details v-if="accounts.length > 0" class="sap-details">
-      <summary>快速粘贴 Cookie</summary>
+      <summary>{{ platform === 'x' ? 'Cookie 与自动凭据' : '快速粘贴 Cookie' }}</summary>
       <div class="sap-form">
         <select v-if="accounts.length > 1" v-model="cookieDraft.accountId" aria-label="目标账号">
-          <option v-for="acc in accounts" :key="acc.id" :value="acc.id">
-            {{ acc.label }}{{ acc.nickname ? `（${acc.nickname}）` : '' }}
+          <option v-for="acc in accounts" :key="`${acc.platform}:${acc.id}`" :value="acc.id">
+            {{ acc.label }}{{ acc.primaryName ? `（${acc.primaryName}）` : '' }}
           </option>
         </select>
+        <div v-if="platform === 'x'" class="sap-cookie-grid">
+          <input v-model="cookieDraft.authToken" type="password" autocomplete="off" placeholder="auth_token" />
+          <input v-model="cookieDraft.ct0" type="password" autocomplete="off" placeholder="ct0" />
+        </div>
         <input v-model="cookieDraft.cookie" type="password" autocomplete="off" placeholder="粘贴完整 Cookie 头" />
         <input
           v-if="platform === 'xiaohongshu'"
@@ -244,14 +286,20 @@ function submitCookie() {
           autocomplete="off"
           placeholder="xsec_token（可选）"
         />
-        <button
-          type="button"
-          class="sap-btn"
-          :disabled="!cookieDraft.cookie.trim() || busyAccountId !== null"
-          @click="submitCookie"
-        >
+        <button type="button" class="sap-btn" :disabled="!canSubmitCookie" @click="submitCookie">
           保存 Cookie
         </button>
+
+        <XAutoAuthForm
+          v-if="platform === 'x' && selectedTargetAccount"
+          :has-auto-auth="selectedTargetAccount.hasAutoAuth"
+          :auto-email-masked="selectedTargetAccount.autoEmailMasked"
+          :has-auto-pin="selectedTargetAccount.hasAutoPin"
+          :busy="busyAccountId === selectedTargetAccount.id"
+          :disabled="isLoginRunning(selectedTargetAccount.id)"
+          @save="(input) => emit('save-auto-auth', { accountId: selectedTargetAccount!.id, input })"
+          @clear="emit('clear-auto-auth', selectedTargetAccount.id)"
+        />
       </div>
     </details>
   </div>
@@ -261,7 +309,7 @@ function submitCookie() {
 .sap { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
 .sap-list {
   list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px;
-  max-height: 190px; overflow-y: auto;
+  max-height: 200px; overflow-y: auto;
 }
 .sap-row {
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
@@ -281,19 +329,28 @@ function submitCookie() {
 .sap-health { font-size: 11px; color: var(--os-text-3); }
 .sap-health.is-ready { color: var(--os-success); }
 .sap-health.is-cooldown { color: var(--os-warn); }
-.sap-health.is-expired { color: var(--os-danger); }
+.sap-health.is-expired,
+.sap-health.is-suspended { color: var(--os-danger); }
+.sap-health.is-suspended { font-weight: 600; }
+.sap-restrict {
+  padding: 0 5px; border-radius: 4px; font-size: 10px;
+  background: var(--dsw-static-amber-100); color: var(--os-warn);
+}
 .sap-btns { display: flex; gap: 4px; flex: none; }
 .sap-mini {
   height: 23px; padding: 0 7px; border: 1px solid var(--os-border); border-radius: 5px;
   background: var(--gn-card); color: var(--os-text-2); font-size: 11px; cursor: pointer;
 }
 .sap-mini--pri { border-color: var(--os-primary); color: var(--os-primary); }
+.sap-mini--warn { border-color: transparent; background: var(--os-warn); color: #fff; }
 .sap-mini:disabled { opacity: 0.55; cursor: not-allowed; }
 .sap-empty { margin: 2px 0 0; font-size: 12px; color: var(--os-text-3); }
 .sap-login-bar {
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
   padding: 6px 8px; border-radius: 7px; background: var(--os-bg-subtle); font-size: 11.5px; color: var(--os-primary);
 }
+.sap-login-bar__msg { min-width: 0; flex: 1; }
+.sap-login-bar__btns { display: flex; gap: 4px; flex: none; }
 .sap-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .sap-btn {
   height: 29px; padding: 0 11px; border: 1px solid var(--os-border); border-radius: 7px;
@@ -305,7 +362,12 @@ function submitCookie() {
   display: flex; flex-direction: column; gap: 6px; padding: 8px; border: 1px dashed var(--os-border); border-radius: 8px;
 }
 .sap-add__row { display: flex; gap: 6px; align-items: center; }
-.sap-add__row input, .sap-add__row select, .sap-form input, .sap-form select {
+.sap-cookie-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+.sap-add__row input,
+.sap-add__row select,
+.sap-cookie-grid input,
+.sap-form input,
+.sap-form select {
   flex: 1; min-width: 0; height: 28px; padding: 0 8px; border: 1px solid var(--os-border);
   border-radius: 6px; background: var(--os-bg); color: var(--os-text); font-size: 12px; outline: none;
 }
