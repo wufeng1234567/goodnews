@@ -14,7 +14,13 @@ export type CollectContentKind =
   | 'general'
 export type CollectWorthinessTier = 'recommended' | 'worth_trying' | 'low_value'
 export type DiscoverSocialVideosOrder = 'smart' | 'comments' | 'pubdate' | 'click' | 'totalrank'
-export type CommentThreadDebateKind = 'debunk' | 'append_reversal' | 'answered_qa' | 'echo_pain'
+export type CommentInsightScene = 'commerce' | 'discussion'
+export type CommentThreadDebateKind =
+  | 'debunk'
+  | 'append_reversal'
+  | 'answered_qa'
+  | 'echo_pain'
+  | 'hot_discussion'
 
 export type CommentFetchStats = {
   sortMode: CommentSortMode
@@ -80,6 +86,8 @@ export type DiscoverSocialVideosResult = {
   error?: string
 }
 
+export type CommentAuthorMeta = Record<string, string | number | boolean>
+
 export type CommentThreadDebateItem = {
   kind: CommentThreadDebateKind
   kindLabel: string
@@ -88,13 +96,58 @@ export type CommentThreadDebateItem = {
   rootLikeCount: number
   rootReplyCount: number
   rootStance: 'praise' | 'complaint' | 'question' | 'neutral'
+  rootAuthor?: string | null
+  rootIpLocation?: string | null
   topReplies: Array<{
     id: string
     text: string
     likeCount: number
     stance: 'praise' | 'complaint' | 'question' | 'neutral'
+    author?: string | null
+    ipLocation?: string | null
   }>
   takeaway: string
+}
+
+export type CollectRecordSummary = {
+  id: string
+  platform: string
+  contentId: string
+  url: string
+  title: string
+  author: string | null
+  authorUid: string | null
+  publishedAt: string | null
+  collectedAt: string
+  commentCount: number
+  parentCount: number
+  replyCount: number
+  hasInsights: boolean
+  scene: CommentInsightScene | null
+  fetchStats: CommentFetchStats | null
+  warnings: string[]
+}
+
+export type ExportFormat = 'xlsx' | 'csv' | 'json' | 'md' | 'txt'
+
+export type ExportField =
+  | 'text'
+  | 'authorName'
+  | 'authorUid'
+  | 'authorUrl'
+  | 'ipLocation'
+  | 'authorMeta'
+  | 'likeCount'
+  | 'replyCount'
+  | 'publishedAt'
+  | 'depth'
+  | 'platformCommentId'
+  | 'parentPlatformCommentId'
+
+export type ExportFilter = {
+  level?: 'all' | 'parent' | 'reply'
+  q?: string
+  sort?: 'likes' | 'replies' | 'time'
 }
 
 export type CommentHotVoiceSummary = {
@@ -177,6 +230,21 @@ export type StoredCommentRow = {
   replyCount: number
   publishedAt: string | null
   depth: number
+  authorName: string | null
+  authorUid: string | null
+  authorAvatar: string | null
+  authorUrl: string | null
+  ipLocation: string | null
+  authorMeta: CommentAuthorMeta
+}
+
+export type CommentQueryResult = {
+  contentId: string
+  total: number
+  filteredTotal: number
+  parentTotal: number
+  replyTotal: number
+  comments: StoredCommentRow[]
 }
 
 export function collectComments(input: {
@@ -307,4 +375,43 @@ export function listStoredComments(
   return apiFetch(
     `/comments?contentId=${encodeURIComponent(contentId)}&limit=${encodeURIComponent(String(limit))}`
   )
+}
+
+export function listCollectRecords(params: {
+  platform?: string
+  q?: string
+  limit?: number
+  offset?: number
+} = {}): Promise<{ items: CollectRecordSummary[]; total: number }> {
+  const qs = new URLSearchParams()
+  if (params.platform) qs.set('platform', params.platform)
+  if (params.q) qs.set('q', params.q)
+  if (params.limit !== undefined) qs.set('limit', String(params.limit))
+  if (params.offset !== undefined) qs.set('offset', String(params.offset))
+  const suffix = qs.toString() ? `?${qs.toString()}` : ''
+  return apiFetch(`/comments/records${suffix}`)
+}
+
+export function queryRecordComments(
+  recordId: string,
+  params: {
+    level?: 'all' | 'parent' | 'reply'
+    q?: string
+    sort?: 'likes' | 'replies' | 'time'
+    limit?: number
+    offset?: number
+  } = {}
+): Promise<CommentQueryResult> {
+  const qs = new URLSearchParams()
+  if (params.level) qs.set('level', params.level)
+  if (params.q) qs.set('q', params.q)
+  if (params.sort) qs.set('sort', params.sort)
+  if (params.limit !== undefined) qs.set('limit', String(params.limit))
+  if (params.offset !== undefined) qs.set('offset', String(params.offset))
+  const suffix = qs.toString() ? `?${qs.toString()}` : ''
+  return apiFetch(`/comments/records/${encodeURIComponent(recordId)}/comments${suffix}`)
+}
+
+export function deleteCollectRecord(recordId: string): Promise<{ id: string; deleted: boolean }> {
+  return apiFetch(`/comments/records/${encodeURIComponent(recordId)}`, { method: 'DELETE' })
 }

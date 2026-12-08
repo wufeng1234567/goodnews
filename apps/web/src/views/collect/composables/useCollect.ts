@@ -3,10 +3,7 @@ import {
   cancelCommentJob,
   collectComments,
   createCommentJob,
-  createExport,
-  downloadUrl,
   getCommentJob,
-  getExport,
   listStoredComments,
   type CommentJobView,
   type CommentSortMode,
@@ -107,8 +104,8 @@ export function useCollect() {
   const loading = ref(false)
   const error = ref<string | null>(null)
   const result = ref<CollectResponse | null>(null)
-  const exportTip = ref<string | null>(null)
   const job = ref<CommentJobView | null>(null)
+  const onCollectedHooks: Array<(outcome: { localContentId: string; totalFetched: number }) => void> = []
 
   let timer: ReturnType<typeof setTimeout> | null = null
 
@@ -238,17 +235,16 @@ export function useCollect() {
 
   onUnmounted(stopPolling)
 
-  async function collect() {
-    if (!url.value.trim()) return
+  async function collect(): Promise<{ localContentId: string; totalFetched: number } | null> {
+    if (!url.value.trim()) return null
     stopPolling()
     job.value = null
     loading.value = true
     error.value = null
-    exportTip.value = null
     try {
       const platform = detectSocialPlatform(url.value)
       const isEcommerce = platform === 'taobao' || platform === 'jd'
-      result.value = await collectComments({
+      const res = await collectComments({
         url: url.value.trim(),
         maxComments: maxComments.value,
         includeReplies: includeReplies.value,
@@ -260,23 +256,27 @@ export function useCollect() {
         ...(platform === 'xiaohongshu' ? { xhsMode: xhsMode.value } : {}),
         ...(isEcommerce ? { ecomMode: ecomMode.value, reviewFilter: reviewFilter.value } : {})
       })
+      result.value = res
+      const outcome = { localContentId: res.localContentId, totalFetched: res.totalFetched }
+      for (const hook of onCollectedHooks) hook(outcome)
+      return outcome
     } catch (cause) {
       error.value = cause instanceof Error ? cause.message : '采集失败'
       result.value = null
+      return null
     } finally {
       loading.value = false
     }
   }
 
   /** 一键获取所有评论：转入后台任务，持续采集直到平台没有更多评论或用户停止 */
-  async function collectAll() {
+  async function collectAll(): Promise<void> {
     if (!url.value.trim()) return
     stopPolling()
     job.value = null
     result.value = null
     loading.value = true
     error.value = null
-    exportTip.value = null
     try {
       const platform = detectSocialPlatform(url.value)
       const isEcommerce = platform === 'taobao' || platform === 'jd'
@@ -349,6 +349,12 @@ export function useCollect() {
       localContentId: contentId,
       warnings: view.cursor.warnings ?? []
     }
+    const outcome = { localContentId: contentId, totalFetched: stored.total }
+    for (const hook of onCollectedHooks) hook(outcome)
+  }
+
+  function onCollected(fn: (outcome: { localContentId: string; totalFetched: number }) => void) {
+    onCollectedHooks.push(fn)
   }
 
   async function stopJob() {
@@ -364,41 +370,12 @@ export function useCollect() {
     }
   }
 
-  async function exportAs(format: 'md' | 'xlsx' | 'txt') {
-    if (!result.value) return
-    exportTip.value = '正在生成…'
-    try {
-      const created = await createExport({
-        targetType: 'content',
-        targetId: result.value.localContentId,
-        format
-      })
-      for (let attempt = 0; attempt < 20; attempt += 1) {
-        await new Promise((resolve) => setTimeout(resolve, 400))
-        const view = await getExport(created.id)
-        if (view.status === 'completed') {
-          exportTip.value = '已生成，开始下载'
-          window.open(downloadUrl(created.id), '_blank')
-          return
-        }
-        if (view.status === 'failed') {
-          exportTip.value = view.error ?? '导出失败'
-          return
-        }
-      }
-      exportTip.value = '导出超时，请稍后在历史中重试'
-    } catch (cause) {
-      exportTip.value = cause instanceof Error ? cause.message : '导出失败'
-    }
-  }
-
   function reset() {
     stopPolling()
     job.value = null
     loading.value = false
     error.value = null
     result.value = null
-    exportTip.value = null
   }
 
   return {
@@ -420,14 +397,13 @@ export function useCollect() {
     loading,
     error,
     result,
-    exportTip,
     job,
     jobRunning,
     tableRows,
     collect,
     collectAll,
     stopJob,
-    exportAs,
+    onCollected,
     reset
   }
 }

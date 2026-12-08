@@ -183,13 +183,13 @@ onBeforeUnmount(() => {
           :key="item.name"
           type="button"
           class="sb-item"
-          :class="{ 'is-active': route.name === item.name }"
+          :class="{ 'is-active': route.meta.nav === item.name || route.name === item.name }"
           :title="props.collapsed ? item.label : ''"
           @click="go(item.path)"
         >
           <span class="sb-ico"><OsIcon :name="item.icon" :size="18" /></span>
           <span v-if="!props.collapsed" class="sb-label">{{ item.label }}</span>
-          <span v-if="props.collapsed && route.name === item.name" class="sb-pip" />
+          <span v-if="props.collapsed && (route.meta.nav === item.name || route.name === item.name)" class="sb-pip" />
         </button>
       </nav>
 

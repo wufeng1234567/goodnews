@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import {
   fetchBilibiliCreator,
   fetchCapabilities,
@@ -14,7 +15,7 @@ import {
 } from '../composables/detect-social-link'
 import { type SuggestedCollectBudget, useCollect } from '../composables/useCollect'
 import CollectBudgetPopover from './CollectBudgetPopover.vue'
-import LinkCollectResult from './LinkCollectResult.vue'
+import CollectHistoryList from './CollectHistoryList.vue'
 import PlatformSafetyStrip from './PlatformSafetyStrip.vue'
 import SocialCandidateFinder from './SocialCandidateFinder.vue'
 
@@ -27,63 +28,38 @@ const emit = defineEmits<{
   (event: 'go-review-import'): void
 }>()
 
+const router = useRouter()
+
 const DEFAULT_CAPABILITIES: Record<SocialLinkPlatform, PlatformCapabilityItem> = {
   bilibili: {
-    id: 'bilibili',
-    available: true,
-    reason: 'ok',
-    authMode: 'guest_free',
-    riskLevel: 'low',
+    id: 'bilibili', available: true, reason: 'ok', authMode: 'guest_free', riskLevel: 'low',
     safeDefault: '全免登录（WBI 匿名签名 + buvid3 访客指纹），支持视频评论、楼中楼与 UP 主投稿列表',
-    antiBanNotes: ['翻页与楼中楼内置 350–650ms 抖动节流，遇 -412/-352 立即停止请求保已采数据'],
-    cooldownUntil: null
+    antiBanNotes: ['翻页与楼中楼内置 350–650ms 抖动节流，遇 -412/-352 立即停止请求保已采数据'], cooldownUntil: null
   },
   douyin: {
-    id: 'douyin',
-    available: true,
-    reason: 'ok',
-    authMode: 'guest_first',
-    riskLevel: 'low',
+    id: 'douyin', available: true, reason: 'ok', authMode: 'guest_first', riskLevel: 'low',
     safeDefault: '默认免登录访客态（移动分享页 _ROUTER_DATA 详情 + 匿名一级评论，零主号风险）',
-    antiBanNotes: ['详情优先走无 Cookie 移动分享页；翻页 550–950ms 节流，遇 403/429 自动进入 15 分钟冷却'],
-    cooldownUntil: null
+    antiBanNotes: ['详情优先走无 Cookie 移动分享页；翻页 550–950ms 节流，遇 403/429 自动进入 15 分钟冷却'], cooldownUntil: null
   },
   xiaohongshu: {
-    id: 'xiaohongshu',
-    available: true,
-    reason: 'ok',
-    authMode: 'login_guarded',
-    riskLevel: 'high',
+    id: 'xiaohongshu', available: true, reason: 'ok', authMode: 'login_guarded', riskLevel: 'high',
     safeDefault: '默认免登录仅提正文与图文（0 封号风险）；评论分析建议走「评价文本导入」',
-    antiBanNotes: [
-      '默认绝不启动自动化浏览器或携带主号 Cookie',
-      '受限评论模式硬封顶 60 条，命中 300013/验证码立即熔断停机并冷却 6 小时'
-    ],
-    cooldownUntil: null
+    antiBanNotes: ['默认绝不启动自动化浏览器或携带主号 Cookie', '受限评论模式硬封顶 60 条，命中 300013/验证码立即熔断停机并冷却 6 小时'], cooldownUntil: null
   },
   taobao: {
-    id: 'taobao',
-    available: true,
-    reason: 'ok',
-    authMode: 'login_guarded',
-    riskLevel: 'high',
+    id: 'taobao', available: true, reason: 'ok', authMode: 'login_guarded', riskLevel: 'high',
     safeDefault: '默认安全探测不发全量评接口；商品评价建议用「评价文本/JSON导入」或小号低频取评',
-    antiBanNotes: ['仅建议绑定非主力小号低频取评，触发滑块/风控立即熔断并冷却 6 小时'],
-    cooldownUntil: null
+    antiBanNotes: ['仅建议绑定非主力小号低频取评，触发滑块/风控立即熔断并冷却 6 小时'], cooldownUntil: null
   },
   jd: {
-    id: 'jd',
-    available: true,
-    reason: 'ok',
-    authMode: 'login_guarded',
-    riskLevel: 'high',
+    id: 'jd', available: true, reason: 'ok', authMode: 'login_guarded', riskLevel: 'high',
     safeDefault: '默认安全探测提取商品公开信息；全量评价建议走「评价文本/JSON导入」或小号低频取评',
-    antiBanNotes: ['仅建议绑定非主力小号低频取评，触发频率/安全限制立即熔断冷却 2 小时'],
-    cooldownUntil: null
+    antiBanNotes: ['仅建议绑定非主力小号低频取评，触发频率/安全限制立即熔断冷却 2 小时'], cooldownUntil: null
   }
 }
 
 const capabilities = ref<Record<SocialLinkPlatform, PlatformCapabilityItem>>({ ...DEFAULT_CAPABILITIES })
+const historyRef = ref<InstanceType<typeof CollectHistoryList> | null>(null)
 
 const {
   url,
@@ -103,16 +79,19 @@ const {
   reviewFilter,
   loading,
   error,
-  result,
-  exportTip,
   job,
   jobRunning,
-  tableRows,
   collect,
   collectAll,
   stopJob,
-  exportAs
+  onCollected
 } = useCollect()
+
+onCollected((outcome) => {
+  void historyRef.value?.refresh(true)
+  const target = autoAnalyze.value && outcome.totalFetched > 0 ? 'analysis' : 'raw'
+  void router.push(`/collect/records/${encodeURIComponent(outcome.localContentId)}/${target}`)
+})
 
 const showFinder = ref(false)
 const creatorKeyword = ref('')
@@ -391,6 +370,22 @@ onMounted(() => {
       </form>
     </PlatformSafetyStrip>
 
+    <div v-if="job" class="stc-job" role="status">
+      <span v-if="jobRunning">后台采集中：已采集 {{ job.total }} 条（进度 {{ job.progress }}%）</span>
+      <span v-else-if="job.status === 'completed'">全量采集完成：共 {{ job.total }} 条</span>
+      <span v-else-if="job.status === 'cancelled'">已停止采集，已采集的数据仍保存在本地</span>
+      <span v-else-if="job.status === 'failed'">{{ job.error ?? '采集失败' }}</span>
+      <button v-if="jobRunning" type="button" class="stc-btn stc-btn--sm" @click="void stopJob()">
+        停止采集
+      </button>
+    </div>
+
+    <div v-if="loading && !jobRunning" class="stc-status-bar" role="status">
+      <span class="stc-dot" aria-hidden="true" />
+      <span>正在采集并保存至本地记录，完成后自动进入详情页…</span>
+    </div>
+
+    <p v-if="error" class="stc-err">{{ error }}</p>
     <p v-if="creatorError" class="stc-err">{{ creatorError }}</p>
 
     <section v-if="creatorFeed" class="stc-creator">
@@ -403,11 +398,7 @@ onMounted(() => {
           <span class="stc-muted">共 {{ creatorFeed.items.length }} / {{ creatorFeed.total }} 条投稿</span>
         </div>
         <div class="stc-creator__ops">
-          <button
-            type="button"
-            class="stc-btn stc-btn--sm"
-            @click="creatorCollapsed = !creatorCollapsed"
-          >
+          <button type="button" class="stc-btn stc-btn--sm" @click="creatorCollapsed = !creatorCollapsed">
             {{ creatorCollapsed ? '展开清单' : '收起清单' }}
           </button>
           <button type="button" class="stc-btn stc-btn--sm" @click="creatorFeed = null">关闭</button>
@@ -419,14 +410,10 @@ onMounted(() => {
       </ul>
 
       <ul v-if="!creatorCollapsed" class="stc-creator__list">
-        <li v-if="creatorFeed.items.length === 0" class="stc-creator__empty">
-          未匹配到相关投稿视频
-        </li>
+        <li v-if="creatorFeed.items.length === 0" class="stc-creator__empty">未匹配到相关投稿视频</li>
         <li v-for="item in creatorFeed.items" :key="item.bvid" class="stc-creator__item">
           <div class="stc-creator__main">
-            <a :href="item.url" target="_blank" rel="noreferrer" class="stc-creator__title">
-              {{ item.title }}
-            </a>
+            <a :href="item.url" target="_blank" rel="noreferrer" class="stc-creator__title">{{ item.title }}</a>
             <div class="stc-creator__meta">
               <span>播放 {{ formatCount(item.playCount) }}</span>
               <span>评论 {{ formatCount(item.commentCount) }}</span>
@@ -434,36 +421,19 @@ onMounted(() => {
               <span v-if="formatDate(item.publishedAt)">{{ formatDate(item.publishedAt) }}</span>
             </div>
           </div>
-          <button
-            type="button"
-            class="stc-btn stc-btn--sm stc-btn--accent"
-            :disabled="loading || jobRunning"
-            @click="collectCreatorVideo(item.url)"
-          >
+          <button type="button" class="stc-btn stc-btn--sm stc-btn--accent" :disabled="loading || jobRunning" @click="collectCreatorVideo(item.url)">
             采评论
           </button>
         </li>
       </ul>
     </section>
 
-    <LinkCollectResult
-      :result="result"
-      :table-rows="tableRows"
-      :job="job"
-      :job-running="jobRunning"
-      :loading="loading"
-      :error="error"
-      :export-tip="exportTip"
-      :auto-analyze="autoAnalyze"
-      @stop-job="stopJob"
-      @export="exportAs"
-      @go-review-import="emit('go-review-import')"
-    />
+    <CollectHistoryList ref="historyRef" />
   </section>
 </template>
 
 <style scoped>
-.stc { display: flex; flex-direction: column; gap: 10px; }
+.stc { display: flex; flex-direction: column; gap: 12px; }
 .stc-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .stc-input-wrap { position: relative; flex: 1 1 280px; min-width: 210px; display: flex; align-items: center; }
 .stc-input, .stc-kw {
@@ -479,7 +449,6 @@ onMounted(() => {
   font-size: 14px; line-height: 1; cursor: pointer; display: grid; place-items: center;
 }
 .stc-clear:hover { color: var(--os-text); }
-
 .stc-btn {
   height: 34px; padding: 0 12px; border: 1px solid var(--os-border); border-radius: 8px;
   background: var(--gn-card); color: var(--os-text-2); font-size: 12.5px; cursor: pointer; white-space: nowrap;
@@ -490,8 +459,14 @@ onMounted(() => {
 .stc-btn--sm { height: 26px; padding: 0 9px; border-radius: 6px; font-size: 11.5px; }
 .stc-btn--accent { border-color: var(--os-primary); color: var(--os-primary); }
 .stc-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+.stc-job, .stc-status-bar {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  padding: 8px 12px; border: 1px solid var(--os-border-soft); border-radius: 9px;
+  background: var(--os-bg-subtle); color: var(--os-text-2); font-size: 12.5px;
+}
+.stc-job { justify-content: space-between; }
+.stc-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--os-primary); animation: stc-pulse 1.1s ease-in-out infinite; }
 .stc-err { margin: 0; font-size: 12.5px; color: var(--os-danger); }
-
 .stc-creator {
   border: 1px solid var(--os-border-soft); border-radius: 10px;
   background: var(--gn-card); padding: 10px 12px; display: flex; flex-direction: column; gap: 8px;
@@ -522,4 +497,5 @@ onMounted(() => {
 }
 .stc-creator__title:hover { color: var(--os-primary); text-decoration: underline; }
 .stc-creator__meta { display: flex; flex-wrap: wrap; gap: 8px; font-size: 11.5px; color: var(--os-text-3); }
+@keyframes stc-pulse { 0%, 100% { opacity: 0.35; } 50% { opacity: 1; } }
 </style>

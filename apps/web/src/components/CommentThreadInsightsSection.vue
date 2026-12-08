@@ -1,22 +1,34 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import type { CommentHotVoiceSummary, CommentThreadDebateItem } from '@/api/resources'
+import type {
+  CommentHotVoiceSummary,
+  CommentInsightScene,
+  CommentThreadDebateItem
+} from '@/api/resources'
 
 const props = defineProps<{
   hotVoice?: CommentHotVoiceSummary
   threadDebates?: CommentThreadDebateItem[]
+  scene?: CommentInsightScene
 }>()
 
-const STANCE_LABEL: Record<CommentThreadDebateItem['rootStance'], string> = {
-  praise: '夸赞',
-  complaint: '吐槽',
-  question: '追问',
-  neutral: '中立'
-}
+const isDiscussion = computed(() => props.scene === 'discussion')
+
+const stanceLabelMap = computed<Record<CommentThreadDebateItem['rootStance'], string>>(() =>
+  isDiscussion.value
+    ? { praise: '正向', complaint: '质疑', question: '提问', neutral: '中立' }
+    : { praise: '夸赞', complaint: '吐槽', question: '提问', neutral: '中立' }
+)
 
 const expandedMap = ref<Record<string, boolean>>({})
 const debates = computed(() => props.threadDebates ?? [])
 const hasContent = computed(() => Boolean(props.hotVoice) || debates.value.length > 0)
+
+const isNeutralDiscussion = computed(() => {
+  const hv = props.hotVoice
+  if (!hv || !isDiscussion.value) return false
+  return hv.likeWeightedPraisePct + hv.likeWeightedComplaintPct < 5
+})
 
 watch(
   () => props.threadDebates,
@@ -72,27 +84,31 @@ function formatCardText(text: string, expanded: boolean): string {
 
       <div class="cti-bar" aria-hidden="true">
         <span class="is-praise" :style="{ width: pctWidth(hotVoice.likeWeightedPraisePct) }" />
-        <span
-          class="is-complaint"
-          :style="{ width: pctWidth(hotVoice.likeWeightedComplaintPct) }"
-        />
+        <span class="is-complaint" :style="{ width: pctWidth(hotVoice.likeWeightedComplaintPct) }" />
       </div>
 
       <div class="cti-voice__nums">
         <span class="cti-num is-praise">
-          点赞加权好评 <strong>{{ hotVoice.likeWeightedPraisePct }}%</strong>
+          {{ isDiscussion ? '点赞加权正向' : '点赞加权好评' }}
+          <strong>{{ hotVoice.likeWeightedPraisePct }}%</strong>
         </span>
         <span class="cti-num is-complaint">
-          点赞加权吐槽 <strong>{{ hotVoice.likeWeightedComplaintPct }}%</strong>
+          {{ isDiscussion ? '点赞加权质疑' : '点赞加权吐槽' }}
+          <strong>{{ hotVoice.likeWeightedComplaintPct }}%</strong>
         </span>
         <span class="cti-num is-raw">
-          原始条数：好评 {{ hotVoice.countPraisePct }}% / 吐槽 {{ hotVoice.countComplaintPct }}%
+          原始条数：{{ isDiscussion ? '正向' : '好评' }} {{ hotVoice.countPraisePct }}% /
+          {{ isDiscussion ? '质疑' : '吐槽' }} {{ hotVoice.countComplaintPct }}%
         </span>
       </div>
 
+      <p v-if="isNeutralDiscussion" class="cti-neutral-hint">
+        当前讨论以事实阐述、观点探讨或提问互动为主，消费类褒贬词较少，建议重点查看下方高赞交锋与楼中楼。
+      </p>
+
       <div v-if="hotVoice.sentimentInverted" class="cti-alert" role="alert">
-        ⚠️ 口碑倒挂预警：{{
-          hotVoice.inversionNote || '表面评论条数与高赞声量存在明显倒挂，请重点核查高赞吐槽与楼中楼反转'
+        ⚠️ 声量倒挂预警：{{
+          hotVoice.inversionNote || '表面评论条数与高赞声量存在明显倒挂，请重点核查高赞讨论与楼中楼反转'
         }}
       </div>
     </section>
@@ -111,11 +127,16 @@ function formatCardText(text: string, expanded: boolean): string {
           <div class="cti-card__top">
             <span class="cti-kind" :class="`is-${item.kind}`">{{ item.kindLabel }}</span>
             <span class="cti-stance" :class="`is-${item.rootStance}`">
-              父评·{{ STANCE_LABEL[item.rootStance] }}
+              父评·{{ stanceLabelMap[item.rootStance] }}
             </span>
             <span class="cti-meta cti-meta--right">
               {{ item.rootLikeCount }} 赞 · {{ item.rootReplyCount }} 回复
             </span>
+          </div>
+
+          <div v-if="item.rootAuthor || item.rootIpLocation" class="cti-author-row">
+            <span v-if="item.rootAuthor">{{ item.rootAuthor }}</span>
+            <span v-if="item.rootIpLocation" class="cti-ip">{{ item.rootIpLocation }}</span>
           </div>
 
           <p class="cti-root" :class="{ 'is-clamped': !isExpanded(item.rootId) }">
@@ -126,14 +147,19 @@ function formatCardText(text: string, expanded: boolean): string {
             <div v-for="rep in item.topReplies.slice(0, 2)" :key="rep.id" class="cti-reply">
               <span class="cti-arrow" aria-hidden="true">↳</span>
               <span class="cti-stance is-mini" :class="`is-${rep.stance}`">
-                {{ STANCE_LABEL[rep.stance] }}
+                {{ stanceLabelMap[rep.stance] }}
               </span>
-              <span
-                class="cti-reply__text"
-                :class="{ 'is-clamped': !isExpanded(item.rootId) }"
-              >
-                {{ formatCardText(rep.text, isExpanded(item.rootId)) }}
-              </span>
+              <div class="cti-reply__body">
+                <span v-if="rep.author || rep.ipLocation" class="cti-reply__who">
+                  {{ rep.author || '' }}<template v-if="rep.ipLocation"> · {{ rep.ipLocation }}</template>
+                </span>
+                <span
+                  class="cti-reply__text"
+                  :class="{ 'is-clamped': !isExpanded(item.rootId) }"
+                >
+                  {{ formatCardText(rep.text, isExpanded(item.rootId)) }}
+                </span>
+              </div>
               <span class="cti-meta">{{ rep.likeCount }} 赞</span>
             </div>
           </div>
@@ -158,8 +184,7 @@ function formatCardText(text: string, expanded: boolean): string {
 </template>
 
 <style scoped>
-.cti { display: flex; flex-direction: column; gap: 9px; min-width: 0; }
-
+.cti { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 .cti-voice {
   padding: 9px 11px; border-radius: 8px; border: 1px solid var(--os-border-soft);
   background: var(--gn-card); display: flex; flex-direction: column; gap: 6px;
@@ -168,36 +193,28 @@ function formatCardText(text: string, expanded: boolean): string {
 .cti-title { font-size: 12px; font-weight: 600; color: var(--os-text-2); }
 .cti-meta { font-size: 11px; color: var(--os-text-3); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .cti-meta--right { margin-left: auto; }
-
-.cti-bar {
-  display: flex; height: 7px; border-radius: 999px; overflow: hidden;
-  background: var(--os-bg-subtle);
-}
+.cti-bar { display: flex; height: 7px; border-radius: 999px; overflow: hidden; background: var(--os-bg-subtle); }
 .cti-bar span { display: block; height: 100%; }
 .cti-bar .is-praise { background: var(--os-success); }
 .cti-bar .is-complaint { background: var(--os-danger); }
-
 .cti-voice__nums { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; font-size: 11.5px; }
 .cti-num.is-praise { color: var(--os-success); }
 .cti-num.is-complaint { color: var(--os-danger); }
 .cti-num.is-raw { color: var(--os-text-3); margin-left: auto; font-size: 11px; }
-
+.cti-neutral-hint { margin: 0; font-size: 11.5px; color: var(--os-text-3); line-height: 1.45; }
 .cti-alert {
   padding: 7px 10px; border-radius: 7px;
   border: 1px solid color-mix(in srgb, var(--os-danger) 35%, transparent);
   background: linear-gradient(90deg, var(--dsw-static-red-50), var(--dsw-static-amber-100));
   color: var(--os-danger); font-size: 12px; font-weight: 600; line-height: 1.45;
 }
-
 .cti-debates { display: flex; flex-direction: column; gap: 6px; }
 .cti-debates__head { display: flex; align-items: center; gap: 6px; padding: 2px 2px 0; }
 .cti-count {
   padding: 0 6px; border-radius: 999px; background: var(--os-bg-subtle);
   color: var(--os-text-3); font-size: 10.5px; font-weight: 600;
 }
-.cti-cards {
-  columns: 280px 3; column-gap: 8px; margin-bottom: -8px;
-}
+.cti-cards { columns: 280px 3; column-gap: 8px; margin-bottom: -8px; }
 .cti-cards.is-single { columns: 1; }
 .cti-cards.is-pair { columns: 280px 2; }
 .cti-card {
@@ -207,14 +224,12 @@ function formatCardText(text: string, expanded: boolean): string {
   border: 1px solid var(--os-border-soft); background: var(--gn-card);
 }
 .cti-card__top { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.cti-kind {
-  padding: 1px 7px; border-radius: 999px; font-size: 10.5px; font-weight: 600; white-space: nowrap;
-}
+.cti-kind { padding: 1px 7px; border-radius: 999px; font-size: 10.5px; font-weight: 600; white-space: nowrap; }
 .cti-kind.is-debunk { background: var(--dsw-static-red-50); color: var(--os-danger); }
 .cti-kind.is-append_reversal { background: #ffefe6; color: #d9480f; }
 .cti-kind.is-answered_qa { background: var(--dsw-static-green-100); color: var(--os-success); }
 .cti-kind.is-echo_pain { background: var(--dsw-static-amber-100); color: var(--os-warn); }
-
+.cti-kind.is-hot_discussion { background: var(--gn-accent-soft); color: var(--os-primary); }
 .cti-stance {
   padding: 1px 6px; border-radius: 4px; font-size: 10.5px;
   background: var(--os-bg-subtle); color: var(--os-text-3); white-space: nowrap; flex: none;
@@ -223,26 +238,17 @@ function formatCardText(text: string, expanded: boolean): string {
 .cti-stance.is-complaint { background: var(--dsw-static-red-50); color: var(--os-danger); }
 .cti-stance.is-question { background: var(--dsw-static-amber-100); color: var(--os-warn); }
 .cti-stance.is-mini { font-size: 10px; padding: 0 5px; margin-top: 2px; }
-
-.cti-root {
-  margin: 0; font-size: 12px; color: var(--os-text); line-height: 1.48;
-  word-break: break-word; white-space: pre-wrap;
-}
-.cti-root.is-clamped {
-  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; line-clamp: 4;
-  overflow: hidden;
-}
-.cti-replies {
-  display: flex; flex-direction: column; gap: 4px; padding-left: 8px;
-  border-left: 2px solid var(--os-border-soft);
-}
+.cti-author-row { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--os-text-3); }
+.cti-ip { padding: 0 5px; border-radius: 4px; background: var(--os-bg-subtle); }
+.cti-root { margin: 0; font-size: 12px; color: var(--os-text); line-height: 1.48; word-break: break-word; white-space: pre-wrap; }
+.cti-root.is-clamped { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; line-clamp: 4; overflow: hidden; }
+.cti-replies { display: flex; flex-direction: column; gap: 5px; padding-left: 8px; border-left: 2px solid var(--os-border-soft); }
 .cti-reply { display: flex; align-items: flex-start; gap: 5px; font-size: 11.5px; line-height: 1.45; }
 .cti-arrow { color: var(--os-primary); font-weight: 700; flex: none; }
-.cti-reply__text { color: var(--os-text-2); flex: 1; min-width: 0; word-break: break-word; white-space: pre-wrap; }
-.cti-reply__text.is-clamped {
-  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3;
-  overflow: hidden;
-}
+.cti-reply__body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.cti-reply__who { font-size: 10.5px; color: var(--os-text-3); }
+.cti-reply__text { color: var(--os-text-2); word-break: break-word; white-space: pre-wrap; }
+.cti-reply__text.is-clamped { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; overflow: hidden; }
 .cti-card__toggle-row { display: flex; justify-content: flex-end; }
 .cti-expand-btn {
   padding: 1px 6px; border: none; border-radius: 4px; background: transparent;

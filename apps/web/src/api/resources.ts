@@ -1,7 +1,12 @@
 import type {
+  CollectRecordSummary,
   CommentHotVoiceSummary,
+  CommentInsightScene,
   CommentSortMode,
-  CommentThreadDebateItem
+  CommentThreadDebateItem,
+  ExportField,
+  ExportFilter,
+  ExportFormat
 } from './social-collect'
 import { apiFetch } from './client'
 import { readPostSse } from './sse'
@@ -158,22 +163,29 @@ export {
   cancelCommentJob,
   collectComments,
   createCommentJob,
+  deleteCollectRecord,
   discoverSocialVideos,
   fetchBilibiliCreator,
   fetchCapabilities,
   getCommentJob,
+  listCollectRecords,
   listStoredComments,
+  queryRecordComments,
   type BilibiliCreatorFeedResult,
   type BilibiliCreatorVideoItem,
   type CapabilitiesResponse,
   type CollectCandidateAdvisory,
   type CollectContentKind,
+  type CollectRecordSummary,
   type CollectResponse,
   type CollectWorthinessTier,
+  type CommentAuthorMeta,
   type CommentFetchStats,
   type CommentHotVoiceSummary,
+  type CommentInsightScene,
   type CommentJobStatus,
   type CommentJobView,
+  type CommentQueryResult,
   type CommentRow,
   type CommentSortMode,
   type CommentThreadDebateItem,
@@ -181,6 +193,9 @@ export {
   type DiscoverSocialVideosOrder,
   type DiscoverSocialVideosResult,
   type EcommerceCollectMode,
+  type ExportField,
+  type ExportFilter,
+  type ExportFormat,
   type PlatformAuthMode,
   type PlatformCapabilityItem,
   type PlatformRiskLevel,
@@ -201,7 +216,9 @@ export type ExportView = {
 export function createExport(input: {
   targetType: 'content'
   targetId: string
-  format: 'xlsx' | 'md' | 'txt'
+  format: ExportFormat
+  fields?: ExportField[]
+  filter?: ExportFilter
 }): Promise<{ id: string; status: string }> {
   return apiFetch('/exports', { method: 'POST', body: JSON.stringify(input) })
 }
@@ -583,6 +600,8 @@ export type CommentInsightSnippet = {
   id: string
   text: string
   author?: string | null
+  authorUid?: string | null
+  ipLocation?: string | null
   likeCount: number
   replyCount: number
   stance: CommentInsightStance
@@ -610,6 +629,8 @@ export type CommentInsightsInput = {
   sourcePlatform?: CommentInsightSourcePlatform
   productName?: string
   category?: 'auto' | 'daily_care' | 'general'
+  sceneOverride?: 'auto' | 'commerce' | 'discussion'
+  forceRefresh?: boolean
   maxComments?: number
   includeReplies?: boolean
   sortMode?: CommentSortMode
@@ -623,7 +644,7 @@ export type CommentInsightsResult = {
   source: {
     mode: 'content_id' | 'url_collect' | 'pasted_text'; platform: CommentInsightSourcePlatform
     title: string; url: string | null; author: string | null; contentId: string | null
-    productName: string | null; category: 'daily_care' | 'general'
+    productName: string | null; category: 'daily_care' | 'general'; scene?: CommentInsightScene
   }
   stats: {
     totalRaw: number; effectiveCount: number; collapsedWaterCount: number
@@ -637,6 +658,25 @@ export type CommentInsightsResult = {
   topParentHot?: CommentInsightSnippet[]
   topReplyHot?: CommentInsightSnippet[]
   threadDebates?: CommentThreadDebateItem[]
+}
+
+export type CollectRecordDetail = {
+  record: CollectRecordSummary & {
+    raw: {
+      desc?: string
+      images?: string[]
+      tags?: string[]
+      metrics?: Record<string, number>
+      stats?: Record<string, number>
+      coverUrl?: string | null
+    } & Record<string, unknown>
+  }
+  insights: CommentInsightsResult | null
+  insightsUpdatedAt: string | null
+}
+
+export function getCollectRecord(recordId: string): Promise<CollectRecordDetail> {
+  return apiFetch<CollectRecordDetail>(`/comments/records/${encodeURIComponent(recordId)}`)
 }
 
 export function analyzeCommentInsights(

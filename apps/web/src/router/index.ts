@@ -23,7 +23,30 @@ export const router = createRouter({
       path: '/collect',
       name: 'collect',
       component: () => import('@/views/collect/index.vue'),
-      meta: { title: '定向采集', hint: '社媒定向 · X 博主 · 评价导入' }
+      meta: { title: '定向采集', hint: '社媒定向 · X 博主 · 评价导入', nav: 'collect' }
+    },
+    {
+      path: '/collect/records/:id',
+      component: () => import('@/views/collect/CollectRecordLayout.vue'),
+      meta: { title: '采集记录', hint: '原始数据 · 分析报告', nav: 'collect' },
+      children: [
+        {
+          path: '',
+          redirect: (to) => `/collect/records/${encodeURIComponent(String(to.params.id))}/raw`
+        },
+        {
+          path: 'raw',
+          name: 'collect-record-raw',
+          component: () => import('@/views/collect/CollectRecordRawView.vue'),
+          meta: { title: '采集原始数据', hint: '楼层评论 · 用户信息 · 自由导出', nav: 'collect' }
+        },
+        {
+          path: 'analysis',
+          name: 'collect-record-analysis',
+          component: () => import('@/views/collect/CollectRecordAnalysisView.vue'),
+          meta: { title: '评论分析报告', hint: '楼层交锋 · 热点原话 · 延展视角', nav: 'collect' }
+        }
+      ]
     },
     {
       path: '/history',
