@@ -158,7 +158,6 @@ async function openTaobaoContext(
         headless: false,
         useProxy: false
       })
-      await applyStealth(session.context)
       return { context: session.context, browser: session.browser, close: session.close }
     } catch { /* 回退到 Playwright 内核通道 */ }
   }

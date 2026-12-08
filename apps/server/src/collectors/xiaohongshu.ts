@@ -393,7 +393,6 @@ async function openContext(
   if (options.interactive && persistentDir && process.env.NODE_ENV !== 'test' && typeof chromium.connectOverCDP === 'function' && findBrowserExecutable()) {
     try {
       const session = await launchNativeBrowserCdp(chromium, { profileDir: persistentDir, windowSize: '1280,900', headless: false, useProxy: false })
-      await applyAntiDetectStealth(session.context)
       return { context: session.context, browser: session.browser, close: session.close }
     } catch { /* 回退到 Playwright 内核通道 */ }
   }

@@ -9,7 +9,7 @@ import {
   type BrowserGateState,
   type BrowserStageEvent
 } from '../src/collectors/browser-human-gate.js'
-import { hasJdComments, normalizeJdCardPayload } from '../src/collectors/jd-browser.js'
+import { detectJdGate, hasJdComments, isJdCommentResponse, normalizeJdCardPayload } from '../src/collectors/jd-browser.js'
 import { fetchJdProductReviews, parseJdCommentPayload, resetJdCooldownForTest } from '../src/collectors/jd.js'
 import { hasTaobaoRates } from '../src/collectors/taobao-browser.js'
 import { fetchTaobaoProductReviews, resetTaobaoCooldownForTest } from '../src/collectors/taobao.js'
@@ -397,5 +397,140 @@ describe('JobRunner interactive browser human-gate status propagation', () => {
       await new Promise((r) => setTimeout(r, 10))
     }
     expect(interactiveCalls).toEqual([true, true])
+  })
+})
+
+describe('JD 2026 PCList API normalization, risk detection & title preservation', () => {
+  it('matches 2026 client.action comment functionIds in POST body or URL and ignores unrelated APIs', () => {
+    expect(isJdCommentResponse('https://api.m.jd.com/client.action', 'functionId=getCommentListPage&appid=pc-rate-qa')).toBe(true)
+    expect(isJdCommentResponse('https://color.jd.hk/client.action', JSON.stringify({ functionId: 'getCommentListPage', body: {} }))).toBe(true)
+    expect(isJdCommentResponse('https://api.m.jd.com/?functionId=getLegoWareDetailComment&body=%7B%7D', '')).toBe(true)
+    expect(isJdCommentResponse('https://api.m.jd.com/client.action', 'functionId=getQAList&appid=pc-rate-qa')).toBe(false)
+    expect(isJdCommentResponse('https://api.m.jd.com/?functionId=pc_detailpage_wareBusiness', '')).toBe(false)
+  })
+
+  it('normalizes JD 2026 getCommentListPage floors (afterComment, replyList, publishArea, wareAttribute, mixlabel tags)', () => {
+    const raw2026 = {
+      code: '0',
+      result: {
+        floors: [
+          {
+            mId: 'commentlist-mixlabel',
+            data: { mixTagList: [{ tagName: '性能强悍', countText: '128' }, { tagName: '静音不错', countStr: '45' }] }
+          },
+          {
+            mId: 'commentlist-list',
+            data: [
+              {
+                commentInfo: {
+                  commentId: '20260001',
+                  userNickName: '数***客',
+                  userImgURL: '//img10.360buyimg.com/avatar/u1.jpg',
+                  publishArea: '广东',
+                  plusUrl: 'https://plus.jd.com',
+                  commentScore: 5,
+                  praiseCnt: 14,
+                  replyCnt: 2,
+                  commentData: '128G 跑本地大模型很流畅，水冷基本没噪音',
+                  commentDate: '2026-12-06 14:30:00',
+                  wareAttribute: [{ 颜色: '星曜黑' }, { 配置: 'AI Max+395 128G+2T' }],
+                  afterComment: {
+                    textStatus: '1',
+                    timeText: '使用10天后追评',
+                    content: '连续推理跑了几天，温度控制很好'
+                  },
+                  replyList: [
+                    {
+                      commentId: '20260002',
+                      nickname: '雷神官方客服',
+                      content: '感谢认可，欢迎体验本地部署指南',
+                      commentDate: '2026-12-07 09:00:00'
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        ]
+      }
+    }
+
+    const normalized = normalizeJdCardPayload(raw2026)
+    expect(hasJdComments(normalized)).toBe(true)
+    const parsed = parseJdCommentPayload(normalized, '100264417209', {
+      url: 'https://item.jd.com/100264417209.html'
+    })
+
+    expect(parsed.content.raw.tags).toEqual(['性能强悍(128)', '静音不错(45)'])
+    expect(parsed.comments).toHaveLength(1)
+    const root = parsed.comments[0]!
+    expect(root.platformCommentId).toBe('20260001')
+    expect(root.authorName).toBe('数***客')
+    expect(root.authorAvatar).toBe('https://img10.360buyimg.com/avatar/u1.jpg')
+    expect(root.ipLocation).toBe('广东')
+    expect(root.authorMeta?.isPlus).toBe(true)
+    expect(root.text).toContain('[规格: 星曜黑 AI Max+395 128G+2T]')
+    expect(root.text).toContain('128G 跑本地大模型很流畅')
+    expect(root.replies).toHaveLength(2)
+    expect(root.replies[0]!.text).toContain('[10天后追评] 连续推理跑了几天')
+    expect(root.replies[1]!.authorName).toBe('雷神官方客服')
+    expect(root.replies[1]!.text).toContain('感谢认可')
+  })
+
+  it('normalizes JD 2026 getLegoWareDetailComment preview payload (commentInfoList + tagStatisticsinfoList)', () => {
+    const rawPreview = {
+      code: '0',
+      allCntStr: '500+',
+      goodRate: '99%',
+      tagStatisticsinfoList: [{ name: '运行稳定', count: '66' }],
+      commentInfoList: [
+        {
+          guid: 'guid-preview-1',
+          userNickName: '算***友',
+          userImgURL: 'https://img11.360buyimg.com/avatar/p1.png',
+          commentData: '做工扎实，接口丰富',
+          commentDate: '2026-12-05',
+          commentScore: 5
+        }
+      ]
+    }
+
+    const normalized = normalizeJdCardPayload(rawPreview)
+    expect(hasJdComments(normalized)).toBe(true)
+    const parsed = parseJdCommentPayload(normalized, '100264417209')
+    expect(parsed.content.raw.tags).toEqual(['运行稳定(66)'])
+    expect(parsed.comments).toHaveLength(1)
+    expect(parsed.comments[0]!.platformCommentId).toBe('guid-preview-1')
+    expect(parsed.comments[0]!.text).toBe('做工扎实，接口丰富')
+  })
+
+  it('detects JD 2026 pc-frequent-pro frequency block URL and body text as risk', () => {
+    expect(detectJdGate({ url: 'https://pc-frequent-pro.pf.jd.com/?from=pc_item&reason=403' }).kind).toBe('risk')
+    expect(detectJdGate({ url: 'https://item.jd.com/100264417209.html', text: '暂时无法展示该商品的信息，请稍后重试' }).kind).toBe('risk')
+  })
+
+  it('preserves full desktop title when probeJdProductMeta returns truncated ... mobile title', async () => {
+    const fullTitle = '雷神（ThundeRobot）AMD AI Max+395 128G+2T AI大模型超算主机 AI本地部署 水冷AI工作站 水冷高性能迷你主机台式电脑'
+    const res = await fetchJdProductReviews({
+      url: 'https://item.jd.com/100264417209.html',
+      mode: 'guarded_comments',
+      interactive: true,
+      signal: new AbortController().signal,
+      fetchFn: async () =>
+        new Response(
+          '<title>雷神（ThundeRobot）AMD AI Max+395 128G+2T AI...</title><script>{"shopName":"雷神京东自营旗舰店","venderId":"1000000635"}</script>',
+          { status: 200, headers: { 'content-type': 'text/html; charset=utf-8' } }
+        ),
+      browserCaptureFn: async () => ({
+        payloads: [],
+        domComments: [],
+        title: fullTitle,
+        pagesCaptured: 0,
+        riskTriggered: false
+      })
+    })
+
+    expect(res.content.title).toBe(fullTitle)
+    expect(res.content.author).toBe('雷神京东自营旗舰店')
   })
 })

@@ -432,7 +432,12 @@ async function probeJdProductMeta(
 
 function mergeJdContent(base: CollectedContent, incoming: CollectedContent, skuId: string): CollectedContent {
   const isPlaceholder = (t: string | null | undefined) => !t?.trim() || new RegExp(`^京东商品\\s+${skuId}$`).test(t.trim())
-  const nextTitle = !isPlaceholder(incoming.title) ? incoming.title : base.title
+  const baseTitle = base.title.trim()
+  const incomingTitle = incoming.title.trim()
+  const isTruncatedIncoming = incomingTitle.endsWith('...') && baseTitle.length > incomingTitle.length
+  const shouldUseIncomingTitle =
+    !isPlaceholder(incomingTitle) && (isPlaceholder(baseTitle) || !isTruncatedIncoming)
+  const nextTitle = shouldUseIncomingTitle ? incoming.title : base.title
   const baseRaw = asRecord(base.raw)
   const incRaw = asRecord(incoming.raw)
   const mergedTags = Array.from(new Set([...asArray(baseRaw.tags).map(String), ...asArray(incRaw.tags).map(String)].filter(Boolean)))
