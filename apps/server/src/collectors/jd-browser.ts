@@ -136,6 +136,13 @@ async function inspectJdPageGate(page: Page): Promise<JdGateCheck> {
 
 async function clickFirstVisible(page: Page, patterns: RegExp[]): Promise<boolean> {
   for (const pattern of patterns) {
+    const scoped = page
+      .locator('[role="tab"], [role="button"], button, a, .tab-main li, .filter-list li, .comment-filter li')
+      .filter({ hasText: pattern })
+      .first()
+    if ((await scoped.count().catch(() => 0)) > 0) {
+      if (await scoped.click({ timeout: 2_500 }).then(() => true).catch(() => false)) return true
+    }
     const loc = page.getByText(pattern).first()
     if ((await loc.count().catch(() => 0)) === 0) continue
     if (await loc.click({ timeout: 2_500 }).then(() => true).catch(() => false)) return true
@@ -152,39 +159,63 @@ async function extractJdDomComments(page: Page, skuId: string): Promise<Collecte
         textContent?: string | null
       }
       const doc = (globalThis as unknown as { document?: { querySelectorAll: (s: string) => Iterable<ElLike> } }).document
-      if (!doc) return [] as Array<{ id: string; text: string; sku: string; date: string }>
-      const rows: Array<{ id: string; text: string; sku: string; date: string }> = []
+      if (!doc) return [] as Array<{ id: string; text: string; sku: string; date: string; author: string; avatar: string; likes: string; ip: string; starClass: string }>
+      const rows: Array<{ id: string; text: string; sku: string; date: string; author: string; avatar: string; likes: string; ip: string; starClass: string }> = []
       for (const node of Array.from(doc.querySelectorAll('.comment-item, [data-guid]')).slice(0, 30)) {
         const text = (node.querySelector?.('.comment-con')?.textContent ?? '').trim()
         if (!text) continue
+        const avatarRaw = (node.querySelector?.('.user-info img, .u-pic img')?.getAttribute?.('src') ?? '').trim()
         rows.push({
           id: node.getAttribute?.('data-guid') ?? '',
           text,
           sku: (node.querySelector?.('.order-info span')?.textContent ?? '').trim(),
-          date: (node.querySelector?.('.order-info span:last-child')?.textContent ?? '').trim()
+          date: (node.querySelector?.('.order-info span:last-child')?.textContent ?? '').trim(),
+          author: (node.querySelector?.('.user-info, .u-name, [class*="user-name"]')?.textContent ?? '').replace(/\s+/g, ' ').trim(),
+          avatar: avatarRaw.startsWith('//') ? `https:${avatarRaw}` : avatarRaw,
+          likes: (node.querySelector?.('.J-nice, .agree, .btn-agree, [class*="useful"]')?.textContent ?? '').trim(),
+          ip: (node.querySelector?.('.ip-location, [class*="location"]')?.textContent ?? '').trim(),
+          starClass: node.querySelector?.('.comment-star, [class*="star"]')?.getAttribute?.('class') ?? ''
         })
       }
       return rows
     })
-    .catch(() => [] as Array<{ id: string; text: string; sku: string; date: string }>)
+    .catch(() => [] as Array<{ id: string; text: string; sku: string; date: string; author: string; avatar: string; likes: string; ip: string; starClass: string }>)
 
   return items.map((item, idx) => {
-    const d = item.date ? new Date(item.date) : null
+    const cleanDate = item.date.replace(/^[^\d]+/, '').replace(/[年/]/g, '-').replace(/月/g, '-').replace(/日/g, '').trim()
+    const d = cleanDate ? new Date(cleanDate) : null
+    const likeMatch = item.likes.match(/(\d+)/)
+    const starMatch = item.starClass.match(/star(\d)/i)
+    const ipClean = item.ip.replace(/^(?:IP\s*属地|来自|属地)\s*[:：]?\s*/i, '').trim() || null
+    const score = starMatch?.[1] ? Number(starMatch[1]) : 0
     return {
       platformCommentId: item.id || `${skuId}:dom-${idx}`,
       parentPlatformCommentId: null,
       text: item.sku ? `[规格: ${item.sku}] ${item.text}` : item.text,
-      likeCount: 0,
+      likeCount: likeMatch?.[1] ? Number(likeMatch[1]) || 0 : 0,
       replyCount: 0,
       publishedAt: d && !Number.isNaN(d.getTime()) ? d.toISOString() : null,
       depth: 1,
+      authorName: item.author || null,
+      ...(item.avatar ? { authorAvatar: item.avatar } : {}),
+      ...(ipClean ? { ipLocation: ipClean } : {}),
+      ...(item.sku || score > 0 ? { authorMeta: { ...(item.sku ? { sku: item.sku } : {}), ...(score > 0 ? { score } : {}) } } : {}),
       replies: []
     }
   })
 }
 
-function cleanJdTitle(raw: string): string | undefined {
-  return raw.replace(/【[^】]*报价[^】]*】/g, '').replace(/\s*[-–—_]\s*京东.*$/i, '').trim() || undefined
+const GENERIC_JD_TITLE_RE = /^(?:京东\s*\(JD\.COM\)|京东|登录|安全验证|访问过于频繁|404)/i
+
+export function cleanJdTitle(raw: string): string | undefined {
+  const cleaned = raw
+    .replace(/【[^】]*(?:图片|价格|品牌|评论|行情|报价|评测)[^】]*】/g, '')
+    .replace(/\s*[-–—_]\s*京东.*$/i, '')
+    .trim()
+  if (!cleaned || GENERIC_JD_TITLE_RE.test(cleaned) || /正品低价、品质保障/.test(cleaned)) {
+    return undefined
+  }
+  return cleaned
 }
 
 /** 京东受限评论浏览器被动抓包器：遇 risk_handler 零重试即停并触发 2h 冷却。 */
@@ -198,6 +229,7 @@ export async function captureJdReviewsInBrowser(
   const { context, browser } = await openJdContext(chromium, options)
 
   const payloads: unknown[] = []
+  const pendingParses: Promise<void>[] = []
   let riskTriggered = false
   let riskReason = ''
 
@@ -216,11 +248,12 @@ export async function captureJdReviewsInBrowser(
       triggerRisk(`京东评价接口返回 HTTP ${response.status()}`)
       return
     }
-    void response.text().then((text) => {
+    const task = response.text().then((text) => {
       if (RISK_MARKER_RE.test(text)) { triggerRisk('京东评价响应包含安全验证/风控提示'); return }
       const parsed = unwrapJdJsonp(text)
       if (parsed) payloads.push(parsed)
     }).catch(() => undefined)
+    pendingParses.push(task)
   }
 
   const closeAll = async () => {
@@ -280,6 +313,7 @@ export async function captureJdReviewsInBrowser(
     }
 
     if (options.signal.aborted) throw collectorError('CANCELLED', '任务已取消')
+    await Promise.allSettled(pendingParses)
     const domComments = !riskTriggered && payloads.length === 0 ? await extractJdDomComments(page, options.skuId) : []
     if (riskTriggered && payloads.length === 0 && domComments.length === 0) {
       throw collectorError('PLATFORM_BLOCKED', `京东触发风控保护（${riskReason || 'risk_handler'}），已立即停机并进入 2 小时冷却`)

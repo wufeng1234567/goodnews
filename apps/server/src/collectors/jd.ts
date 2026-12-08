@@ -8,6 +8,7 @@ import type {
 import { asArray, asNumber, asRecord, asString, collectorError, normalizeIpLocation } from './base.js'
 import {
   captureJdReviewsInBrowser,
+  cleanJdTitle,
   detectJdGate,
   unwrapJdJsonp,
   type JdBrowserCaptureOptions,
@@ -18,10 +19,14 @@ import { isDeadEcommerceUrl } from './url.js'
 
 const DESKTOP_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
+const MOBILE_UA =
+  'Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Mobile/15E148 Safari/604.1'
 const CLUB_ENDPOINT = 'https://club.jd.com/comment/productPageComments.action'
 const API_M_ENDPOINT = 'https://api.m.jd.com/'
 const JD_COOLDOWN_MS = 2 * 60 * 60 * 1000
 const MAX_HTTP_PAGES = 5
+const MIN_VALID_EPOCH_MS = 946_684_800_000 // 2000-01-01
+const MAX_VALID_EPOCH_MS = 8.64e15
 const PLACEHOLDER_TEXT_RE = /^(?:此用户没有填写评价|系统默认好评|默认好评|用户未填写)/
 
 let jdCooldownUntilMs = 0
@@ -102,19 +107,33 @@ function parseIntLike(value: unknown): number {
   return 0
 }
 
-function parseJdDate(value: unknown): string | null {
-  if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
-    return new Date(value < 1_000_000_000_000 ? value * 1000 : value).toISOString()
+export function canonicalJdUrl(skuId: string, sourceUrl?: string): string {
+  if (sourceUrl && /npcitem\.jd\.hk|item\.jd\.hk/i.test(sourceUrl)) {
+    return `https://npcitem.jd.hk/${skuId}.html`
   }
+  return `https://item.jd.com/${skuId}.html`
+}
+
+function parseJdDate(value: unknown): string | null {
+  const fromEpoch = (rawNum: number): string | null => {
+    if (!Number.isFinite(rawNum) || rawNum <= 0) return null
+    const ms = rawNum < 1e12 ? rawNum * 1000 : rawNum
+    if (ms < MIN_VALID_EPOCH_MS || ms > MAX_VALID_EPOCH_MS) return null
+    return new Date(ms).toISOString()
+  }
+  if (typeof value === 'number') return fromEpoch(value)
   const text = asString(value).trim()
   if (!text) return null
-  const d = new Date(text)
+  if (/^\d{10,13}$/.test(text)) return fromEpoch(Number(text))
+  const normalized = text.replace(/[年/]/g, '-').replace(/月/g, '-').replace(/日/g, '').trim()
+  const d = new Date(normalized)
   return Number.isNaN(d.getTime()) ? null : d.toISOString()
 }
 
 type JdBuyerInfo = {
   authorName: string | null
   authorUid: string | null
+  authorAvatar: string | null
   ipLocation: string | null
   sku: string
   userLevel: string
@@ -123,9 +142,21 @@ type JdBuyerInfo = {
 }
 
 function buildSkuText(rec: Record<string, unknown>): string {
-  return [asString(rec.productColor).trim(), asString(rec.productSize).trim()]
+  const colorSize = [asString(rec.productColor).trim(), asString(rec.productSize).trim()]
     .filter((part, idx, arr) => Boolean(part) && arr.indexOf(part) === idx)
     .join(' ')
+  if (colorSize) return colorSize
+  const fallback =
+    asString(rec.skuName).trim() ||
+    asString(rec.wareAttribute).trim() ||
+    asString(rec.productSales).trim()
+  return fallback
+}
+
+function normalizeAvatarUrl(raw: unknown): string | null {
+  const text = asString(raw).trim()
+  if (!text) return null
+  return text.startsWith('//') ? `https:${text}` : text
 }
 
 function extractJdBuyerInfo(rec: Record<string, unknown>): JdBuyerInfo {
@@ -134,12 +165,17 @@ function extractJdBuyerInfo(rec: Record<string, unknown>): JdBuyerInfo {
   const rawUid = rec.userId ?? rec.guid ?? rec.userPin ?? rec.pin
   const authorUid =
     rawUid !== undefined && rawUid !== null && String(rawUid).trim() ? String(rawUid).trim() : null
+  const authorAvatar = normalizeAvatarUrl(rec.userImageUrl ?? rec.userImgUrl ?? rec.userImage)
   const ipLocation = normalizeIpLocation(rec.location ?? rec.ipLocation)
   const sku = buildSkuText(rec)
-  const userLevel = (asString(rec.userLevelName) || asString(rec.userLevel)).trim()
+  const rawLevel = rec.userLevelName ?? rec.userLevel
+  const userLevel =
+    typeof rawLevel === 'number' && Number.isFinite(rawLevel)
+      ? String(rawLevel)
+      : asString(rawLevel).trim()
   const isPlus = rec.plusAvailable === 201 || rec.plusAvailable === true || rec.isPlus === true
   const score = parseIntLike(rec.score)
-  return { authorName, authorUid, ipLocation, sku, userLevel, isPlus, score }
+  return { authorName, authorUid, authorAvatar, ipLocation, sku, userLevel, isPlus, score }
 }
 
 function extractJdAppendChild(
@@ -169,6 +205,7 @@ function extractJdAppendChild(
     depth: 2,
     authorName: buyer.authorName,
     authorUid: buyer.authorUid,
+    ...(buyer.authorAvatar ? { authorAvatar: buyer.authorAvatar } : {}),
     ipLocation: buyer.ipLocation,
     authorMeta: meta,
     replies: []
@@ -213,7 +250,7 @@ function buildSkuPrefix(sku: string): string {
 export function parseJdCommentPayload(
   payload: unknown,
   skuId: string,
-  meta?: { url?: string; title?: string }
+  meta?: { url?: string; title?: string; pageIndex?: number }
 ): { content: CollectedContent; comments: CollectedComment[]; total?: number } {
   const root = asRecord(typeof payload === 'string' ? (unwrapJdJsonp(payload) ?? {}) : payload)
   const container =
@@ -236,11 +273,12 @@ export function parseJdCommentPayload(
   let inferredTitle = ''
   const comments: CollectedComment[] = []
   const seen = new Set<string>()
+  const pageTag = meta?.pageIndex && meta.pageIndex > 0 ? `p${meta.pageIndex}-` : ''
   asArray(container.comments).forEach((entry, idx) => {
     const rec = asRecord(entry)
     if (!inferredTitle) inferredTitle = asString(rec.referenceName).trim()
     const rawId = rec.id ?? rec.guid
-    const rootId = rawId !== undefined && rawId !== null && String(rawId).trim() ? String(rawId).trim() : `${skuId}:c-${idx}`
+    const rootId = rawId !== undefined && rawId !== null && String(rawId).trim() ? String(rawId).trim() : `${skuId}:${pageTag}c-${idx}`
     if (seen.has(rootId)) return
 
     const bodyText = asString(rec.content).trim()
@@ -251,7 +289,7 @@ export function parseJdCommentPayload(
 
     seen.add(rootId)
     const replies = [...(appendChild ? [appendChild] : []), ...replyChildren]
-    const meta: CommentAuthorMeta = {
+    const commentMeta: CommentAuthorMeta = {
       ...(buyer.sku ? { sku: buyer.sku } : {}),
       ...(buyer.userLevel ? { userLevel: buyer.userLevel } : {}),
       ...(buyer.isPlus ? { isPlus: true } : {}),
@@ -267,8 +305,9 @@ export function parseJdCommentPayload(
       depth: 1,
       authorName: buyer.authorName,
       authorUid: buyer.authorUid,
+      ...(buyer.authorAvatar ? { authorAvatar: buyer.authorAvatar } : {}),
       ipLocation: buyer.ipLocation,
-      ...(Object.keys(meta).length > 0 ? { authorMeta: meta } : {}),
+      ...(Object.keys(commentMeta).length > 0 ? { authorMeta: commentMeta } : {}),
       replies
     })
   })
@@ -279,7 +318,7 @@ export function parseJdCommentPayload(
     content: {
       platform: 'jd',
       contentId: skuId,
-      url: meta?.url || `https://item.jd.com/${skuId}.html`,
+      url: canonicalJdUrl(skuId, meta?.url),
       title: resolvedTitle || `京东商品 ${skuId}`,
       author: null,
       publishedAt: null,
@@ -327,19 +366,89 @@ async function decodeJdResponseText(response: Response): Promise<string> {
   return response.text()
 }
 
-async function probeJdTitle(skuId: string, fetchFn: typeof fetch, signal: AbortSignal): Promise<string | undefined> {
-  try {
-    const res = await fetchFn(`https://item.jd.com/${skuId}.html`, {
-      method: 'GET', redirect: 'follow',
-      headers: { 'user-agent': DESKTOP_UA, accept: 'text/html,*/*;q=0.8', 'accept-language': 'zh-CN,zh;q=0.9' },
-      signal
-    })
-    if (!res.ok) return undefined
-    const raw = (await decodeJdResponseText(res)).slice(0, 32_768).match(/<title[^>]*>([^<]+)<\/title>/i)?.[1]?.trim() ?? ''
-    if (!raw || /登录|验证|安全|404/i.test(raw)) return undefined
-    return raw.replace(/【[^】]*报价[^】]*】/g, '').replace(/\s*[-–—_]\s*京东.*$/i, '').trim() || undefined
-  } catch {
-    return undefined
+type JdProductMeta = {
+  title?: string
+  author?: string | null
+  authorUid?: string | null
+  brandName?: string | null
+}
+
+function parseJdHtmlMeta(html: string): JdProductMeta {
+  const head = html.slice(0, 200_000)
+  const rawTitle = head.match(/<title[^>]*>([^<]+)<\/title>/i)?.[1]?.trim() ?? ''
+  const title = cleanJdTitle(rawTitle)
+  const shopName =
+    (
+      head.match(/"shopName"\s*:\s*"([^"]{1,80})"/)?.[1] ??
+      head.match(/shopName\s*:\s*'([^']{1,80})'/)?.[1] ??
+      ''
+    ).trim() || null
+  const venderId =
+    (
+      head.match(/"venderId"\s*:\s*"?(\d{3,})"?/)?.[1] ??
+      head.match(/venderId\s*:\s*'?(\d{3,})'?/)?.[1] ??
+      ''
+    ).trim() || null
+  const brandName =
+    (head.match(/"brandName"\s*:\s*"([^"]{1,60})"/)?.[1] ?? '').trim() || null
+  return {
+    ...(title ? { title } : {}),
+    ...(shopName ? { author: shopName } : {}),
+    ...(venderId ? { authorUid: venderId } : {}),
+    ...(brandName ? { brandName } : {})
+  }
+}
+
+/** 优先免登录请求移动端 SSR 页 `item.m.jd.com` 提取真实商品标题、店铺名与商家 ID，再回退桌面页。 */
+async function probeJdProductMeta(
+  skuId: string,
+  fetchFn: typeof fetch,
+  signal: AbortSignal
+): Promise<JdProductMeta> {
+  const candidates: Array<{ url: string; ua: string }> = [
+    { url: `https://item.m.jd.com/product/${skuId}.html`, ua: MOBILE_UA },
+    { url: `https://item.jd.com/${skuId}.html`, ua: DESKTOP_UA }
+  ]
+  for (const target of candidates) {
+    try {
+      const res = await fetchFn(target.url, {
+        method: 'GET',
+        redirect: 'follow',
+        headers: { 'user-agent': target.ua, accept: 'text/html,*/*;q=0.8', 'accept-language': 'zh-CN,zh;q=0.9' },
+        signal
+      })
+      if (!res.ok) continue
+      const parsed = parseJdHtmlMeta(await decodeJdResponseText(res))
+      if (parsed.title || parsed.author) return parsed
+    } catch {
+      // 继续尝试桌面页回退
+    }
+  }
+  return {}
+}
+
+function mergeJdContent(base: CollectedContent, incoming: CollectedContent, skuId: string): CollectedContent {
+  const isPlaceholder = (t: string | null | undefined) => !t?.trim() || new RegExp(`^京东商品\\s+${skuId}$`).test(t.trim())
+  const nextTitle = !isPlaceholder(incoming.title) ? incoming.title : base.title
+  const baseRaw = asRecord(base.raw)
+  const incRaw = asRecord(incoming.raw)
+  const mergedTags = Array.from(new Set([...asArray(baseRaw.tags).map(String), ...asArray(incRaw.tags).map(String)].filter(Boolean)))
+  const baseMetrics = asRecord(baseRaw.metrics)
+  const incMetrics = asRecord(incRaw.metrics)
+  const mergedMetrics = Object.keys(incMetrics).length > 0 ? { ...baseMetrics, ...incMetrics } : baseMetrics
+  const nextDesc = asString(incRaw.desc).trim() || asString(baseRaw.desc).trim() || (!isPlaceholder(nextTitle) ? nextTitle : '')
+  const brandName = asString(incRaw.brandName).trim() || asString(baseRaw.brandName).trim()
+  return {
+    ...base,
+    title: nextTitle,
+    author: incoming.author ?? base.author ?? null,
+    ...((incoming.authorUid ?? base.authorUid) ? { authorUid: incoming.authorUid ?? base.authorUid } : {}),
+    raw: {
+      tags: mergedTags,
+      ...(Object.keys(mergedMetrics).length > 0 ? { metrics: mergedMetrics } : {}),
+      ...(nextDesc ? { desc: nextDesc } : {}),
+      ...(brandName ? { brandName } : {})
+    }
   }
 }
 
@@ -361,7 +470,11 @@ function mergeComments(
   return added
 }
 
-type JdHttpOutcome = { kind: 'ok'; payload: unknown } | { kind: 'blocked'; reason: string } | { kind: 'empty' }
+type JdHttpOutcome =
+  | { kind: 'ok'; payload: unknown }
+  | { kind: 'blocked'; reason: string }
+  | { kind: 'auth'; reason: string }
+  | { kind: 'empty' }
 
 async function fetchJdHttpPage(params: {
   skuId: string
@@ -394,6 +507,7 @@ async function fetchJdHttpPage(params: {
 
   let requestsUsed = 0
   let lastBlockedReason = ''
+  let lastAuthReason = ''
   for (const url of [`${CLUB_ENDPOINT}?${clubQuery.toString()}`, `${API_M_ENDPOINT}?${apiMQuery.toString()}`]) {
     requestsUsed += 1
     const res = await params.fetchFn(url, { method: 'GET', headers, signal: params.signal })
@@ -405,6 +519,11 @@ async function fetchJdHttpPage(params: {
     if (!res.ok) continue
     const text = await decodeJdResponseText(res)
     const gate = detectJdGate({ url: res.url || url, text })
+    if (gate.kind === 'auth') {
+      lastAuthReason = gate.reason ?? 'auth_required'
+      if (params.cookie) return { outcome: { kind: 'auth', reason: lastAuthReason }, requestsUsed }
+      continue
+    }
     if (gate.kind === 'risk') {
       lastBlockedReason = gate.reason ?? 'risk_handler'
       if (params.cookie) return { outcome: { kind: 'blocked', reason: lastBlockedReason }, requestsUsed }
@@ -413,6 +532,7 @@ async function fetchJdHttpPage(params: {
     const parsed = text.trim() ? unwrapJdJsonp(text) : null
     if (parsed) return { outcome: { kind: 'ok', payload: parsed }, requestsUsed }
   }
+  if (lastAuthReason) return { outcome: { kind: 'auth', reason: lastAuthReason }, requestsUsed }
   return { outcome: lastBlockedReason ? { kind: 'blocked', reason: lastBlockedReason } : { kind: 'empty' }, requestsUsed }
 }
 
@@ -436,13 +556,15 @@ export async function fetchJdProductReviews(options: JdFetchOptions): Promise<Co
   const fetchFn = options.fetchFn ?? fetch
   const hasCookie = Boolean(options.cookie?.trim())
 
+  const canonicalUrl = canonicalJdUrl(skuId, options.url)
+
   if (mode === 'guarded_comments') {
     const captureFn = options.browserCaptureFn ?? captureJdReviewsInBrowser
     const cap = Math.min(4, maxPages)
     let res: JdBrowserCaptureResult
     try {
       res = await captureFn({
-        url: options.url, skuId, maxPages: cap, cookie: options.cookie, profileDir: options.profileDir,
+        url: canonicalUrl, skuId, maxPages: cap, cookie: options.cookie, profileDir: options.profileDir,
         sortMode, reviewFilter, signal: options.signal, onRisk: () => recordJdRiskCooldown()
       })
     } catch (err) {
@@ -454,14 +576,14 @@ export async function fetchJdProductReviews(options: JdFetchOptions): Promise<Co
     const seen = new Set<string>()
     const warnings: string[] = []
     let content: CollectedContent = {
-      platform: 'jd', contentId: skuId, url: options.url, title: res.title ?? `京东商品 ${skuId}`,
+      platform: 'jd', contentId: skuId, url: canonicalUrl, title: res.title ?? `京东商品 ${skuId}`,
       author: null, publishedAt: null, raw: { tags: [], ...(res.title ? { desc: res.title } : {}) }
     }
-    for (const payload of res.payloads) {
-      const parsed = parseJdCommentPayload(payload, skuId, { url: options.url, title: res.title })
-      content = parsed.content
+    res.payloads.forEach((payload, pageIndex) => {
+      const parsed = parseJdCommentPayload(payload, skuId, { url: canonicalUrl, title: res.title, pageIndex })
+      content = mergeJdContent(content, parsed.content, skuId)
       mergeComments(comments, seen, parsed.comments, maxComments, includeReplies)
-    }
+    })
     if (comments.length === 0 && res.domComments.length > 0) {
       mergeComments(comments, seen, res.domComments, maxComments, includeReplies)
       warnings.push('jd_dom_fallback')
@@ -488,7 +610,7 @@ export async function fetchJdProductReviews(options: JdFetchOptions): Promise<Co
   const seen = new Set<string>()
   const warnings: string[] = []
   let content: CollectedContent = {
-    platform: 'jd', contentId: skuId, url: options.url, title: `京东商品 ${skuId}`,
+    platform: 'jd', contentId: skuId, url: canonicalUrl, title: `京东商品 ${skuId}`,
     author: null, publishedAt: null, raw: { tags: [] }
   }
   let parentPagesFetched = 0
@@ -503,7 +625,7 @@ export async function fetchJdProductReviews(options: JdFetchOptions): Promise<Co
     })
     totalRequestsUsed += requestsUsed
 
-    if (outcome.kind === 'blocked' || outcome.kind === 'empty') {
+    if (outcome.kind === 'blocked' || outcome.kind === 'auth' || outcome.kind === 'empty') {
       if (hasCookie && outcome.kind === 'blocked') {
         recordJdRiskCooldown()
         if (comments.length > 0) { warnings.push('jd_risk_cooldown'); break }
@@ -511,16 +633,28 @@ export async function fetchJdProductReviews(options: JdFetchOptions): Promise<Co
       }
       if (comments.length === 0) {
         totalRequestsUsed += 1
-        const probed = await probeJdTitle(skuId, fetchFn, options.signal)
-        if (probed) content = { ...content, title: probed, raw: { ...content.raw, desc: probed } }
+        const probed = await probeJdProductMeta(skuId, fetchFn, options.signal)
+        if (probed.title || probed.author) {
+          content = mergeJdContent(content, {
+            ...content,
+            title: probed.title ?? content.title,
+            author: probed.author ?? null,
+            ...(probed.authorUid ? { authorUid: probed.authorUid } : {}),
+            raw: {
+              tags: [],
+              ...(probed.title ? { desc: probed.title } : {}),
+              ...(probed.brandName ? { brandName: probed.brandName } : {})
+            }
+          }, skuId)
+        }
         warnings.push('jd_auth_or_paste_required')
       }
       break
     }
 
     parentPagesFetched += 1
-    const parsed = parseJdCommentPayload(outcome.payload, skuId, { url: options.url })
-    content = parsed.content
+    const parsed = parseJdCommentPayload(outcome.payload, skuId, { url: canonicalUrl, pageIndex: page })
+    content = mergeJdContent(content, parsed.content, skuId)
     const added = mergeComments(comments, seen, parsed.comments, maxComments, includeReplies)
     options.onProgress?.(countComments(comments))
     if (added === 0 || comments.length >= maxComments) break

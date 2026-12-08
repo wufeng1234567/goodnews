@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { detectJdGate, unwrapJdJsonp } from '../src/collectors/jd-browser.js'
+import { cleanJdTitle, detectJdGate, unwrapJdJsonp } from '../src/collectors/jd-browser.js'
 import {
+  canonicalJdUrl,
   extractJdSkuId,
   fetchJdProductReviews,
   getJdCooldownUntil,
@@ -618,5 +619,86 @@ describe('jd collector: SKU extraction, payload parsing, filter mapping & 2h coo
 
     recordJdRiskCooldown()
     expect(getJdCooldownUntil()).not.toBeNull()
+  })
+
+  it('canonicalizes tracking URLs, extracts mobile SSR metadata, merges multi-page content, and parses avatars/numeric dates', async () => {
+    const dirtyUrl =
+      'https://item.jd.com/100232555859.html?extension_id=eyJhZCI6IjI2OCJ9&jd_pop=abc&abt=0'
+    expect(canonicalJdUrl('100232555859', dirtyUrl)).toBe('https://item.jd.com/100232555859.html')
+    expect(canonicalJdUrl('100232555859', 'https://npcitem.jd.hk/100232555859.html?spm=1')).toBe(
+      'https://npcitem.jd.hk/100232555859.html'
+    )
+    expect(cleanJdTitle('京东(JD.COM)-正品低价、品质保障、配送及时、轻松购物！')).toBeUndefined()
+    expect(
+      cleanJdTitle('蓝月亮深层洁净洗衣液17斤家用装【图片 价格 品牌 评论】-京东')
+    ).toBe('蓝月亮深层洁净洗衣液17斤家用装')
+
+    // 无登录态优先抓 item.m.jd.com 移动 SSR 元数据
+    const mobileFetch = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response('', { status: 403 }))
+      .mockResolvedValueOnce(new Response('', { status: 403 }))
+      .mockResolvedValueOnce(
+        htmlRes(
+          `<html><head><title>蓝月亮深层洁净洗衣液17斤家用装【图片 价格 品牌 评论】-京东</title></head>
+          <script>window._itemOnly={"shopName":"蓝月亮京东自营旗舰店","venderId":"1000001195","brandName":"蓝月亮"};</script></html>`
+        )
+      )
+    const probed = await fetchJdProductReviews({
+      url: dirtyUrl,
+      signal: new AbortController().signal,
+      fetchFn: mobileFetch
+    })
+    expect(String(mobileFetch.mock.calls[2]?.[0])).toBe('https://item.m.jd.com/product/100232555859.html')
+    expect(probed.content).toMatchObject({
+      url: 'https://item.jd.com/100232555859.html',
+      title: '蓝月亮深层洁净洗衣液17斤家用装',
+      author: '蓝月亮京东自营旗舰店',
+      authorUid: '1000001195',
+      raw: { brandName: '蓝月亮', desc: '蓝月亮深层洁净洗衣液17斤家用装' }
+    })
+
+    // 多页翻页不覆盖首屏 tags/metrics/title，且缺 id 评论跨页不碰撞
+    const multiFetch = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        jsonRes({
+          productCommentSummary: { commentCount: 999 },
+          hotCommentTagStatistics: [{ name: '去渍很强', count: 50 }],
+          comments: [
+            {
+              referenceName: '蓝月亮洗衣液17斤',
+              nickname: '买家A',
+              userImageUrl: '//img10.360buyimg.com/avatarA.jpg',
+              userLevel: 3,
+              skuName: '薰衣草17斤',
+              creationTime: '1700000000000',
+              content: '第一页评论'
+            }
+          ]
+        })
+      )
+      .mockResolvedValueOnce(
+        jsonRes({
+          comments: [{ content: '第二页无ID评论', creationTime: '2026-12-01' }]
+        })
+      )
+    const multi = await fetchJdProductReviews({
+      url: dirtyUrl,
+      maxParentPages: 2,
+      signal: new AbortController().signal,
+      fetchFn: multiFetch
+    })
+    expect(multi.content.title).toBe('蓝月亮洗衣液17斤')
+    expect((multi.content.raw as { tags: string[] }).tags).toEqual(['去渍很强(50)'])
+    expect((multi.content.raw as { metrics: { commentCount: number } }).metrics.commentCount).toBe(999)
+    expect(multi.comments).toHaveLength(2)
+    expect(multi.comments[0]).toMatchObject({
+      authorName: '买家A',
+      authorAvatar: 'https://img10.360buyimg.com/avatarA.jpg',
+      authorMeta: { userLevel: '3', sku: '薰衣草17斤' }
+    })
+    expect(multi.comments[0]?.publishedAt).toBe(new Date(1700000000000).toISOString())
+    expect(multi.comments[1]?.platformCommentId).toBe('100232555859:p1-c-0')
   })
 })
