@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { listPlatformAccounts, type PlatformAccountView } from '@/api/platform-accounts'
 import {
@@ -258,6 +258,11 @@ function formatDate(iso: string | null): string {
 onMounted(() => {
   void refreshCapabilities()
   void refreshPoolAccounts()
+  window.addEventListener('goodnews:platform-accounts-updated', refreshPoolAccounts)
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('goodnews:platform-accounts-updated', refreshPoolAccounts)
 })
 </script>
 

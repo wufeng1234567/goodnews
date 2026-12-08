@@ -106,3 +106,56 @@ describe('xiaohongshu login confirmation', () => {
     expect((await check(task)).confirmed).toBe(true)
   })
 })
+
+describe('graceful browser-closed cancellation', () => {
+  it('marks login as cancelled with a friendly hint when page is closed or cookies throw target-closed error', async () => {
+    const svc = new PlatformLoginService({ save: vi.fn() } as unknown as PlatformCredentialService, tmpdir())
+    const runTask = (svc as unknown as { run: (t: unknown) => Promise<void> }).run.bind(svc)
+
+    const closedPage = {
+      url: () => 'https://passport.jd.com/new/login.aspx',
+      isClosed: () => true,
+      goto: async () => undefined
+    }
+    ;(svc as unknown as { launch: () => Promise<unknown> }).launch = async () => ({
+      pages: () => [closedPage],
+      cookies: async () => [],
+      close: async () => undefined
+    })
+
+    const t1: Record<string, unknown> = {
+      loginId: 'close-1',
+      platform: 'jd',
+      status: 'pending',
+      message: 'pending',
+      createdAt: Date.now()
+    }
+    await runTask(t1)
+    expect(t1.status).toBe('cancelled')
+    expect(t1.message).toBe('已关闭登录窗口，登录已取消')
+
+    const openPage = {
+      url: () => 'https://login.taobao.com',
+      isClosed: () => false,
+      goto: async () => undefined
+    }
+    ;(svc as unknown as { launch: () => Promise<unknown> }).launch = async () => ({
+      pages: () => [openPage],
+      cookies: async () => {
+        throw new Error('browserContext.cookies: Target page, context or browser has been closed')
+      },
+      close: async () => undefined
+    })
+
+    const t2: Record<string, unknown> = {
+      loginId: 'close-2',
+      platform: 'taobao',
+      status: 'pending',
+      message: 'pending',
+      createdAt: Date.now()
+    }
+    await runTask(t2)
+    expect(t2.status).toBe('cancelled')
+    expect(t2.message).toBe('已关闭登录窗口，登录已取消')
+  })
+})

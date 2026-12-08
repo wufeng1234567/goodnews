@@ -87,6 +87,13 @@ const EMPTY_XHS_STATE: XhsState = {
   hasNickname: false
 }
 
+function isClosedBrowserError(error: unknown): boolean {
+  const msg = error instanceof Error ? error.message : String(error ?? '')
+  return /Target page, context or browser has been closed|Browser has been closed|Execution context was destroyed/i.test(
+    msg
+  )
+}
+
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
@@ -284,6 +291,13 @@ export class PlatformLoginService {
         task.message = `X 登录成功${handleNote}，Cookie 已加密保存`
         task.onPollCompleted?.()
       },
+      onCancelled: (message) => {
+        if (task.status === 'cancelled') return
+        task.status = 'cancelled'
+        task.humanReason = undefined
+        task.message = message
+        task.onPollCompleted?.()
+      },
       onTimeout: (message) => {
         if (task.status === 'cancelled') return
         task.status = 'timeout'
@@ -314,6 +328,11 @@ export class PlatformLoginService {
       const started = Date.now()
       while (Date.now() - started < LOGIN_TIMEOUT_MS) {
         if (task.status === 'cancelled') return
+        if (page.isClosed()) {
+          task.status = 'cancelled'
+          task.message = '已关闭登录窗口，登录已取消'
+          return
+        }
 
         const result = await this.checkLoggedIn(task)
         if (result.confirmed && result.cookie) {
@@ -377,6 +396,12 @@ export class PlatformLoginService {
           ? '登录超时：未确认到账号登录态（游客会话不会保存）。请确认页面右上角显示你的账号后重试'
           : '登录超时，未捕获到有效登录态，请重试'
     } catch (error) {
+      if (task.status === 'cancelled') return
+      if (isClosedBrowserError(error)) {
+        task.status = 'cancelled'
+        task.message = '已关闭登录窗口，登录已取消'
+        return
+      }
       task.status = 'failed'
       task.message = error instanceof Error ? error.message : '登录窗口启动失败'
     } finally {

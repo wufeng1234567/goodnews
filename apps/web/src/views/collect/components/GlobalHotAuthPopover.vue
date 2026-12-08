@@ -1,6 +1,8 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
+import { usePlatformAccounts } from '@/composables/usePlatformAccounts'
+import type { PlatformAccountRole, SocialAccountPlatform } from '@/api/platform-accounts'
 import {
   resetXAccountHealth,
   startXAccountLogin,
@@ -9,8 +11,30 @@ import {
   type XAccountView
 } from '@/api/x-accounts'
 import XAutoAuthForm from '@/views/settings/components/XAutoAuthForm.vue'
+import SocialAuthPopoverPane from './SocialAuthPopoverPane.vue'
 import type { PlatformAutoAuthInput, XAuthStatusView } from '@/api/global-hot'
 import type { PlatformLoginView } from '@/api/resources'
+
+type PopoverPlatform = SocialAccountPlatform | 'x'
+const PLATFORM_STORAGE_KEY = 'goodnews:auth-popover:platform:v1'
+const PLATFORM_OPTIONS: Array<{ id: PopoverPlatform; label: string }> = [
+  { id: 'jd', label: '京东' },
+  { id: 'taobao', label: '淘宝 / 天猫' },
+  { id: 'xiaohongshu', label: '小红书' },
+  { id: 'douyin', label: '抖音' },
+  { id: 'bilibili', label: 'B站' },
+  { id: 'x', label: 'X (Twitter)' }
+]
+
+function loadSavedPlatform(): PopoverPlatform {
+  try {
+    const val = localStorage.getItem(PLATFORM_STORAGE_KEY)
+    if (PLATFORM_OPTIONS.some((item) => item.id === val)) return val as PopoverPlatform
+  } catch {
+    // 忽略存储不可用
+  }
+  return 'jd'
+}
 
 const props = withDefaults(
   defineProps<{
@@ -36,6 +60,7 @@ const emit = defineEmits<{
 
 const router = useRouter()
 const open = ref(false)
+const selectedPlatform = ref<PopoverPlatform>(loadSavedPlatform())
 const rootRef = ref<HTMLElement | null>(null)
 const draft = reactive({ authToken: '', ct0: '', cookie: '' })
 const verifyingId = ref<string | null>(null)
@@ -43,44 +68,91 @@ const verifyingAll = ref(false)
 const localError = ref<string | null>(null)
 const localNotice = ref<string | null>(null)
 
+const {
+  accounts: poolAllAccounts,
+  byPlatform: poolByPlatform,
+  summary: poolSummary,
+  busyAccountId: poolBusyId,
+  verifyingId: poolVerifyingId,
+  verifyingAll: poolVerifyingAll,
+  error: poolError,
+  notice: poolNotice,
+  activeLogins: poolActiveLogins,
+  load: loadPool,
+  addAccount: addPoolAccount,
+  updateMeta: updatePoolMeta,
+  startLogin: startPoolLogin,
+  cancelLogin: cancelPoolLogin,
+  saveCookie: savePoolCookie,
+  verify: verifyPoolAccount,
+  verifyAll: verifyAllPoolAccounts,
+  resetHealth: resetPoolHealth
+} = usePlatformAccounts()
+
+watch(selectedPlatform, (val) => {
+  try {
+    localStorage.setItem(PLATFORM_STORAGE_KEY, val)
+  } catch {
+    // 忽略
+  }
+})
+
+const selectedPoolAccounts = computed(() =>
+  selectedPlatform.value === 'x'
+    ? []
+    : poolAllAccounts.value.filter((a) => a.platform === selectedPlatform.value)
+)
+
 const accounts = computed<XAccountView[]>(() => props.xAuth.accounts ?? [])
 
-const triggerText = computed(() => {
-  if (!props.xAuth.loggedIn) return 'X 账号（可选）'
-  if (props.xAuth.primaryHandle) {
-    const readyCnt = props.xAuth.readyCount ?? 1
-    return readyCnt > 1
-      ? `@${props.xAuth.primaryHandle} +${readyCnt - 1}`
-      : `@${props.xAuth.primaryHandle}`
+const xReadyCount = computed(() => {
+  if (accounts.value.length > 0) {
+    return accounts.value.filter((a) => a.enabled && a.hasCookie && a.healthStatus === 'ready').length
   }
-  const readyCnt = props.xAuth.readyCount ?? 1
-  return readyCnt > 1 ? `X ${readyCnt} 号可用` : 'X 已登录'
+  return props.xAuth.loggedIn ? (props.xAuth.readyCount ?? 1) : 0
 })
 
+const combinedReadyCount = computed(() => xReadyCount.value + poolSummary.value.ready)
+
+const triggerText = computed(() =>
+  combinedReadyCount.value > 0 ? `账号池 · ${combinedReadyCount.value} 可用` : '平台账号'
+)
+
+function optionCountLabel(id: PopoverPlatform): string {
+  if (id === 'x') return `${xReadyCount.value}/${accounts.value.length}`
+  const bucket = poolByPlatform.value[id]
+  return `${bucket.ready}/${bucket.total}`
+}
+
 const triggerTitle = computed(() => {
-  if (!props.xAuth.loggedIn) return '默认免登录采集（FxEmbed + 网页补搜），仅个人关注流或兜底需登录 X'
-  if (accounts.value.length > 0) {
-    return accounts.value
-      .map((a) => {
-        const who = a.handle ? `@${a.handle}` : a.label
-        const status =
-          a.healthStatus === 'suspended'
-            ? '已冻结'
-            : a.healthStatus === 'cooldown'
-              ? '冷却中'
-              : a.healthStatus === 'expired'
-                ? '已失效'
-                : a.hasCookie
-                  ? a.searchStatus === 'restricted'
-                    ? '正常·搜索受限'
-                    : '正常'
-                  : '未登录'
-        return `${who}${a.email ? ` <${a.email}>` : ''}（${a.role === 'main' ? '主号' : '采集号'} · ${status}）`
-      })
-      .join('\n')
-  }
-  return `X 已登录（${props.xAuth.cookieMasked ?? '本机保存'}），点击管理`
+  const lines = PLATFORM_OPTIONS.map((opt) => `${opt.label}：${optionCountLabel(opt.id)} 可用`)
+  return `点击切换平台账号登录与测试\n${lines.join('\n')}`
 })
+
+async function onQuickLoginSocial(platform: SocialAccountPlatform) {
+  const existing = poolAllAccounts.value.find((a) => a.platform === platform)
+  if (existing) {
+    await startPoolLogin(existing.id)
+    return
+  }
+  const created = await addPoolAccount({ platform, label: '默认账号', role: 'main', isDefault: true })
+  if (created) await startPoolLogin(created.id)
+}
+
+async function onCreateAndLoginSocial(
+  platform: SocialAccountPlatform,
+  payload: { label?: string; role: PlatformAccountRole }
+) {
+  const created = await addPoolAccount({ platform, ...payload })
+  if (created) await startPoolLogin(created.id)
+}
+
+function toggleOpen() {
+  open.value = !open.value
+  if (open.value) {
+    void loadPool()
+  }
+}
 
 function isActiveLogin(): boolean {
   return props.xLogin?.status === 'pending' || props.xLogin?.status === 'needs_human'
@@ -182,6 +254,7 @@ function onDocKeyDown(event: KeyboardEvent) {
 }
 
 onMounted(() => {
+  void loadPool()
   window.addEventListener('pointerdown', onDocPointerDown)
   window.addEventListener('keydown', onDocKeyDown)
 })
@@ -197,11 +270,11 @@ onBeforeUnmount(() => {
     <button
       type="button"
       class="gh-auth-trigger"
-      :class="{ 'is-ready': xAuth.loggedIn, 'is-open': open }"
+      :class="{ 'is-ready': combinedReadyCount > 0, 'is-open': open }"
       :title="triggerTitle"
-      @click="open = !open"
+      @click="toggleOpen"
     >
-      <span class="gh-auth-dot" :class="{ 'is-on': xAuth.loggedIn }" aria-hidden="true" />
+      <span class="gh-auth-dot" :class="{ 'is-on': combinedReadyCount > 0 }" aria-hidden="true" />
       <span>{{ triggerText }}</span>
     </button>
 
@@ -210,22 +283,28 @@ onBeforeUnmount(() => {
       class="gh-pop__panel"
       :class="{ 'is-right': align !== 'left' }"
       role="dialog"
-      aria-label="X 账号管理"
+      aria-label="平台账号登录与管理"
     >
       <div class="gh-pop__head">
-        <div>
-          <strong>X (Twitter) 账号池</strong>
+        <div class="gh-pop__plat-bar">
+          <select v-model="selectedPlatform" class="gh-pop__plat-select" aria-label="选择登录平台">
+            <option v-for="opt in PLATFORM_OPTIONS" :key="opt.id" :value="opt.id">
+              {{ opt.label }} ({{ optionCountLabel(opt.id) }})
+            </option>
+          </select>
           <p class="gh-pop__sub">
             {{
-              xAuth.loggedIn
-                ? `${xAuth.readyCount ?? 1} 个可用 · 重点博主与全网搜默认免登录`
-                : '当前无号免费模式 · 仅抓个人关注流需要账号'
+              selectedPlatform === 'x'
+                ? xAuth.loggedIn
+                  ? `${xAuth.readyCount ?? 1} 个可用 · 重点博主与全网搜默认免登录`
+                  : '无号可用公开搜索 · 登录支持关注流'
+                : '独立浏览器目录持久化保存登录态与身份信息'
             }}
           </p>
         </div>
         <div class="gh-pop__head-links">
           <button
-            v-if="xAuth.loggedIn || accounts.some((a) => a.hasCookie)"
+            v-if="selectedPlatform === 'x' && (xAuth.loggedIn || accounts.some((a) => a.hasCookie))"
             type="button"
             class="gh-pop__link"
             :disabled="verifyingAll"
@@ -233,145 +312,177 @@ onBeforeUnmount(() => {
           >
             {{ verifyingAll ? '校验中…' : '全部校验' }}
           </button>
+          <button
+            v-else-if="selectedPlatform !== 'x' && selectedPoolAccounts.some((a) => a.hasCookie)"
+            type="button"
+            class="gh-pop__link"
+            :disabled="poolVerifyingAll"
+            @click="verifyAllPoolAccounts(selectedPlatform)"
+          >
+            {{ poolVerifyingAll ? '校验中…' : '校验' }}
+          </button>
           <button type="button" class="gh-pop__link" @click="openSettings">
-            采集设置 ↗
+            管理账号 ↗
           </button>
         </div>
       </div>
 
-      <ul v-if="accounts.length > 0" class="gh-acct-list">
-        <li v-for="acc in accounts" :key="acc.id" class="gh-acct-row">
-          <div class="gh-acct-info">
-            <div class="gh-acct-line">
-              <span class="gh-acct-role" :class="`is-${acc.role}`">
-                {{ acc.role === 'main' ? '主号' : '采集' }}
-              </span>
-              <strong v-if="acc.handle">@{{ acc.handle }}</strong>
-              <span v-else>{{ acc.label }}</span>
-              <span class="gh-acct-health" :class="`is-${acc.healthStatus}`">
-                {{
-                  !acc.hasCookie
-                    ? '未登录'
-                    : acc.healthStatus === 'suspended'
-                      ? '已冻结'
-                      : acc.healthStatus === 'cooldown'
-                        ? '冷却'
-                        : acc.healthStatus === 'expired'
-                          ? '失效'
-                          : '正常'
-                }}
-              </span>
-              <span
-                v-if="acc.hasCookie && acc.healthStatus !== 'suspended' && acc.searchStatus === 'restricted'"
-                class="gh-acct-restrict"
-                title="搜索接口受限，公开检索优先调度其他采集号"
-              >
-                搜索受限
-              </span>
-            </div>
-            <div v-if="acc.email || acc.displayName" class="gh-acct-sub">
-              <span v-if="acc.email">{{ acc.email }}</span>
-              <span v-if="acc.displayName">{{ acc.displayName }}</span>
-            </div>
-          </div>
-          <div class="gh-acct-btns">
-            <button
-              v-if="acc.hasCookie"
-              type="button"
-              class="gh-mini-btn"
-              :disabled="verifyingId === acc.id || verifyingAll"
-              @click="onVerifyAccount(acc.id)"
-            >
-              {{ verifyingId === acc.id ? '校验…' : '校验' }}
-            </button>
-            <button
-              v-if="acc.healthStatus === 'cooldown' || acc.healthStatus === 'expired'"
-              type="button"
-              class="gh-mini-btn"
-              @click="onResetAccountHealth(acc.id)"
-            >
-              恢复
-            </button>
-            <button
-              v-if="!acc.hasCookie || acc.healthStatus === 'expired'"
-              type="button"
-              class="gh-mini-btn"
-              @click="onAccountLogin(acc.id)"
-            >
-              登录
-            </button>
-          </div>
-        </li>
-      </ul>
-
-      <div class="gh-pop__actions">
-        <button
-          type="button"
-          class="gh-pop__btn gh-pop__btn--primary"
-          :disabled="loginBusy || isActiveLogin()"
-          @click="onStartLogin"
-        >
-          {{
-            loginBusy || isActiveLogin()
-              ? '登录进行中…'
-              : xAuth.loggedIn
-                ? '重登默认号'
-                : '浏览器登录'
-          }}
-        </button>
-
-        <button
-          v-if="xAuth.loggedIn"
-          type="button"
-          class="gh-pop__btn"
-          :disabled="busy || isActiveLogin()"
-          @click="emit('logout')"
-        >
-          退出清除
-        </button>
-      </div>
-
-      <p v-if="localError || error" class="gh-pop__err">{{ localError || error }}</p>
-      <p v-if="localNotice || notice" class="gh-pop__ok">{{ localNotice || notice }}</p>
-
-      <XAutoAuthForm
-        :has-auto-auth="xAuth.hasAutoAuth"
-        :auto-email-masked="xAuth.autoEmailMasked"
-        :has-auto-pin="xAuth.hasAutoPin"
-        :busy="busy"
-        :disabled="isActiveLogin()"
-        @save="emit('save-auto-auth', $event)"
-        @clear="emit('clear-auto-auth')"
+      <SocialAuthPopoverPane
+        v-if="selectedPlatform !== 'x'"
+        :platform="selectedPlatform"
+        :accounts="selectedPoolAccounts"
+        :active-logins="poolActiveLogins"
+        :busy-account-id="poolBusyId"
+        :verifying-id="poolVerifyingId"
+        :verifying-all="poolVerifyingAll"
+        :error="poolError"
+        :notice="poolNotice"
+        @login="(id) => startPoolLogin(id)"
+        @cancel-login="(id) => cancelPoolLogin(id)"
+        @verify="(id) => verifyPoolAccount(id)"
+        @set-default="(id) => updatePoolMeta(id, { isDefault: true })"
+        @reset-health="(id) => resetPoolHealth(id)"
+        @quick-login="onQuickLoginSocial(selectedPlatform)"
+        @create-and-login="(p) => onCreateAndLoginSocial(selectedPlatform as SocialAccountPlatform, p)"
+        @create-only="(p) => addPoolAccount({ platform: selectedPlatform as SocialAccountPlatform, ...p })"
+        @save-cookie="(p) => savePoolCookie(p.accountId, p.cookie, p.xsecToken)"
       />
 
-      <details class="gh-pop__details">
-        <summary>快速覆盖默认号 Cookie</summary>
-        <div class="gh-pop__form">
-          <div class="gh-pop__grid">
-            <input
-              v-model="draft.authToken"
-              type="password"
-              autocomplete="off"
-              placeholder="auth_token"
-            />
-            <input v-model="draft.ct0" type="password" autocomplete="off" placeholder="ct0" />
-          </div>
-          <input
-            v-model="draft.cookie"
-            type="password"
-            autocomplete="off"
-            placeholder="或直接粘贴完整 Cookie 头"
-          />
+      <template v-else>
+        <ul v-if="accounts.length > 0" class="gh-acct-list">
+          <li v-for="acc in accounts" :key="acc.id" class="gh-acct-row">
+            <div class="gh-acct-info">
+              <div class="gh-acct-line">
+                <span class="gh-acct-role" :class="`is-${acc.role}`">
+                  {{ acc.role === 'main' ? '主号' : '采集' }}
+                </span>
+                <strong v-if="acc.handle">@{{ acc.handle }}</strong>
+                <span v-else>{{ acc.label }}</span>
+                <span class="gh-acct-health" :class="`is-${acc.healthStatus}`">
+                  {{
+                    !acc.hasCookie
+                      ? '未登录'
+                      : acc.healthStatus === 'suspended'
+                        ? '已冻结'
+                        : acc.healthStatus === 'cooldown'
+                          ? '冷却'
+                          : acc.healthStatus === 'expired'
+                            ? '失效'
+                            : '正常'
+                  }}
+                </span>
+                <span
+                  v-if="acc.hasCookie && acc.healthStatus !== 'suspended' && acc.searchStatus === 'restricted'"
+                  class="gh-acct-restrict"
+                  title="搜索接口受限，公开检索优先调度其他采集号"
+                >
+                  搜索受限
+                </span>
+              </div>
+              <div v-if="acc.email || acc.displayName" class="gh-acct-sub">
+                <span v-if="acc.email">{{ acc.email }}</span>
+                <span v-if="acc.displayName">{{ acc.displayName }}</span>
+              </div>
+            </div>
+            <div class="gh-acct-btns">
+              <button
+                v-if="acc.hasCookie"
+                type="button"
+                class="gh-mini-btn"
+                :disabled="verifyingId === acc.id || verifyingAll"
+                @click="onVerifyAccount(acc.id)"
+              >
+                {{ verifyingId === acc.id ? '校验…' : '校验' }}
+              </button>
+              <button
+                v-if="acc.healthStatus === 'cooldown' || acc.healthStatus === 'expired'"
+                type="button"
+                class="gh-mini-btn"
+                @click="onResetAccountHealth(acc.id)"
+              >
+                恢复
+              </button>
+              <button
+                v-if="!acc.hasCookie || acc.healthStatus === 'expired'"
+                type="button"
+                class="gh-mini-btn"
+                @click="onAccountLogin(acc.id)"
+              >
+                登录
+              </button>
+            </div>
+          </li>
+        </ul>
+
+        <div class="gh-pop__actions">
           <button
             type="button"
-            class="gh-pop__btn"
-            :disabled="busy"
-            @click="submitCookie"
+            class="gh-pop__btn gh-pop__btn--primary"
+            :disabled="loginBusy || isActiveLogin()"
+            @click="onStartLogin"
           >
-            {{ busy ? '保存中…' : '保存 Cookie' }}
+            {{
+              loginBusy || isActiveLogin()
+                ? '登录进行中…'
+                : xAuth.loggedIn
+                  ? '重登默认号'
+                  : '浏览器登录'
+            }}
+          </button>
+
+          <button
+            v-if="xAuth.loggedIn"
+            type="button"
+            class="gh-pop__btn"
+            :disabled="busy || isActiveLogin()"
+            @click="emit('logout')"
+          >
+            退出清除
           </button>
         </div>
-      </details>
+
+        <p v-if="localError || error" class="gh-pop__err">{{ localError || error }}</p>
+        <p v-if="localNotice || notice" class="gh-pop__ok">{{ localNotice || notice }}</p>
+
+        <XAutoAuthForm
+          :has-auto-auth="xAuth.hasAutoAuth"
+          :auto-email-masked="xAuth.autoEmailMasked"
+          :has-auto-pin="xAuth.hasAutoPin"
+          :busy="busy"
+          :disabled="isActiveLogin()"
+          @save="emit('save-auto-auth', $event)"
+          @clear="emit('clear-auto-auth')"
+        />
+
+        <details class="gh-pop__details">
+          <summary>快速覆盖默认号 Cookie</summary>
+          <div class="gh-pop__form">
+            <div class="gh-pop__grid">
+              <input
+                v-model="draft.authToken"
+                type="password"
+                autocomplete="off"
+                placeholder="auth_token"
+              />
+              <input v-model="draft.ct0" type="password" autocomplete="off" placeholder="ct0" />
+            </div>
+            <input
+              v-model="draft.cookie"
+              type="password"
+              autocomplete="off"
+              placeholder="或直接粘贴完整 Cookie 头"
+            />
+            <button
+              type="button"
+              class="gh-pop__btn"
+              :disabled="busy"
+              @click="submitCookie"
+            >
+              {{ busy ? '保存中…' : '保存 Cookie' }}
+            </button>
+          </div>
+        </details>
+      </template>
     </div>
   </div>
 </template>
@@ -395,6 +506,11 @@ onBeforeUnmount(() => {
 }
 .gh-pop__panel.is-right { left: auto; right: 0; }
 .gh-pop__head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.gh-pop__plat-bar { display: flex; flex-direction: column; gap: 3px; min-width: 0; flex: 1; }
+.gh-pop__plat-select {
+  height: 29px; padding: 0 8px; border: 1px solid var(--os-border); border-radius: 7px;
+  background: var(--os-bg); color: var(--os-text); font-size: 13px; font-weight: 600; cursor: pointer;
+}
 .gh-pop__head-links { display: flex; align-items: center; gap: 6px; flex: none; }
 .gh-pop__head strong { font-size: 13.5px; color: var(--os-text); }
 .gh-pop__sub { margin: 2px 0 0; font-size: 11.5px; color: var(--os-text-3); }

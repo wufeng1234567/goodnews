@@ -45,8 +45,16 @@ export type RunXBrowserLoginOptions = {
   signal: AbortSignal
   waitForResumeTick: (ms: number) => Promise<void>
   onConfirmed: (cookieHeader: string, identity?: XIdentitySnapshot) => void
+  onCancelled?: (message: string) => void
   onTimeout: (message: string) => void
   onFailed: (message: string) => void
+}
+
+function isClosedBrowserError(error: unknown): boolean {
+  const msg = error instanceof Error ? error.message : String(error ?? '')
+  return /Target page, context or browser has been closed|Browser has been closed|Execution context was destroyed/i.test(
+    msg
+  )
 }
 
 type PageInputSnapshot = {
@@ -535,6 +543,7 @@ export async function runXBrowserLogin(options: RunXBrowserLoginOptions): Promis
     signal,
     waitForResumeTick,
     onConfirmed,
+    onCancelled,
     onTimeout,
     onFailed
   } = options
@@ -609,12 +618,16 @@ export async function runXBrowserLogin(options: RunXBrowserLoginOptions): Promis
       while (Date.now() < deadline) {
         if (signal.aborted) return
 
+        const openPages = session.context.pages().filter((p) => !p.isClosed())
+        if (openPages.length === 0) {
+          onCancelled?.('已关闭登录窗口，登录已取消')
+          return
+        }
+
         const snap = await extractXCookieHeader(session.context).catch(() => null)
         const authTab =
-          session.context
-            .pages()
-            .find((p) => /https:\/\/x\.com\/(home|explore|notifications|messages)/i.test(p.url())) ??
-          (isAuthenticatedXUrl(activePage.url()) ? activePage : null)
+          openPages.find((p) => /https:\/\/x\.com\/(home|explore|notifications|messages)/i.test(p.url())) ??
+          (!activePage.isClosed() && isAuthenticatedXUrl(activePage.url()) ? activePage : null)
         if (snap && hasValidXCookieSnapshot(snap) && authTab) {
           const identity = await collectIdentity(authTab, snap.cookieHeader)
           onConfirmed(snap.cookieHeader, identity)
@@ -627,7 +640,12 @@ export async function runXBrowserLogin(options: RunXBrowserLoginOptions): Promis
       onTimeout('X 登录等待超时（8 分钟内未检测到完整 auth_token 与 ct0），请重试或使用 Cookie 导入')
     } catch (error) {
       if (!signal.aborted) {
-        onFailed(error instanceof Error ? error.message : 'X 登录浏览器启动失败')
+        if (isClosedBrowserError(error)) {
+          if (onCancelled) onCancelled('已关闭登录窗口，登录已取消')
+          else onFailed('已关闭登录窗口，登录已取消')
+        } else {
+          onFailed(error instanceof Error ? error.message : 'X 登录浏览器启动失败')
+        }
       }
     } finally {
       if (page && listener) page.off('response', listener)

@@ -52,6 +52,12 @@ export function usePlatformAccounts() {
   const activeLogins = ref<Record<string, PlatformLoginView>>({})
   const timers = new Map<string, ReturnType<typeof setTimeout>>()
 
+  function emitPoolUpdated() {
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new Event('goodnews:platform-accounts-updated'))
+    }
+  }
+
   function stopPoll(accountId: string) {
     const t = timers.get(accountId)
     if (t) {
@@ -89,7 +95,10 @@ export function usePlatformAccounts() {
     if (view.status === 'success') {
       notice.value = view.message
       void load()
-    } else if (view.status !== 'cancelled') {
+      emitPoolUpdated()
+    } else if (view.status === 'cancelled') {
+      notice.value = view.message || '已取消登录'
+    } else {
       error.value = view.message
     }
   }
@@ -125,6 +134,7 @@ export function usePlatformAccounts() {
     try {
       const created = await createPlatformAccount(input)
       await load()
+      emitPoolUpdated()
       notice.value = `已添加账号「${created.label}」`
       return created
     } catch (cause) {
@@ -145,6 +155,7 @@ export function usePlatformAccounts() {
     try {
       await updatePlatformAccount(id, patch)
       await load()
+      emitPoolUpdated()
       notice.value = '账号设置已更新'
       return true
     } catch (cause) {
@@ -193,6 +204,7 @@ export function usePlatformAccounts() {
     try {
       await savePlatformAccountCookie(id, cookie.trim(), xsecToken?.trim() || undefined)
       await load()
+      emitPoolUpdated()
       notice.value = 'Cookie 已加密保存；点击「测试校验」可核验登录态并识别账号信息'
       return true
     } catch (cause) {
@@ -210,6 +222,7 @@ export function usePlatformAccounts() {
     try {
       await clearPlatformAccountCookie(id)
       await load()
+      emitPoolUpdated()
       notice.value = '已清除该账号的 Cookie'
     } catch (cause) {
       error.value = cause instanceof Error ? cause.message : '清除 Cookie 失败'
@@ -225,6 +238,7 @@ export function usePlatformAccounts() {
     try {
       const updated = await verifyPlatformAccount(id)
       await load()
+      emitPoolUpdated()
       if (updated.healthStatus === 'ready') {
         const display = updated.nickname || updated.handle || updated.accountUid || updated.label
         notice.value = `校验通过：${display}`
@@ -248,6 +262,7 @@ export function usePlatformAccounts() {
     try {
       const overview = await verifyAllPlatformAccounts(platform)
       applyOverview(overview)
+      emitPoolUpdated()
       notice.value = `批量校验完成：${overview.summary.ready}/${overview.summary.total} 可用`
       return overview
     } catch (cause) {
@@ -265,6 +280,7 @@ export function usePlatformAccounts() {
     try {
       await resetPlatformAccountHealth(id)
       await load()
+      emitPoolUpdated()
       notice.value = '已重置账号健康状态'
     } catch (cause) {
       error.value = cause instanceof Error ? cause.message : '重置失败'
@@ -280,6 +296,7 @@ export function usePlatformAccounts() {
     try {
       await deletePlatformAccount(id)
       await load()
+      emitPoolUpdated()
       notice.value = '已删除该账号'
     } catch (cause) {
       error.value = cause instanceof Error ? cause.message : '删除账号失败'
